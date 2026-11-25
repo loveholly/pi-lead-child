@@ -1338,6 +1338,7 @@ export * from "./design-preferences.ts";
 export * from "./i18n.ts";
 export * from "./reply-style.ts";
 export * from "./host-bypass.ts";
+export * from "./host-permissions.ts";
 export * from "./signal-sources.ts";
 export * from "./agenda-feeds.ts";
 export * from "./busy-placement.ts";

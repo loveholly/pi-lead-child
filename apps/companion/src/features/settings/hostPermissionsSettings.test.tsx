@@ -1,0 +1,74 @@
+// @vitest-environment happy-dom
+// 设置 → 免沙箱的「这台 Mac 的权限」卡（工单 #541）。macOS 的「本地网络」「其他 App 的数据」两项保护拦住后台服务时，
+// 卡上写出是哪一项被拦、拦住了什么、去系统设置的哪里打开；桌面 App 里多一个「打开系统设置」。旧 daemon 没有这条路由时只写一行。
+// 客户端方法是假的。
+import { ControlPlaneClientError } from '@pi-lead-child/client';
+import type { HostPermissionsDto } from '@pi-lead-child/protocol';
+import { act, fireEvent, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+
+import { renderWithRuntime } from '../../../test/connections';
+import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
+import { HostPermissionsSection } from './HostPermissionsSection';
+
+vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/settings/host-bypass', Slot: () => null, Stack: () => null }));
+
+const DENIED: HostPermissionsDto = {
+  platform: 'darwin',
+  checkedAt: '2026-11-25T09:00:00.000Z',
+  program: 'Bytezard Lead',
+  checks: [
+    { id: 'local_network', state: 'denied', evidence: 'connect 192.168.1.1:53 → EHOSTUNREACH', blocked: [] },
+    { id: 'app_data', state: 'denied', evidence: 'EPERM on 1 folder(s)', blocked: ['Google/Chrome'] },
+  ],
+};
+
+function permissionsRuntime(read: () => Promise<HostPermissionsDto>) {
+  const fake = { getHostPermissions: vi.fn(read) };
+  const runtime = createCompanionStateRuntime({
+    client: fake as unknown as CompanionRuntimeDependencies['client'],
+    credentials: {} as CompanionRuntimeDependencies['credentials'],
+    scheduler: { schedule: () => 0, cancel: () => {}, now: () => 0 },
+  });
+  runtime.control.setState({ phase: 'ready', connectionState: 'connected' });
+  return { runtime, client: fake };
+}
+
+describe('Permissions on this Mac', () => {
+  it('names the blocked permission, what it stops, and where to turn it on', async () => {
+    const { runtime, client } = permissionsRuntime(async () => DENIED);
+    const opener = vi.fn(async () => true);
+    await act(async () => { renderWithRuntime(<HostPermissionsSection opener={opener} />, runtime); });
+
+    expect(screen.getByTestId('host-permission-local_network-state').textContent).toBe('Blocked');
+    expect(screen.getByTestId('host-permission-local_network-fix').textContent)
+      .toBe('On this Mac, open System Settings → Privacy & Security → Local Network and turn on "Bytezard Lead".');
+    expect(screen.getByTestId('host-permission-app_data').textContent).toContain('Google/Chrome');
+    expect(screen.getByTestId('host-permission-app_data-fix').textContent).toContain('Full Disk Access');
+
+    await act(async () => { fireEvent.click(screen.getByTestId('host-permission-local_network-open')); });
+    expect(opener).toHaveBeenCalledWith('local_network');
+
+    await act(async () => { fireEvent.click(screen.getByTestId('host-permissions-recheck')); });
+    expect(client.getHostPermissions.mock.calls.map((call) => call[0])).toEqual([false, true]);
+  });
+
+  it('shows no open button outside the desktop App, and no fix text when allowed', async () => {
+    const { runtime } = permissionsRuntime(async () => ({
+      ...DENIED,
+      checks: [DENIED.checks[0]!, { id: 'app_data', state: 'granted', evidence: 'listed 40 folder(s)', blocked: [] }],
+    }));
+    await act(async () => { renderWithRuntime(<HostPermissionsSection opener={undefined} />, runtime); });
+    expect(screen.getByTestId('host-permission-local_network-fix')).toBeTruthy();
+    expect(screen.queryByTestId('host-permission-local_network-open')).toBeNull();
+    expect(screen.getByTestId('host-permission-app_data-state').textContent).toBe('Allowed');
+    expect(screen.queryByTestId('host-permission-app_data-fix')).toBeNull();
+  });
+
+  it('says the background service is too old when the route is missing', async () => {
+    const { runtime } = permissionsRuntime(async () => { throw new ControlPlaneClientError('not found', 'not_found', 404); });
+    await act(async () => { renderWithRuntime(<HostPermissionsSection opener={undefined} />, runtime); });
+    expect(screen.getByTestId('host-permissions-unsupported').textContent).toContain('too old');
+  });
+});

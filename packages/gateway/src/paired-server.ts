@@ -124,7 +124,7 @@ import {
   getUiForm, listUiActions, memoryPreferences, submitUiForm, TicketActionError, ticketActionDefinition, uiActionDefinition, uiFormDto,
   type DelegateInput, type DelegationGrant, type TicketActionOutcome,
   type UiActionOutcome, type UiActionServices, type UiActionTarget, type WorkspaceActionResult,
-  warmRepositoryIdentity,
+  warmRepositoryIdentity, hostPermissions, type HostPermissions,
 } from "@pi-lead-child/engine";
 import type { UserActionService } from "./user-actions.js";
 import { isApiPath, serveWebFile } from "./web-static.js";
@@ -149,6 +149,7 @@ import { handleChannelPolicyRoute } from "./channel-policy-routes.js";
 import { handleHandbookRoute } from "./handbook-routes.js";
 import { handleReplyStyleRoute } from "./reply-style-routes.js";
 import { handleHostBypassRoute } from "./host-bypass-routes.js";
+import { handleHostPermissionsRoute } from "./host-permissions-routes.js";
 import { handleRuleChangeRoute } from "./rule-change-routes.js";
 import { handleTimerRoute } from "./timer-routes.js";
 import type { LeadCapability, LeadGrant, LeadGrantChannel } from "@pi-lead-child/store";
@@ -249,6 +250,8 @@ export interface PairedBridge {
   decisionModel?: DecisionModelService;
   // 执行器的开关（设置页「执行器」，daemon 的 runtime-settings.ts）。缺席时 /v1/runtimes/settings 回 503。
   runtimeSettings?: RuntimeSettingsService;
+  // macOS 的隐私保护有没有拦住后台服务（工单 #541）。缺省在本进程里试（engine 的 hostPermissions）；测试换成假的。
+  hostPermissions?: (refresh: boolean) => Promise<HostPermissions>;
   // 操作层（engine 的 ui-actions/）用的服务。daemon 只建一个对象，Lead 的工具用的是同一个。缺席时用到服务的操作报「还没有启动」。
   uiActionServices?: UiActionServices;
   // 交付页「开 PR」用的 gh。测试注入假的；缺省用本机的 gh（engine 的 delivery.ts）。
@@ -2286,6 +2289,13 @@ export async function startPairedServer(
         perform: async (action, input, scope) => (await performUiActionAsUser(req, requireAuth(req, scope), {
           target: { type: "host_bypass", id: "lead" }, action, input,
         })).result,
+      })) return;
+
+      if (await handleHostPermissionsRoute({
+        req, res, url,
+        json: (status, value) => json(req, res, status, value),
+        requireAuth: (scope) => { requireAuth(req, scope); },
+        check: (refresh) => (bridge.hostPermissions ?? ((r: boolean) => hostPermissions({ refresh: r })))(refresh),
       })) return;
 
       // 改规则被拦下以后的确认卡（工单 09）：读卡要 tickets:view，「确认这一次」「不改」是操作层的 rule_change.resolve

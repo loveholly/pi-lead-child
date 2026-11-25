@@ -390,6 +390,25 @@ describe("startShell", () => {
     expect(await shell.invoke(IPC.about, "https://evil.example.com/")).toBeNull();
   });
 
+  // 工单 #541：设置页「免沙箱」的「打开系统设置」。只认两个名字，地址是写死的；别的来源、别的名字一律不开。
+  it("opens only the fixed privacy settings for the gateway page", async () => {
+    const shell = setup({ packaged: true, inApplications: true });
+    await shell.ready();
+    expect(await shell.invoke(IPC.openPrivacySettings, "http://127.0.0.1:47130/", "local_network")).toBe(true);
+    expect(shell.shell.openExternal).toHaveBeenLastCalledWith(
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork",
+    );
+    expect(await shell.invoke(IPC.openPrivacySettings, "http://127.0.0.1:47130/", "app_data")).toBe(true);
+    expect(shell.shell.openExternal).toHaveBeenLastCalledWith(
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+    );
+    const calls = (shell.shell.openExternal as ReturnType<typeof vi.fn>).mock.calls.length;
+    expect(await shell.invoke(IPC.openPrivacySettings, "http://127.0.0.1:47130/", "file:///etc/passwd")).toBe(false);
+    expect(await shell.invoke(IPC.openPrivacySettings, "http://127.0.0.1:47130/", "toString")).toBe(false);
+    expect(await shell.invoke(IPC.openPrivacySettings, "https://evil.example.com/", "local_network")).toBe(false);
+    expect(shell.shell.openExternal).toHaveBeenCalledTimes(calls);
+  });
+
   it("does not look for updates when it runs from the repository", async () => {
     const createUpdater = vi.fn();
     const shell = setup({ packaged: false, createUpdater });

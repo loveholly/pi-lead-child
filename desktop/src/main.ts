@@ -42,7 +42,15 @@ export const IPC = {
   updateApply: "update:apply",
   updateDismiss: "update:dismiss",
   about: "shell:about",
+  openPrivacySettings: "shell:open-privacy-settings",
 } as const;
+
+// 设置页「免沙箱」的「打开系统设置」（工单 #541）：网页只传权限的名字，地址在这里写死，网页给不了别的地址。
+// 和 packages/engine 的 host-permissions.ts 的 HOST_PERMISSION_SETTINGS_URLS 一样（壳不 import 后端的包）。
+export const PRIVACY_SETTINGS_URLS: Readonly<Record<string, string>> = Object.freeze({
+  local_network: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork",
+  app_data: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+});
 
 export const SHELL_VERSION_ARG = "--bytezard-shell-version=";
 
@@ -368,6 +376,12 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     if (fromGateway(event)) updater?.dismiss();
   });
   ipcMain.handle(IPC.about, (event) => (fromGateway(event) ? about() : null));
+  ipcMain.handle(IPC.openPrivacySettings, async (event, id: unknown) => {
+    const url = typeof id === "string" && Object.hasOwn(PRIVACY_SETTINGS_URLS, id) ? PRIVACY_SETTINGS_URLS[id] : undefined;
+    if (!fromGateway(event) || !url) return false;
+    await shell.openExternal(url);
+    return true;
+  });
   ipcMain.handle(IPC.act, async (event, action: unknown) => {
     if (!fromInstallPage(event) || !isInstallAction(action) || busy) return;
     await act(action);
