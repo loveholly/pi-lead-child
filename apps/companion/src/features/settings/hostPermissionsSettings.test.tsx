@@ -25,7 +25,7 @@ const DENIED: HostPermissionsDto = {
 };
 
 function permissionsRuntime(read: () => Promise<HostPermissionsDto>) {
-  const fake = { getHostPermissions: vi.fn(read) };
+  const fake = { getHostPermissions: vi.fn((_refresh?: boolean) => read()) };
   const runtime = createCompanionStateRuntime({
     client: fake as unknown as CompanionRuntimeDependencies['client'],
     credentials: {} as CompanionRuntimeDependencies['credentials'],
@@ -51,7 +51,7 @@ describe('Permissions on this Mac', () => {
     expect(opener).toHaveBeenCalledWith('local_network');
 
     await act(async () => { fireEvent.click(screen.getByTestId('host-permissions-recheck')); });
-    expect(client.getHostPermissions.mock.calls.map((call) => call[0])).toEqual([false, true]);
+    expect(client.getHostPermissions.mock.calls.map((call: unknown[]) => call[0])).toEqual([false, true]);
   });
 
   it('shows no open button outside the desktop App, and no fix text when allowed', async () => {
