@@ -61,7 +61,9 @@ import { updateRun } from "@pi-lead-child/store";
 import { agentMcpServer, buildChildPrompt, buildReviewerPrompt, sessionDir } from "@pi-lead-child/core";
 import { buildOutcomeRepairPrompt } from "@pi-lead-child/engine";
 import { executionPlanText } from "@pi-lead-child/engine";
-import { sandboxHealth } from "@pi-lead-child/engine";
+import {
+  HOST_PROGRAM_NAME, hostPermissionAdvice, hostPermissions, sandboxHealth, type HostPermissions,
+} from "@pi-lead-child/engine";
 import { acceptanceCriteriaText, recordedDeliverySnapshot } from "@pi-lead-child/engine";
 import { ACCEPTANCE_CRITERIA_LIMITS, addAcceptanceCriteria, normalizeCriterionTexts } from "@pi-lead-child/store";
 import { localIso, projectRoot, readTailLines, tildeHome } from "@pi-lead-child/core";
@@ -297,6 +299,9 @@ export interface LeadDeps {
   handoff?: LeadHandoffDeps;
   // 正在跑的后台作业（background-jobs.ts）：stop_job 用它停掉一个。daemon 给；缺省时（测试）stop_job 说没有作业。
   backgroundJobRegistry?: BackgroundJobRegistry;
+  // macOS 的「本地网络」「其他 App 的数据」两项保护（工单 #541，engine 的 host-permissions.ts）。缺省在 daemon 进程里实际试一次；
+  // 测试换成假的。
+  hostPermissions?: () => Promise<HostPermissions>;
   supervisor?: {
     status(): Promise<SupervisorStatus>;
     request(input: {
@@ -1628,6 +1633,18 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
   const runtimeCatalogText = formatRuntimeCatalogForLead(resolveLeadCatalog(deps));
   const coordinator = createCoordinator({ db });
   const memory = deps.memory ?? new NotesMemory(db, null);
+  // get_runtime_health 的 hostPermissions（工单 #541）：每项带一句「去哪里打开」。查不了时写原因。
+  const leadHostPermissions = async (refresh: boolean) => {
+    try {
+      const result = await (deps.hostPermissions ? deps.hostPermissions() : hostPermissions({ refresh }));
+      return {
+        checkedAt: result.checkedAt,
+        checks: result.checks.map((check) => ({ ...check, advice: hostPermissionAdvice(check, HOST_PROGRAM_NAME) })),
+      };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  };
   // 按轮次计数。闭包而不是查库：activities 没有轮次列，而"同一轮"正是这道闸门的语义。
   // 节点的出处：Lead 在哪一轮对话里记下的（阶段 3）。轮次由对话上下文给，不让模型自己填。
   const leadSource = (extra: Partial<MilestoneSource> = {}): MilestoneSource => ({
@@ -2760,9 +2777,16 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
         + "degraded 表示瞬时失败的自动重试刚刚到了上限：派发照常进行，recoverAt 之后不再列出。"
         + "sandbox 是你自己 bash 的沙箱：status=unavailable 表示这台机器此刻起不了进程，fault 写着真实原因"
         + "（EAGAIN、EMFILE、超时）、第一次和最近一次出现的时间和失败次数；recoveredAt 不为空表示之后已经恢复。"
+        + "hostPermissions 是 macOS 的两项隐私保护有没有拦住后台服务（你的 bash、run_on_host 和执行者都归它管）："
+        + "local_network（本地网络）被拦时，连局域网的地址报 No route to host，公网正常；"
+        + "app_data（其他 App 的数据）被拦时，读 blocked 里的目录（例如浏览器的资料目录）报 Operation not permitted，免沙箱也一样。"
+        + "state=denied 时 advice 写着要用户去哪里打开；照它告诉用户，不要把原始报错当成网络或文件的问题去排查。"
+        + "命令报 No route to host 或者读 ~/Library 报 Operation not permitted 时先查这里；refresh=true 重新试一次（平时缓存 5 分钟）。"
         + "只读，不返回密钥、环境变量值或原始宿主日志。",
-      parameters: Type.Object({}),
-      execute: async () => {
+      parameters: Type.Object({
+        refresh: Type.Optional(Type.Boolean()),
+      }),
+      execute: async (_id, params: { refresh?: boolean }) => {
         const status = deps.supervisor
           ? await deps.supervisor.status()
           : await supervisorRequest<SupervisorStatus>({ type: "status" });
@@ -2774,6 +2798,8 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
           disabledRuntimes: disabledRuntimes(),
           // 你自己 bash 的沙箱起不了进程的故障（工单 #270）。只在 daemon 内存里，重启后重新看。
           sandbox: sandboxHealth(),
+          // macOS 的隐私保护（工单 #541）。查不了时写原因，不让整个健康状态失败。
+          hostPermissions: await leadHostPermissions(params?.refresh === true),
           // 健康账本（工单 03）。不返回原始证据和配置目录，只返回故障的结论。
           runtimeHealth: listUnhealthyRuntimeTargets(db).map((entry) => ({
             runtime: entry.runtime,
