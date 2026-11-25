@@ -18,7 +18,11 @@
 #   sh scripts/desktop/probe-privacy.sh remove
 #
 # 要在沙箱外跑（launchctl、log show 在执行器的沙箱里用不了）。它不碰正在运行的 supervisor。
-set -eu
+# 一种方式失败（签名、bootstrap、复制）时打印原因，接着跑下一种，不整个退出；每种方式跑完都 bootout。
+#
+# 复制程序时不带扩展属性（cp -X，再 xattr -cr）：运行包里的 lead-agent 被 App 设过访达图标（资源分支、FinderInfo），
+# 带着它们 codesign 会报「resource fork, Finder information, or similar detritus not allowed」（2026-11-25 第一次实测）。
+set -u
 
 PROBE_DIR="$HOME/Library/Application Support/Bytezard Lead Privacy Probe"
 DATA_DIR="$HOME/Library/Application Support/Bytezard Lead"
@@ -117,13 +121,37 @@ plist_for() { # label program associated
 EOF
 }
 
+fail() { # name reason
+  echo "$1: FAILED — $2"
+}
+
+# 复制一个程序或 .app，不带扩展属性。
+copy_clean() { # source dest
+  rm -rf "$2"
+  if [ -d "$1" ]; then
+    ditto --norsrc --noextattr --noqtn "$1" "$2" || return 1
+  else
+    cp -X "$1" "$2" || return 1
+  fi
+  xattr -cr "$2" 2>/dev/null || true
+}
+
+sign() { # path identifier
+  out="$(codesign --force --sign - --identifier "$2" "$1" 2>&1)" || { echo "$out" | sed 's/^/    /'; return 1; }
+  echo "  $(basename "$1") cdhash: $(codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p')"
+}
+
 run_agent() { # label program associated
-  rm -f "$PROBE_DIR/result-$1.json"
+  rm -f "$PROBE_DIR/result-$1.json" "$PROBE_DIR/$1.log"
   launchctl bootout "$DOMAIN/$1" 2>/dev/null || true
   plist_for "$1" "$2" "$3"
-  launchctl bootstrap "$DOMAIN" "$HOME/Library/LaunchAgents/$1.plist"
-  i=0
-  while [ ! -f "$PROBE_DIR/result-$1.json" ] && [ $i -lt 110 ]; do sleep 1; i=$((i + 1)); done
+  out="$(launchctl bootstrap "$DOMAIN" "$HOME/Library/LaunchAgents/$1.plist" 2>&1)"
+  if [ $? -ne 0 ]; then
+    fail "$1" "launchctl bootstrap: $out"
+  else
+    i=0
+    while [ ! -f "$PROBE_DIR/result-$1.json" ] && [ $i -lt 110 ]; do sleep 1; i=$((i + 1)); done
+  fi
   launchctl bootout "$DOMAIN/$1" 2>/dev/null || true
   rm -f "$HOME/Library/LaunchAgents/$1.plist"
   summarize "$1"
@@ -132,16 +160,17 @@ run_agent() { # label program associated
 summarize() {
   f="$PROBE_DIR/result-$1.json"
   if [ -f "$f" ]; then
-    "$NODE" -e 'const r=require(process.argv[1]);console.log(`${r.name.padEnd(34)} network=${r.network} (${r.attempts.length} tries)  chromeDir=${r.chromeDir}  DevToolsActivePort=${r.devToolsActivePort}`);console.log(`  chain: ${r.chain.join(" <- ")}`)' "$f"
+    "$NODE" -e 'const r=require(process.argv[1]);console.log(`${r.name.padEnd(34)} network=${r.network} (${r.attempts.length} tries)  chromeDir=${r.chromeDir}  DevToolsActivePort=${r.devToolsActivePort}`);console.log(`  exec: ${r.execPath}`);console.log(`  chain: ${r.chain.join(" <- ")}`)' "$f"
   else
-    echo "$1: no result (see $PROBE_DIR/$1.log)"
+    echo "$1: no result"
+    [ -f "$PROBE_DIR/$1.log" ] && tail -5 "$PROBE_DIR/$1.log" | sed 's/^/    /'
   fi
 }
 
 build_app() { # version
   rm -rf "$APP"
-  mkdir -p "$APP/Contents/MacOS"
-  cp "$NODE" "$APP/Contents/MacOS/lead-agent"
+  mkdir -p "$APP/Contents/MacOS" || return 1
+  cp -X "$NODE" "$APP/Contents/MacOS/lead-agent" || return 1
   cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -158,10 +187,10 @@ build_app() { # version
 </dict>
 </plist>
 EOF
-  codesign --force --sign - --identifier "$APP_ID" "$APP"
+  xattr -cr "$APP" 2>/dev/null || true
+  sign "$APP" "$APP_ID" || return 1
   mkdir -p "$PROBE_DIR/bin"
   ln -sfn "../Bytezard Lead Probe.app/Contents/MacOS/lead-agent" "$PROBE_DIR/bin/Bytezard Lead Probe"
-  echo "  app cdhash: $(codesign -dvvv "$APP" 2>&1 | sed -n 's/^CDHash=//p')"
 }
 
 run_all() {
@@ -172,37 +201,60 @@ run_all() {
   write_probe_js
   since="$(date '+%Y-%m-%d %H:%M:%S')"
   echo "macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)); target $TARGET_HOST:$TARGET_PORT; node $NODE"
+  echo "node xattrs: $(xattr "$NODE" 2>&1 | tr '\n' ' ')"
   echo "Chrome dir attributes:"; ls -ldeO@ "$CHROME_DIR" 2>&1 | sed 's/^/  /'
   echo
 
-  "$NODE" "$PROBE_DIR/probe.cjs" here "$PROBE_DIR/result-here.json" "$TARGET_HOST" "$TARGET_PORT"; summarize here
+  echo "== here"
+  "$NODE" "$PROBE_DIR/probe.cjs" here "$PROBE_DIR/result-here.json" "$TARGET_HOST" "$TARGET_PORT" || fail here "probe exited $?"
+  summarize here
 
+  echo "== bare"
   mkdir -p "$PROBE_DIR/bare"
-  cp "$NODE" "$PROBE_DIR/bare/lead-probe"
-  codesign --force --sign - --identifier com.bytezard.plc.probe.bare "$PROBE_DIR/bare/lead-probe"
-  run_agent com.bytezard.plc.probe.bare "$PROBE_DIR/bare/lead-probe" com.bytezard.plc
+  if copy_clean "$NODE" "$PROBE_DIR/bare/lead-probe" && sign "$PROBE_DIR/bare/lead-probe" com.bytezard.plc.probe.bare; then
+    run_agent com.bytezard.plc.probe.bare "$PROBE_DIR/bare/lead-probe" com.bytezard.plc
+  else
+    fail bare "could not copy or sign the bare program"
+  fi
 
-  echo "Building the probe app. If macOS asks to find devices on your local network, click Allow."
-  build_app 1
-  run_agent com.bytezard.plc.probe.app "$PROBE_DIR/bin/Bytezard Lead Probe" "$APP_ID"
-
-  build_app 1
-  run_agent com.bytezard.plc.probe.app-rebuilt "$PROBE_DIR/bin/Bytezard Lead Probe" "$APP_ID"
-
-  rm -rf "$PROBE_DIR/moved"; mkdir -p "$PROBE_DIR/moved"
-  ditto "$APP" "$PROBE_DIR/moved/Bytezard Lead Probe.app"
-  run_agent com.bytezard.plc.probe.app-moved "$PROBE_DIR/moved/Bytezard Lead Probe.app/Contents/MacOS/lead-agent" "$APP_ID"
-
-  build_app 2
-  run_agent com.bytezard.plc.probe.app-changed "$PROBE_DIR/bin/Bytezard Lead Probe" "$APP_ID"
+  echo "== app (if macOS asks to find devices on your local network, click Allow)"
+  if build_app 1; then
+    run_agent com.bytezard.plc.probe.app "$PROBE_DIR/bin/Bytezard Lead Probe" "$APP_ID"
+    echo "== app-rebuilt (same bytes, same place)"
+    if build_app 1; then
+      run_agent com.bytezard.plc.probe.app-rebuilt "$PROBE_DIR/bin/Bytezard Lead Probe" "$APP_ID"
+    else
+      fail app-rebuilt "could not rebuild the app"
+    fi
+    echo "== app-moved (same bytes, another folder)"
+    mkdir -p "$PROBE_DIR/moved"
+    if copy_clean "$APP" "$PROBE_DIR/moved/Bytezard Lead Probe.app"; then
+      echo "  moved cdhash: $(codesign -dvvv "$PROBE_DIR/moved/Bytezard Lead Probe.app" 2>&1 | sed -n 's/^CDHash=//p')"
+      run_agent com.bytezard.plc.probe.app-moved "$PROBE_DIR/moved/Bytezard Lead Probe.app/Contents/MacOS/lead-agent" "$APP_ID"
+    else
+      fail app-moved "could not copy the app"
+    fi
+    echo "== app-changed (new version string, new signature)"
+    if build_app 2; then
+      run_agent com.bytezard.plc.probe.app-changed "$PROBE_DIR/bin/Bytezard Lead Probe" "$APP_ID"
+    else
+      fail app-changed "could not rebuild the app"
+    fi
+  else
+    fail app "could not build the app; skipped app, app-rebuilt, app-moved, app-changed"
+  fi
 
   echo
-  echo "Privacy log since $since (tccd, nehelper):"
-  log show --start "$since" --style compact \
-    --predicate '(process == "tccd" OR process == "nehelper") AND (eventMessage CONTAINS[c] "probe" OR eventMessage CONTAINS[c] "lead-agent" OR eventMessage CONTAINS[c] "Chrome" OR eventMessage CONTAINS[c] "AppData")' \
-    2>&1 > "$PROBE_DIR/privacy.log" || true
-  grep -E 'AUTHREQ_RESULT|AUTHREQ_ATTRIBUTION|kTCCService|denied|deny|allow' "$PROBE_DIR/privacy.log" | cut -c1-400 | tail -60
+  echo "== privacy log since $since (tccd, nehelper)"
+  if log show --start "$since" --style compact \
+    --predicate '(process == "tccd" OR process == "nehelper") AND (eventMessage CONTAINS[c] "probe" OR eventMessage CONTAINS[c] "lead-agent" OR eventMessage CONTAINS[c] "Chrome" OR eventMessage CONTAINS[c] "AppData" OR eventMessage CONTAINS[c] "LocalNetwork")' \
+    > "$PROBE_DIR/privacy.log" 2>&1; then
+    grep -E 'AUTHREQ_RESULT|AUTHREQ_ATTRIBUTION|kTCCService|denied|deny|allow|prompt' "$PROBE_DIR/privacy.log" | cut -c1-400 | tail -60
+  else
+    echo "log show failed:"; tail -5 "$PROBE_DIR/privacy.log" | sed 's/^/  /'
+  fi
   echo "Full log: $PROBE_DIR/privacy.log"
+  echo "Done. Clean up with: sh scripts/desktop/probe-privacy.sh remove"
 }
 
 remove_all() {
