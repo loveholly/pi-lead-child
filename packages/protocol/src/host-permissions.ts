@@ -13,7 +13,7 @@ export const HOST_PERMISSION_IDS = ["local_network", "app_data"] as const;
 export type HostPermissionIdDto = (typeof HOST_PERMISSION_IDS)[number];
 
 export const HostPermissionCheckDtoSchema = StrictObject({
-  id: Type.Union(HOST_PERMISSION_IDS.map((id) => Type.Literal(id))),
+  id: Type.Union([Type.Literal("local_network"), Type.Literal("app_data")]),
   // granted 没被拦；denied 被拦；unknown 说不准（不是 macOS、没有网关、超时）。
   state: Type.Union([Type.Literal("granted"), Type.Literal("denied"), Type.Literal("unknown")]),
   // 试的结果原文，例如「connect 192.168.1.1:53 → EHOSTUNREACH」。
