@@ -10,6 +10,7 @@
 #   app          LaunchAgent，程序在一个 .app 包里，Info.plist 带 NSLocalNetworkUsageDescription，plist 写包外的软链接。
 #                这是修复后的做法。第一次会弹「允许查找本地网络上的设备」，点「允许」。
 #   app-rebuilt  删掉 .app，用同样的字节在同一个位置重建、重签（签名一样），再跑：模拟只换运行包版本的升级。
+#   app-moved    把同一个 .app 复制到别的目录再跑：模拟运行包的版本目录变了（versions/<版本>）。
 #   app-changed  改 Info.plist 的版本号再重签（签名变了），再跑：模拟 Node 换了版本。
 # 跑完以后打印 tccd 和 nehelper 的日志，看是哪一项保护拒的。
 #
@@ -188,6 +189,10 @@ run_all() {
   build_app 1
   run_agent com.bytezard.plc.probe.app-rebuilt "$PROBE_DIR/bin/Bytezard Lead Probe" "$APP_ID"
 
+  rm -rf "$PROBE_DIR/moved"; mkdir -p "$PROBE_DIR/moved"
+  ditto "$APP" "$PROBE_DIR/moved/Bytezard Lead Probe.app"
+  run_agent com.bytezard.plc.probe.app-moved "$PROBE_DIR/moved/Bytezard Lead Probe.app/Contents/MacOS/lead-agent" "$APP_ID"
+
   build_app 2
   run_agent com.bytezard.plc.probe.app-changed "$PROBE_DIR/bin/Bytezard Lead Probe" "$APP_ID"
 
@@ -201,7 +206,7 @@ run_all() {
 }
 
 remove_all() {
-  for l in bare app app-rebuilt app-changed; do
+  for l in bare app app-rebuilt app-moved app-changed; do
     launchctl bootout "$DOMAIN/com.bytezard.plc.probe.$l" 2>/dev/null || true
     rm -f "$HOME/Library/LaunchAgents/com.bytezard.plc.probe.$l.plist"
   done
