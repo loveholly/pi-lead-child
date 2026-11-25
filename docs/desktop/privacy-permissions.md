@@ -42,7 +42,19 @@ supervisor 的日志：现在这个后台服务是 2026-11-25T05:48:24Z（升级
 
 1. 系统按程序本身认人，不按路径。probe 的 .app 换了 bundle id、换了目录、换了签名，nehelper 照样把它认成「lead-agent (com.bytezard.plc.agent)」：所有副本都是同一个 Node，Mach-O UUID 一样。Apple 的 TN3179 写了本地网络保护用主程序的 UUID 认人。
 2. 「lead-agent」在设置里的开关是开着的（「allowed by preference」），所以新起的进程都能连（bare、app-rebuilt、app-moved、app-changed）。
-3. app 第一次不通：包里有 NSLocalNetworkUsageDescription，系统想弹窗，但设置里已经允许，两边对不上。nehelper 清掉缓存、重启会话以后才放行。之后的几种方式都通了。
+3. app 第一次不通，和授权没有关系。主人这一段没有看到「查找本地网络上的设备」的弹窗，只看到「App Background Activity」通知（lead-agent、Bytezard Lead Probe、lead-probe 各一条），以及一条「Data Access Blocked：Bytezard Lead Probe.app 想访问其他 App 的数据」。nehelper 在这一段一直认不出这个包：
+
+   ```
+   17:38:33 Received an apps installed notification with bundle IDs ("com.bytezard.plc.probe")
+   17:38:34 Failed to find com.bytezard.plc.probe using neagent
+   17:38:34 Populating the cache with 0 UUID(s) for com.bytezard.plc.probe
+   … 每次重试都是「0 UUIDs for com.bytezard.plc.probe」和「allowed by preference for lead-agent … but received prompt」
+   17:40:13 Received an apps installed notification …（app-rebuilt 重建了包）
+   17:40:13 Populating the cache with 1 UUID(s) for com.bytezard.plc.probe
+   ```
+
+   nehelper 把 bundle id 换成主程序的 UUID 以后，才能按设置判断。第一次它找不到这个包的程序（0 个 UUID），连接一直被拦，也没有弹窗。重建包时系统又发了一次「apps installed」通知，这次找到了（1 个 UUID），之后几种方式都通。为什么第一次找不到、第二次找到了，日志里看不出来，是推测：新建的包刚放到 Application Support 下，LaunchServices 还没登记完。
+   裸程序（bare）不走这一步：nehelper 先「UUID cache miss」，3 秒后「Caching 1 UUID(s) for com.bytezard.plc.probe.bare」，第 2 次就连上了。
 4. 现在的后台服务不通：它的进程链从 13:48 一直在跑，拿着当初被拒的结果。用户后来在设置里打开开关，管不到已经在跑的进程。here 方式虽然是新起的 node，但它的 responsible 进程还是那个 supervisor（tccd 日志里 `responsible={identifier=com.bytezard.plc.agent, pid=59132}`）。
 5. 当初为什么被拒、没有弹窗：后台服务是 launchd 拉起的裸程序。TN3179：launchd agent 不自动放行；没有 bundle 和用途说明时系统没有办法问用户。plist 里的 AssociatedBundleIdentifiers 指向 Electron App（`com.bytezard.plc`），那个 App 也没有声明 NSLocalNetworkUsageDescription。11-12 能连、今天不能，最可能是这期间换过 Node 版本（旧日志里有 `Node.js v24.21.0`），UUID 变了，系统当成新程序，又不能弹窗，就拒绝了。这一点没有直接证据。
 
@@ -76,10 +88,67 @@ Service kTCCServiceSystemPolicyAppDataDetailed does not allow prompting; recordi
 2. 不读 DevToolsActivePort：让 chrome-devtools-mcp 用 `--browserUrl` 或 `--wsEndpoint` 直接连已经打开远程调试的 Chrome，而不是 `--autoConnect`。
 3. 由有权限的程序去读，例如从用户自己的终端读出端口再交给 Fairy。
 
-## 3. 打包修复方案（待主人确认）
+## 3. 打包修复方案（第一版，已被第 4 节取代）
 
 1. 后台程序放进一个 .app 包（例如 `Bytezard Lead.app/Contents/MacOS/lead-agent`），Info.plist 带 bundle id `com.bytezard.plc.agent`、NSLocalNetworkUsageDescription 和 LSBackgroundOnly。plist 的 AssociatedBundleIdentifiers 改成这个包自己的 id。这样 Node 换版本、系统当成新程序时，能弹窗问用户，而不是静默拒绝。
 2. 包里的 Node 复制时去掉访达图标的扩展属性再签名（第一次实测时 codesign 因为它拒签）。图标改由包自己的 `CFBundleIconFile` 提供。
 3. 升级不丢权限：权限跟着 Node 程序走，运行包版本变了、目录变了、签名变了都不影响（app-moved、app-changed）。只有 Node 换版本时才要重新允许一次，这时有弹窗。
 4. 用户允许以后要重启后台服务才生效（第 1 节第 4 条）。健康检查发现本地网络被拦时，提示「打开开关以后重启后台服务」，并给出重启的入口。
 5. 「其他 App 的数据」修不了，按第 2 节给出替代做法；设置页和 get_runtime_health 已经能看出被拦的是哪个目录。
+
+## 4. 只用一个名字「Bytezard Lead」（主人 2026-11-25 的要求）
+
+要求：通知、登录项、「隐私与安全性」里只出现「Bytezard Lead」一个应用名。后台服务、daemon 和它拉起的子进程都算在 Bytezard Lead.app 一个身份下。升级以后不新增条目，已有的授权不丢。
+
+### 现在为什么有一堆 lead-agent
+
+- tccd 把后台服务记在它自己名下：`identifier=com.bytezard.plc.agent, responsible_path=…/runtime/versions/1.13.0/bin/lead-agent`。plist 里的 AssociatedBundleIdentifiers=com.bytezard.plc 没有让它算到 App 名下。2026-11-04 实测 3 也看到，ad-hoc 签名下这个键不改变登录项的显示（macos-desktop-design.md 第 8.7 节）。
+- 不在包里的程序，TCC 按路径记：实验里 `identifier_type=Path, identifier=…/bare/lead-probe`；在包里的按 bundle id 记：`identifier_type=Bundle ID, identifier=com.bytezard.plc.probe`。所以运行包每换一个版本目录，就多一条 lead-agent。
+- ad-hoc 签名的程序换了签名，TCC 认不出是同一个：app-changed 那一段，`Failed to match existing code requirement for subject com.bytezard.plc.probe and service kTCCServiceSystemPolicyAppDataDetailed`。本地网络这次没有受影响（app-changed 照样连上），但 TN3179 说它也按签名认人。
+
+### Apple 文档里查到的（引用见各条）
+
+| 说法 | 出处 |
+|---|---|
+| App 拉起的帮手程序上网时，系统把 App 当成负责的程序，用户的选择记在整个 App 上 | TN3179：「if your app spawns a helper tool … macOS considers the app to be the responsible code」「Record the user’s choice for the whole app」 |
+| 不是用 SMAppService 装的 launchd agent，要用 AssociatedBundleIdentifiers 告诉系统负责的程序 | TN3179 |
+| 本地网络保护按签名认程序，要可靠就用 Apple 签发的证书签名 | TN3179：「tracks the identity of your program using its code signature」「sign it with an Apple-issued code-signing identity」 |
+| SMAppService 用来注册 App 的帮手 agent，plist 要放在 App 的 `Contents/Library/LaunchAgents` | SMAppService、agent(plistName:) 文档 |
+| BundleProgram 是相对 App 包的程序路径，只有 SMAppService 装的 plist 支持 | launchd.plist(5) |
+| SMAppService 注册以后可能要用户在系统设置里批准（requiresApproval） | SMAppService.Status 文档 |
+| SMAppService 对签名有什么要求（ad-hoc 能不能用） | Apple 文档里没找到。Electron 文档要求「code signed and notarized」（第 8.7 节已引） |
+| 本地网络列表的条目：macOS 27.2 起有「+」「−」按钮，选中点「−」就重置；更早的系统没有办法重置 | TN3179「Reset local network state」 |
+| tccutil 只能按 bundle id 重置：`tccutil reset <服务> [bundle id]`，不能按路径 | tccutil(1) |
+| `sfltool resetbtm` 重置所有登录项和后台项目的记录，之后最好重启 | Apple 部署指南 |
+
+### 方案
+
+1. **后台程序放进 App 包，由 App 用 SMAppService 注册。** Node 放进 `Bytezard Lead.app/Contents/MacOS/`，launchd 的 plist 放进 `Bytezard Lead.app/Contents/Library/LaunchAgents/`，BundleProgram 指向包里的 Node，参数写运行包的入口 `runtime/current/apps/daemon/dist/supervisor.mjs`。App 用 Electron 的 `app.setLoginItemSettings({ type: "agentService", serviceName })` 注册。
+   - 身份：后台服务就是 App 自己的帮手程序，路径固定在 /Applications 里，不随运行包的版本目录变。daemon 和子进程都是它拉起的，按 TN3179 算在 App 名下。（查过文档）
+   - 运行包照旧放在数据目录、单独更新，只有 JS 和依赖在里面。运行包升级不碰 App 包里的程序，所以不新增条目。（推测，要实测）
+   - Node 只跟着 App 更新。better-sqlite3 等原生模块要和 App 带的 Node 版本一致：打包时校验两边的 Node 版本，对不上就不发版。
+   - 风险：ad-hoc 签名下 SMAppService 能不能注册，没查到文档，要实测。用户要在「登录项」里批准一次（requiresApproval）。
+2. **签名身份要稳定。** 现在 App 是 ad-hoc 签名，每次更新 App 签名都变，TCC 的授权（例如完全磁盘访问权限）会丢，日志里的「Failed to match existing code requirement」就是这个原因。
+   - Apple 文档给的做法：用 Apple 签发的证书（Developer ID）签名。要主人决定要不要申请 Apple 开发者账号。（查过文档）
+   - 不申请账号的替代：用一张自签名的代码签名证书，每次发版都用它签。签名要求会写成「标识 + 证书」，不再绑定 cdhash，TCC 可能就认得出是同一个程序。这是推测，Apple 文档里没有这么写，要实测。证书私钥放进发版的密钥里。
+3. **不用 SMAppService 的退路。** 保留我们自己写的 `~/Library/LaunchAgents` 里的 plist，但 ProgramArguments[0] 指向 `/Applications/Bytezard Lead.app/Contents/MacOS/` 里的程序，AssociatedBundleIdentifiers 照旧是 com.bytezard.plc。按 TN3179 这样也行，但实测 3 里这个键在 ad-hoc 签名下没起作用，所以要和第 2 条一起实测。（推测）
+4. **用途说明。** App 的 Info.plist 加 NSLocalNetworkUsageDescription（electron-builder 的 `mac.extendInfo`），这样系统要问时有弹窗，不再静默拒绝。
+5. **允许以后重启后台服务。** 健康检查发现本地网络被拦时，提示先打开开关，再重启后台服务（第 1 节第 4 条）。
+
+### 先做一次实测再改代码
+
+用 probe 脚本加两种方式，回答上面标「推测」的几条：
+
+- a. 一个测试 App，Node 放在它的 `Contents/MacOS/`，用我们自己的 plist 启动，AssociatedBundleIdentifiers 指向这个 App。看 tccd 和通知里的名字是不是这个 App。
+- b. 同一个测试 App 用 SMAppService 注册 agent（ad-hoc 签名）。看能不能注册、要不要批准、名字是什么。
+- 两种都再做一次「改签名」：ad-hoc 一次，自签名证书一次。看授权丢不丢。
+
+### 清理已经留下的条目
+
+| 在哪里 | 怎么清 | 依据 |
+|---|---|---|
+| 隐私与安全性 → 本地网络 里的 lead-agent、Bytezard Lead Probe | 主人选中以后点「−」（macOS 27.2 起才有这个按钮） | TN3179 |
+| TCC 里 bundle id 记的条目：实验留下的 com.bytezard.plc.probe | `tccutil reset All com.bytezard.plc.probe` | tccutil(1) |
+| TCC 里按路径记的条目：每个版本目录的 lead-agent、实验的 lead-probe | tccutil 不能按路径重置。主人在对应的设置页（例如「完全磁盘访问权限」）选中后点「−」。`tccutil reset All com.bytezard.plc.agent` 能不能清掉这些条目，没查到文档，可以试一次，不会碰别的 App | tccutil(1)；签名标识能不能当 bundle id 用是推测 |
+| 登录项与扩展 → 允许在后台 里的 lead-agent 等 | 卸掉对应的 LaunchAgent 以后通常会消失。不消失时，主人手动关掉；或者 `sfltool resetbtm`，但它重置所有 App 的后台项目，之后要重启，不建议 | Apple 部署指南 |
+| 「Data Access Blocked」这类通知 | 只是通知记录，不用清 | — |
