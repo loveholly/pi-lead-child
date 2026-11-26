@@ -9,12 +9,13 @@
 //
 // 每一步都可以重做：解包从 .partial 从头来，desktop-install 本身是幂等的。所以「重试」就是整个流程再跑一遍。
 // 壳自己的步骤失败时也写进 <安装根>/install-state.json（第 4.3 节）；desktop-install 的步骤由它自己写。
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { answerAppServiceRequest, type AppService } from "./app-service.js";
 import { daemonStatusOver, loopbackGatewayUrl, type DaemonStatus } from "./daemon-status.js";
 import type { Locale } from "./locale.js";
 import { runtimeCommand, type ShellPaths } from "./paths.js";
-import { execFile as realExecFile, spawnLines as realSpawnLines, type ExecFile, type SpawnLines } from "./process.js";
+import { execFile as realExecFile, spawnLines as realSpawnLines, type ExecFile, type LineProcess, type SpawnLines } from "./process.js";
 import {
   installedVersion, needsUnpack, unpackRuntime, UnpackError, type BundledRuntime,
 } from "./runtime-bundle.js";
@@ -67,6 +68,11 @@ export interface InstallDeps {
   log?(line: string): void;
   /** App 的图标文件：解包时设成 bin/lead-agent 的访达图标（runtime-bundle.ts 的 setAgentIcon）。 */
   icon?: string | null;
+  /**
+   * 后台服务由 App 用 SMAppService 注册（工单 #541，app-service.ts）。给了时 desktop-install 带 --service app，
+   * 注册请求在这里回答。打包好的 App 才有；从仓库运行时为 null，照旧写 ~/Library/LaunchAgents 里的 plist。
+   */
+  appService?: AppService | null;
 }
 
 export interface InstallOptions {
@@ -149,9 +155,27 @@ function parseOpsEvent(line: string): OpsEvent | null {
 }
 
 /** desktop-install 的参数（docs/desktop/runtime-bundle.md「desktop-install 的进度输出」）。--root 正好是 <安装根>/current。 */
-export function desktopInstallArgs(paths: Pick<ShellPaths, "current">, locale: Locale): { file: string; args: string[] } {
+export function desktopInstallArgs(paths: Pick<ShellPaths, "current">, locale: Locale, appService = false): { file: string; args: string[] } {
   const command = runtimeCommand(paths.current);
-  return { file: command.node, args: [command.ops, "desktop-install", "--root", paths.current, "--locale", locale, "--progress-json"] };
+  return {
+    file: command.node,
+    args: [command.ops, "desktop-install", "--root", paths.current, "--locale", locale, "--progress-json", ...(appService ? ["--service", "app"] : [])],
+  };
+}
+
+/**
+ * 后台服务已经跑在这份 App 的运行包上：App 注册的服务开着、没有旧 plist（工单 #541），或者旧 plist 指向这份 App 的
+ * <安装根>/current（App 注册失败、退回旧方式时也是这样）。
+ */
+export function serviceUsesRuntime(paths: Pick<ShellPaths, "supervisorPlist" | "current">, appService: AppService | null): boolean {
+  if (appService && !existsSync(paths.supervisorPlist)) {
+    try {
+      return appService.status() === "enabled";
+    } catch {
+      return false;
+    }
+  }
+  return plistUsesRuntime(paths);
 }
 
 export async function runInstall(deps: InstallDeps, onProgress: (progress: InstallProgress) => void, options: InstallOptions = {}): Promise<InstallProgress> {
@@ -159,7 +183,8 @@ export async function runInstall(deps: InstallDeps, onProgress: (progress: Insta
   const execFile = deps.execFile ?? realExecFile;
   const spawnLines = deps.spawnLines ?? realSpawnLines;
   const daemonStatus = deps.daemonStatus ?? daemonStatusOver(deps.paths.daemonSocket);
-  const serviceUsesThisRuntime = deps.serviceUsesThisRuntime ?? (() => plistUsesRuntime(deps.paths));
+  const appService = deps.appService ?? null;
+  const serviceUsesThisRuntime = deps.serviceUsesThisRuntime ?? (() => serviceUsesRuntime(deps.paths, appService));
   const now = () => deps.now?.() ?? new Date();
   const progress = initialProgress();
   const emit = () => onProgress(structuredClone(progress));
@@ -223,8 +248,18 @@ export async function runInstall(deps: InstallDeps, onProgress: (progress: Insta
   let gatewayUrl: string | null = null;
   let devInstall = false;
   let stderr = "";
-  const { file, args } = desktopInstallArgs(deps.paths, deps.locale);
-  const child = spawnLines(file, args, (line) => {
+  const { file, args } = desktopInstallArgs(deps.paths, deps.locale, appService !== null);
+  // 回答在进程对象拿到以前就可能要写（假的进程同步地交出行）：先排着，拿到以后再写。
+  let child: LineProcess | null = null;
+  const queued: string[] = [];
+  const answerBack = (text: string) => (child ? child.write(text) : queued.push(text));
+  child = spawnLines(file, args, (line) => {
+    // desktop-install 要 App 注册后台服务（--service app）：回答它，不当成进度。
+    const answer = appService ? answerAppServiceRequest(line, appService) : null;
+    if (answer) {
+      answerBack(answer);
+      return;
+    }
     const event = parseOpsEvent(line);
     if (!event) return;
     const group = OPS_STEP_GROUP[event.step];
@@ -252,6 +287,7 @@ export async function runInstall(deps: InstallDeps, onProgress: (progress: Insta
   }, (text) => {
     stderr = `${stderr}${text}`.slice(-4_000);
   });
+  for (const text of queued.splice(0)) child.write(text);
   const exitCode = await child.exitCode;
 
   const failure = failed as OpsEvent | null;

@@ -1,10 +1,11 @@
 // 安装流程（设计第 4.2、4.3 节）：再次打开时直接打开网关；首次安装时解包、运行 desktop-install、按它的 JSON 进度更新；
 // 失败时说清楚；壳自己的步骤失败时写进 install-state.json。
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { collectDiagnostics, desktopInstallArgs, plistUsesRuntime, runInstall, type InstallProgress } from "../src/install.js";
+import { collectDiagnostics, desktopInstallArgs, plistUsesRuntime, runInstall, serviceUsesRuntime, type InstallProgress } from "../src/install.js";
+import type { AppService, AppServiceStatus } from "../src/app-service.js";
 import { shellPaths } from "../src/paths.js";
 import { execFile as realExecFile, type ExecFile, type SpawnLines } from "../src/process.js";
 import { findBundledRuntime, unpackRuntime } from "../src/runtime-bundle.js";
@@ -30,9 +31,11 @@ function exec() {
 /** 假的 desktop-install：按顺序吐出这些行，再以 exitCode 退出。 */
 function fakeOps(lines: unknown[], o: { exitCode?: number; stderr?: string } = {}) {
   const calls: Array<{ file: string; args: string[] }> = [];
+  const written: string[] = [];
   const spawnLines: SpawnLines = (file, args, onLine, onStderr) => {
     calls.push({ file, args });
     return {
+      write: (text) => { written.push(text); },
       exitCode: (async () => {
         for (const line of lines) onLine(typeof line === "string" ? line : JSON.stringify(line));
         if (o.stderr) onStderr(o.stderr);
@@ -40,7 +43,7 @@ function fakeOps(lines: unknown[], o: { exitCode?: number; stderr?: string } = {
       })(),
     };
   };
-  return { calls, spawnLines };
+  return { calls, spawnLines, written };
 }
 
 const HAPPY = [
@@ -314,5 +317,66 @@ describe("collectDiagnostics", () => {
     const text = await collectDiagnostics(paths, (path) => (path === paths.installStateFile ? "{\"outcome\":\"failed\"}" : null), execFile);
     expect(text).toContain("✗ daemon: not running");
     expect(text).toContain("{\"outcome\":\"failed\"}");
+  });
+});
+
+// 工单 #541：后台服务由 App 用 SMAppService 注册。desktop-install 带 --service app，按行要 App 注册，App 把结果写回去。
+describe("the background service registered by the App", () => {
+  function fakeAppService(initial: AppServiceStatus = "not_registered") {
+    let status = initial;
+    const calls: string[] = [];
+    const service: AppService = {
+      status: () => { calls.push("status"); return status; },
+      register: () => { calls.push("register"); status = "enabled"; return status; },
+      unregister: () => { calls.push("unregister"); status = "not_registered"; return status; },
+    };
+    return { service, calls };
+  }
+
+  it("passes --service app and answers each registration request on stdin, without showing it as progress", async () => {
+    const { paths, resources } = setup();
+    runtimeTarball(resources, "1.3.0");
+    const app = fakeAppService();
+    const ops = fakeOps([
+      { request: "app_service", id: 1, action: "status" },
+      { step: "launchd", state: "running", message: "Moving the background service into the Bytezard Lead app." },
+      { request: "app_service", id: 2, action: "register" },
+      ...HAPPY.slice(-3),
+    ]);
+    const seen: InstallProgress[] = [];
+    const progress = await runInstall(
+      {
+        paths, bundled: findBundledRuntime(resources), locale: "en", execFile: exec().execFile, spawnLines: ops.spawnLines,
+        daemonStatus: async () => null, appService: app.service, serviceUsesThisRuntime: () => false,
+      },
+      (next) => seen.push(next),
+    );
+    expect(progress.stage).toBe("ready");
+    expect(ops.calls[0]!.args.slice(-2)).toEqual(["--service", "app"]);
+    expect(app.calls).toEqual(["status", "register"]);
+    expect(ops.written.map((line) => JSON.parse(line))).toEqual([
+      { reply: "app_service", id: 1, ok: true, status: "not_registered" },
+      { reply: "app_service", id: 2, ok: true, status: "enabled" },
+    ]);
+    expect(seen.length).toBeGreaterThan(0);
+  });
+
+  it("treats a registered service with no plist as this App's service, and a leftover plist by where it points", () => {
+    // 不碰这台机器真的 ~/Library/LaunchAgents：plist 放在临时目录里。
+    const paths = { ...setup().paths, supervisorPlist: join(tempDir("plc-desktop-plist-"), "LaunchAgents", "com.bytezard.plc.supervisor.plist") };
+    expect(serviceUsesRuntime(paths, fakeAppService("enabled").service)).toBe(true);
+    expect(serviceUsesRuntime(paths, fakeAppService("requires_approval").service)).toBe(false);
+    expect(serviceUsesRuntime(paths, null)).toBe(false);
+    // 注册失败、退回旧方式以后留着的 plist：照旧看它指向哪里。
+    mkdirSync(join(paths.supervisorPlist, ".."), { recursive: true });
+    writeFileSync(paths.supervisorPlist, `<key>WorkingDirectory</key><string>${paths.current}</string>`);
+    expect(serviceUsesRuntime(paths, fakeAppService("enabled").service)).toBe(true);
+    expect(serviceUsesRuntime(paths, fakeAppService("not_registered").service)).toBe(true);
+  });
+
+  it("does not pass --service app when the App cannot register a service (run from the repository)", () => {
+    const { paths } = setup();
+    expect(desktopInstallArgs(paths, "en").args).not.toContain("--service");
+    expect(desktopInstallArgs(paths, "en", true).args.slice(-2)).toEqual(["--service", "app"]);
   });
 });

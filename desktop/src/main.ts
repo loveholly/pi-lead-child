@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as ElectronModule from "electron";
+import { electronAppService } from "./app-service.js";
 import { aboutText, displayVersion, shellAbout } from "./build-info.js";
 import { collectDiagnostics as realCollectDiagnostics, runInstall as realRunInstall, type InstallProgress } from "./install.js";
 import { installView, isInstallAction, type InstallScreen, type InstallView, type NotificationCheckPhase } from "./install-view.js";
@@ -88,6 +89,9 @@ function readOrNull(path: string): string | null {
 export function startShell(electron: ShellElectron, options: ShellOptions): void {
   const { app, BrowserWindow, ipcMain, shell, clipboard, Menu, session, Notification, dialog } = electron;
   const paths = shellPaths(options.env ?? process.env, options.home);
+  // 后台服务由这份 App 用 SMAppService 注册（工单 #541）。从仓库运行时没有，照旧写 plist。
+  // 测试的假 electron 没有 getLoginItemSettings 时也当作没有。
+  const appService = typeof app.getLoginItemSettings === "function" ? electronAppService(app, app.isPackaged) : null;
   const runInstall = options.runInstall ?? realRunInstall;
   const collectDiagnostics = options.collectDiagnostics ?? realCollectDiagnostics;
   const subscribeNotifications = options.subscribeNotifications ?? realSubscribeNotifications;
@@ -273,7 +277,7 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     status = null;
     try {
       const progress = await runInstall(
-        { paths, bundled: findBundledRuntime(options.runtimeDir), locale, log: logInstall, icon: appIcon() },
+        { paths, bundled: findBundledRuntime(options.runtimeDir), locale, log: logInstall, icon: appIcon(), appService },
         (next) => {
           lastProgress = next;
           screen = { kind: "progress", progress: next };

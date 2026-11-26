@@ -4,7 +4,10 @@
 # - 只打 arm64：一个 macos-15 job，没有构建矩阵（第 9 节决定 1）。
 # - 上传前先对运行包跑冒烟测试。任何一步失败 job 就停下，所以冒烟失败时什么都不上传。
 # - 用 workflow_dispatch 填同一个 tag 能重跑；--clobber 覆盖已经传上去的附件。
-# - 不读任何 secret；只有这个 workflow 有 contents: write；第三方 action 固定到 commit SHA。
+# - 只读两个 secret：App 的签名证书（BYTEZARD_CODESIGN_P12_BASE64、BYTEZARD_CODESIGN_PASSWORD，工单 #541），只在打 dmg 那一步
+#   传给 electron-builder 的签名钩子（desktop/scripts/sign-app.cjs），不打印。没有证书时这一步失败：ad-hoc 签名的 App 每次更新
+#   都会让 macOS 的隐私授权失效。证书用 scripts/desktop/make-signing-cert.sh 生成。
+#   只有这个 workflow 有 contents: write；第三方 action 固定到 commit SHA。
 # - 事件或输入里的 tag 先校验格式，再经 env 带引号传给 shell，不用 ${{ }} 拼进脚本。
 name: release-macos
 
@@ -80,6 +83,10 @@ jobs:
 
       - name: Build the dmg
         working-directory: desktop
+        env:
+          BYTEZARD_CODESIGN_P12_BASE64: ${{ secrets.BYTEZARD_CODESIGN_P12_BASE64 }}
+          BYTEZARD_CODESIGN_PASSWORD: ${{ secrets.BYTEZARD_CODESIGN_PASSWORD }}
+          BYTEZARD_REQUIRE_CODESIGN: "1"
         run: npm run dist -- --mac dmg --arm64 --publish never "-c.buildVersion=$BUILD"
 
       - name: Add the dmg to manifest.json (the App updates itself from it)

@@ -20,6 +20,18 @@ extraResources:
     to: runtime
     filter:
       - bytezard-lead-runtime-*-arm64.tar.gz
+  # 后台服务的启动器（工单 #541，desktop/src/agent-boot.ts）：launchd 拉起 App 的程序，它在 Contents/Resources/ 里找这个文件。
+  # 放在 asar 外面：App 的程序当 Node 用时，从普通文件 require 最稳。
+  - from: dist/agent-boot.cjs
+    to: agent-boot.cjs
+# SMAppService 要的 plist（工单 #541，desktop/src/app-service.ts）：必须在 Contents/Library/LaunchAgents/ 下面。
+extraFiles:
+  - from: assets/LaunchAgents
+    to: Library/LaunchAgents
+# electron-builder 先按 mac.identity 做 ad-hoc 签名，再运行这个钩子：有发版证书时（环境变量里的 p12）用它重新签整个 App，
+# 让签名要求固定为「标识 + 证书」，App 更新以后 macOS 的隐私授权不丢（工单 #541，scripts/sign-app.cjs）。
+# 本机构建没有证书时留着 ad-hoc 并打印警告；发版流程设了 BYTEZARD_REQUIRE_CODESIGN=1，没有证书就失败。
+afterSign: scripts/sign-app.cjs
 mac:
   target:
     - target: dmg
@@ -31,6 +43,9 @@ mac:
   identity: "-"
   hardenedRuntime: false
   notarize: false
+  # 后台服务和它拉起的命令连局域网时，macOS 用这句话问用户（工单 #541）。没有它时系统不弹窗，直接拒绝。
+  extendInfo:
+    NSLocalNetworkUsageDescription: Bytezard Lead runs commands for you that connect to devices on your local network, for example ssh to another computer.
 # dmg 的窗口和背景（第 8.3 节第 2 条）。窗口尺寸和图标位置要和 desktop/src/dmg-background.ts 的 DMG_LAYOUT 一致，测试核对。
 # 背景图由 desktop/scripts/dmg-background.ts 生成；旁边的 dmg-background@2x.png 是 Retina 版，electron-builder 自动合进去。
 # 附件名是 bytezard-lead-<版本>-arm64.dmg（第 8.5 节），和 desktop/src/install-guide.ts 的 dmgFileName 一致。

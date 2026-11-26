@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  后台服务（工单 #541）。App 用 SMAppService 注册它（desktop/src/app-service.ts），打包时放在
+  Bytezard Lead.app/Contents/Library/LaunchAgents/。launchd 拉起 App 自己的程序（BundleProgram，相对 App 包），
+  当 Node 用，运行 Contents/Resources/agent-boot.cjs，它再拉起运行包里的 supervisor（desktop/src/agent-boot.ts）。
+  这里不能写用户目录下的路径：同一个 App 给每个用户用。Label 和 packages/supervisor 的 LAUNCHD_LABEL 一样，
+  plc daemon status、doctor 照旧按它查（desktop/test/app-service.test.ts 核对）。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.bytezard.plc.supervisor</string>
+  <key>BundleProgram</key><string>Contents/MacOS/Bytezard Lead</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>Bytezard Lead</string>
+    <string>-e</string>
+    <string>require(require('path').join(process.execPath,'..','..','Resources','agent-boot.cjs')).runAgentBoot()</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ELECTRON_RUN_AS_NODE</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+</dict>
+</plist>
