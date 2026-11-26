@@ -42,8 +42,12 @@ describe('Permissions on this Mac', () => {
     await act(async () => { renderWithRuntime(<HostPermissionsSection opener={opener} />, runtime); });
 
     expect(screen.getByTestId('host-permission-local_network-state').textContent).toBe('Blocked');
-    expect(screen.getByTestId('host-permission-local_network-fix').textContent)
-      .toBe('On this Mac, open System Settings → Privacy & Security → Local Network and turn on "Bytezard Lead".');
+    const fix = screen.getByTestId('host-permission-local_network-fix').textContent ?? '';
+    expect(fix).toContain('On this Mac, open System Settings → Privacy & Security → Local Network and turn on "Bytezard Lead".');
+    // 打开以后要重启后台服务；旧版本留下的 lead-agent 条目可以删（工单 #541）。
+    expect(fix).toContain('restart the background service');
+    expect(fix).toContain('"lead-agent"');
+    expect(fix).not.toMatch(/\bLead to restart/);
     expect(screen.getByTestId('host-permission-app_data').textContent).toContain('Google/Chrome');
     expect(screen.getByTestId('host-permission-app_data-fix').textContent).toContain('Full Disk Access');
 

@@ -130,6 +130,10 @@ describe("汇总、缓存和给 Lead 的话", () => {
     const [network, data] = result.checks;
     expect(hostPermissionAdvice(network!, "Bytezard Lead")).toContain("隐私与安全性 → 本地网络");
     expect(hostPermissionAdvice(network!, "Bytezard Lead")).toContain("No route to host");
+    // 打开开关以后要重启后台服务；旧的 lead-agent 条目可以删（工单 #541）。
+    expect(hostPermissionAdvice(network!, "Bytezard Lead")).toContain("launchctl kickstart -k gui/$(id -u)/com.bytezard.plc.supervisor");
+    expect(hostPermissionAdvice(network!, "Bytezard Lead")).toContain("lead-agent");
+    expect(hostPermissionAdvice(data!, "Bytezard Lead")).toContain("--browserUrl");
     expect(hostPermissionAdvice(data!, "Bytezard Lead")).toContain("Google/Chrome");
     expect(hostPermissionAdvice(data!, "Bytezard Lead")).toContain("完全磁盘访问权限");
     expect(hostPermissionAdvice({ id: "local_network", state: "granted", evidence: "", blocked: [] }, "Bytezard Lead")).toBeNull();

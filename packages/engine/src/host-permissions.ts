@@ -143,13 +143,18 @@ export function hostPermissionAdvice(check: HostPermissionCheck, program: string
   if (check.state !== "denied") return null;
   if (check.id === "local_network") {
     return `macOS 的「本地网络」保护拦住了 ${program} 拉起的命令：连局域网的地址会报 No route to host（EHOSTUNREACH），公网正常。`
-      + `请用户在这台 Mac 上打开「系统设置 → 隐私与安全性 → 本地网络」，打开「${program}」的开关；列表里没有它时，`
-      + "在设置页「免沙箱」里点「打开系统设置」，或者重启后台服务让系统重新弹窗。";
+      + `请用户在这台 Mac 上打开「系统设置 → 隐私与安全性 → 本地网络」，打开「${program}」的开关（设置页「免沙箱」里有「打开系统设置」）。`
+      + `打开以后要重启后台服务才生效：已经在跑的后台服务还拿着被拒时的结果（工单 #541 实测）。重启的命令是 ${RESTART_SERVICE_COMMAND}，`
+      + "它会中断你这一轮，先告诉用户再用 run_on_host 跑。列表里以前版本留下的「lead-agent」条目没有用了，用户可以选中后点「−」删掉（macOS 27.2 起）。";
   }
   return `macOS 的「其他 App 的数据」保护拦住了 ${program} 拉起的命令：读 ${check.blocked.join("、")} 报 Operation not permitted（EPERM），`
-    + `免沙箱也一样。请用户在这台 Mac 上打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，打开「${program}」的开关`
-    + "（列表里没有时点「+」添加它）；或者换一种不读这个目录的做法。";
+    + "免沙箱也一样。这项保护不给自签名的程序弹窗（工单 #541 实测）。可以请用户在这台 Mac 上打开「系统设置 → 隐私与安全性 → "
+    + `完全磁盘访问权限」，打开「${program}」（列表里没有时点「+」添加 /Applications/Bytezard Lead.app），再重启后台服务；`
+    + "或者换一种不读这个目录的做法，例如 chrome-devtools-mcp 用 --browserUrl 或 --wsEndpoint 直接连 Chrome，不读 DevToolsActivePort。";
 }
+
+/** 重启整个后台服务（launchd 的任务）。本地网络的授权要重启以后才对它生效。 */
+export const RESTART_SERVICE_COMMAND = "launchctl kickstart -k gui/$(id -u)/com.bytezard.plc.supervisor";
 
 function errnoOf(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;

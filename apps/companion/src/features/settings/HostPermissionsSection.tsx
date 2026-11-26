@@ -95,12 +95,13 @@ function PermissionsCard({ permissions, opener, checking, onRecheck }: {
 }
 
 function PermissionRow({ check, program, opener }: { check: HostPermissionCheckDto; program: string; opener: PrivacySettingsOpener | undefined }) {
+  const leadName = useLeadName();
   const locale = useLocale();
   const m = hostPermissionsMessages(locale);
   const dot = check.state === 'granted' ? 'success' : check.state === 'denied' ? 'warning' : 'text-faint';
   const tone = check.state === 'granted' ? 'success-dark' : check.state === 'denied' ? 'warning-dark' : 'secondary';
   const effect = check.id === 'local_network' ? m.effect.local_network : m.effect.app_data(check.blocked.join(', '));
-  const fix = check.id === 'local_network' ? m.fix.local_network(program) : m.fix.app_data(program);
+  const fix = check.id === 'local_network' ? m.fix.local_network(program, leadName) : m.fix.app_data(program);
   return (
     <Column testID={`host-permission-${check.id}`} gap="text-stack">
       <Row items="center" gap="icon-label">

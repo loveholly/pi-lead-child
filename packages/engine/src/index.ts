@@ -99,7 +99,7 @@ export {
 } from "./sandbox/health.js";
 export { hostBashOperations, type HostBashCall } from "./sandbox/host-bash.js";
 export {
-  checkHostPermissions, HOST_PERMISSION_SETTINGS_URLS, HOST_PROGRAM_NAME, hostPermissionAdvice, hostPermissions, resetHostPermissionsForTests,
+  checkHostPermissions, HOST_PERMISSION_SETTINGS_URLS, HOST_PROGRAM_NAME, RESTART_SERVICE_COMMAND, hostPermissionAdvice, hostPermissions, resetHostPermissionsForTests,
   type HostPermissionCheck, type HostPermissionId, type HostPermissionProbes, type HostPermissions, type HostPermissionState,
 } from "./host-permissions.js";
 export * from "./host-commands/screen.js";

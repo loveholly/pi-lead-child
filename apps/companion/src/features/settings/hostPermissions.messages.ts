@@ -18,9 +18,11 @@ export const hostPermissionsMessages = defineMessages({
       app_data: (folders: string) => `Commands cannot read the data folders of other apps: ${folders}.`,
     },
     fix: {
-      local_network: (program: string) => `On this Mac, open System Settings → Privacy & Security → Local Network and turn on "${program}".`,
+      local_network: (program: string, leadName: string) => `On this Mac, open System Settings → Privacy & Security → Local Network and turn on "${program}". `
+        + `Then restart the Mac, or ask ${leadName} to restart the background service: the running service keeps the old answer. `
+        + 'Entries named "lead-agent" in that list come from earlier versions. Select one and click − to remove it.',
       app_data: (program: string) => `On this Mac, open System Settings → Privacy & Security → Full Disk Access and turn on "${program}". `
-        + 'If it is not in the list, click + and add it.',
+        + 'If it is not in the list, click + and add Bytezard Lead from Applications. macOS does not ask about this one by itself.',
     },
     unknown: (evidence: string) => `The check could not tell (${evidence}).`,
     openSettings: 'Open System Settings',
@@ -43,8 +45,11 @@ export const hostPermissionsMessages = defineMessages({
       app_data: (folders) => `命令读不了别的 App 的数据目录：${folders}。`,
     },
     fix: {
-      local_network: (program) => `在这台 Mac 上打开「系统设置 → 隐私与安全性 → 本地网络」，打开「${program}」。`,
-      app_data: (program) => `在这台 Mac 上打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，打开「${program}」。列表里没有它时，点「+」添加。`,
+      local_network: (program, leadName) => `在这台 Mac 上打开「系统设置 → 隐私与安全性 → 本地网络」，打开「${program}」。`
+        + `然后重启这台 Mac，或者让 ${leadName} 重启后台服务：已经在跑的后台服务还拿着以前的结果。`
+        + '列表里叫「lead-agent」的条目是以前的版本留下的，选中以后点「−」删掉。',
+      app_data: (program) => `在这台 Mac 上打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，打开「${program}」。`
+        + '列表里没有它时，点「+」，从「应用程序」里选 Bytezard Lead。这一项 macOS 不会自己弹窗问。',
     },
     unknown: (evidence) => `这次没查出来（${evidence}）。`,
     openSettings: '打开系统设置',
