@@ -152,3 +152,41 @@ Service kTCCServiceSystemPolicyAppDataDetailed does not allow prompting; recordi
 | TCC 里按路径记的条目：每个版本目录的 lead-agent、实验的 lead-probe | tccutil 不能按路径重置。主人在对应的设置页（例如「完全磁盘访问权限」）选中后点「−」。`tccutil reset All com.bytezard.plc.agent` 能不能清掉这些条目，没查到文档，可以试一次，不会碰别的 App | tccutil(1)；签名标识能不能当 bundle id 用是推测 |
 | 登录项与扩展 → 允许在后台 里的 lead-agent 等 | 卸掉对应的 LaunchAgent 以后通常会消失。不消失时，主人手动关掉；或者 `sfltool resetbtm`，但它重置所有 App 的后台项目，之后要重启，不建议 | Apple 部署指南 |
 | 「Data Access Blocked」这类通知 | 只是通知记录，不用清 | — |
+
+## 5. 实现（2026-11-26，主人定了第 4 节的方案）
+
+主人 2026-11-26 定：签名用固定的自签名证书，不用 Apple 开发者证书；后台服务改由 App 用 SMAppService 注册；没实测的几点在改好的版本上实测。
+
+```
+launchd ─ Bytezard Lead.app/Contents/MacOS/Bytezard Lead（ELECTRON_RUN_AS_NODE=1，跑 Contents/Resources/agent-boot.cjs）
+            └─ runtime/current/bin/lead-agent supervisor.mjs ─ daemon ─ bash、执行者、run_on_host……
+```
+
+| 部分 | 文件 | 做什么 |
+|---|---|---|
+| App 里的 plist | `desktop/assets/LaunchAgents/com.bytezard.plc.supervisor.plist` | 打包到 `Contents/Library/LaunchAgents/`。BundleProgram 是 App 自己的程序，label 照旧是 `com.bytezard.plc.supervisor`，`plc daemon status`、doctor 不用改 |
+| 启动器 | `desktop/src/agent-boot.ts` | 拉起运行包的 supervisor，输出写进 `logs/supervisor.{out,err}.log`，转发 SIGTERM 等信号，退出码照搬 |
+| 注册 | `desktop/src/app-service.ts` | Electron 的 `setLoginItemSettings({ type: "agentService" })`，就是 SMAppService |
+| 安装和升级 | `packages/supervisor/src/deploy/desktop-install.ts` | `--service app` 时：旧 plist 先备份，停旧任务，注册；注册失败、要批准但 5 分钟内没批准、服务起不来，都注销并放回旧 plist、bootstrap，安装照常完成（`app_service_fallback`）。换版本时用注销、注册重启，失败按原来的方式回滚到上一个版本 |
+| 两边说话 | `packages/supervisor/src/deploy/app-service-link.ts` | desktop-install 是 App 的子进程，按行请求，App 在 stdin 上回答 |
+| 清旧身份 | 同上 `resetLegacyPrivacy` | 切换成功后 `tccutil reset All com.bytezard.plc.agent`（和两个实验用的标识）|
+| 用途说明 | `desktop/desktop-builder.yml` 的 `mac.extendInfo` | App 的 Info.plist 加 NSLocalNetworkUsageDescription |
+| 签名 | `desktop/scripts/sign-app.cjs`、`scripts/desktop/make-signing-cert.sh`、`.github/workflows/release-macos.yml` | 发版时从两个 secret 读证书，在临时 keychain 里重签整个 App；没有证书时发版失败。本机构建留着 ad-hoc 并打印警告 |
+| 提示 | `packages/engine/src/host-permissions.ts`、设置页的卡 | 本地网络被拦时：打开开关以后重启后台服务；以前的 lead-agent 条目可以删 |
+
+为什么用 App 自己的程序当启动器，而不是往 App 里再放一份 Node：
+
+- 效果一样：launchd 拉起的程序在 App 包里，路径固定，签名是 App 的签名。它拉起的进程都算在它名下（TN3179 的 responsible code）。
+- 运行包照旧单独更新，supervisor 和 daemon 照旧用运行包自带的 Node，better-sqlite3 等原生模块不用跟着 App 的 Node 版本走。
+- App 不用多带一份约 117 MB 的 Node。
+- 2026-11-26 在本机核对过：`ELECTRON_RUN_AS_NODE=1 "…/Contents/MacOS/Bytezard Lead" -e "require(…agent-boot.cjs).runAgentBoot()"` 拉起了 supervisor，退出码照搬，日志写对了，ELECTRON_RUN_AS_NODE 没有传给 supervisor。
+
+### 还要主人做的
+
+1. 生成一次发版证书，设两个 secret（`sh scripts/desktop/make-signing-cert.sh <仓库外的目录>`，脚本最后打印 `gh secret set` 的两条命令）。设好以前，发版流程打 dmg 那一步会失败。
+2. 删掉「隐私与安全性 → 本地网络」里旧的 lead-agent、Bytezard Lead Probe 条目：选中，点「−」。
+3. 读 Chrome 资料目录这次不改。两条路：在「完全磁盘访问权限」里加上 Bytezard Lead（App 签名固定以后不会每次更新都失效，但能不能越过这项保护还没实测）；或者 chrome-devtools-mcp 改用 `--browserUrl`、`--wsEndpoint` 直接连 Chrome。
+
+### 第三次实测（待跑）
+
+`scripts/desktop/probe-app-service.sh` 从 /Applications 里的 App 复制两份测试 App（换了 bundle id），进程链和改好的版本一样，不碰正在跑的服务。结果写在下面。
