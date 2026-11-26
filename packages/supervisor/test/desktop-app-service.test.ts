@@ -1,0 +1,196 @@
+// 工单 #541：桌面版的后台服务由 App 用 SMAppService 注册，launchd 拉起的是 App 自己的程序，daemon 和它拉起的命令
+// 都算在 Bytezard Lead.app 名下。以前 plist 写在 ~/Library/LaunchAgents，程序是 runtime/versions/<版本>/bin/lead-agent：
+// macOS 按路径给每个版本记一条「lead-agent」，本地网络静默被拒。
+// 这里走 runDesktopInstall 的完整流程：文件、目录、库和 plist 是真的（临时 home 下面），launchctl、SMAppService、
+// 排空和健康检查换成假的。核对：全新安装、从旧 plist 升级、注册失败回滚、要用户批准、App 注册下换版本和它的回滚。
+import { existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { openDb } from "@pi-lead-child/store";
+import {
+  LEGACY_PLIST_BACKUP, runDesktopInstall, type AppServiceStatus, type DesktopAppService,
+} from "../src/deploy/desktop-install.js";
+import { desktopPlistOptions, LAUNCHD_LABEL, plistContent } from "../src/deploy/launchd.js";
+import { addRuntimeVersion, fakeHost, installedRuntime, installState, type Runtime } from "./desktop-fixtures.js";
+
+/** 假的 SMAppService。注册好、批准了时 supervisor 就在跑（和 fakeHost 的 launchd 共用一份状态）。 */
+function fakeAppService(env: ReturnType<typeof fakeHost>, o: {
+  registerFails?: string; neverStarts?: boolean; needsApproval?: boolean; approves?: boolean; initial?: AppServiceStatus;
+} = {}) {
+  let status: AppServiceStatus = o.initial ?? "not_registered";
+  const service: DesktopAppService & { calls: string[] } = {
+    calls: [],
+    status: async () => status,
+    register: async () => {
+      service.calls.push("register");
+      env.host.calls.push("app register");
+      if (o.registerFails) throw new Error(o.registerFails);
+      status = o.needsApproval ? "requires_approval" : "enabled";
+      if (status === "enabled" && !o.neverStarts) env.host.loaded = true;
+      return status;
+    },
+    unregister: async () => {
+      service.calls.push("unregister");
+      env.host.calls.push("app unregister");
+      status = "not_registered";
+      env.host.loaded = false;
+      return status;
+    },
+  };
+  // 用户在「登录项」里点了允许：等的时候服务起来。
+  if (o.needsApproval && o.approves) {
+    const wait = env.deps.supervisor.waitUntilAvailable;
+    env.deps.supervisor.waitUntilAvailable = async (ms) => {
+      if (status === "requires_approval") {
+        status = "enabled";
+        env.host.loaded = true;
+      }
+      return wait(ms);
+    };
+  }
+  return service;
+}
+
+function machine(o: { legacy?: boolean } = {}) {
+  const runtime = installedRuntime();
+  const env = fakeHost(runtime, { runningCommands: () => [] });
+  const legacyXml = plistContent(desktopPlistOptions(runtime.root, join(runtime.dataDir, "logs")));
+  if (o.legacy) {
+    mkdirSync(env.agentsDir, { recursive: true });
+    writeFileSync(env.plistPath, legacyXml);
+    env.host.loaded = true;
+    writeFileSync(join(runtime.installRoot, "install-state.json"), JSON.stringify({ version: 1, outcome: "installed", installedVersion: "1.3.0" }));
+  }
+  const cleanups: string[] = [];
+  env.deps.cleanupLegacyIdentity = async () => { cleanups.push("cleanup"); };
+  // 旧的 stopRunning 会删掉 plist（ops 的 uninstallAgent），假的也这样做，核对备份在停服务以前就做好了。
+  env.deps.launchd.stopRunning = async () => {
+    env.host.calls.push("stop");
+    env.host.loaded = false;
+    rmSync(env.plistPath, { force: true });
+  };
+  return { ...env, runtime, legacyXml, cleanups };
+}
+
+const launchdDone = (events: Array<{ step: string; state: string; code?: string; message: string }>) =>
+  events.filter((event) => event.step === "launchd" && event.state === "done").at(-1);
+
+describe("the background service registered by the App (SMAppService)", () => {
+  it("registers the service on a fresh Mac and writes no plist into ~/Library/LaunchAgents", async () => {
+    const f = machine();
+    const app = fakeAppService(f);
+    f.deps.appService = app;
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+    expect(existsSync(f.plistPath)).toBe(false);
+    expect(f.host.calls).toEqual(["capture", "stop", "app register", "ensure_running"]);
+    expect(launchdDone(f.host.events)).toMatchObject({ message: "The background service now runs as part of the Bytezard Lead app." });
+    expect(launchdDone(f.host.events)?.code).toBeUndefined();
+
+    // 再装一次：已经注册、服务在跑，什么都不动。
+    f.host.calls.length = 0;
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+    expect(f.host.calls).toEqual(["capture", "ensure_running"]);
+    expect(launchdDone(f.host.events)).toMatchObject({ code: "launchd_unchanged" });
+  });
+
+  it("moves an existing plist install to the App, keeps the data, removes the old plist and clears the old identity", async () => {
+    const f = machine({ legacy: true });
+    openDb(join(f.runtime.dataDir, "plc.db")).close();
+    writeFileSync(join(f.runtime.dataDir, "config.json"), "{\"env\":{\"EXAMPLE_FLAG\":\"on\"}}\n");
+    const app = fakeAppService(f);
+    f.deps.appService = app;
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+    expect(f.host.calls).toEqual(["capture", "stop", "app register", "ensure_running"]);
+    expect(existsSync(f.plistPath)).toBe(false);
+    expect(existsSync(join(f.runtime.installRoot, LEGACY_PLIST_BACKUP))).toBe(false);
+    expect(f.cleanups).toEqual(["cleanup"]);
+    // 数据和配置原样留着。
+    expect(existsSync(join(f.runtime.dataDir, "plc.db"))).toBe(true);
+    expect(readFileSync(join(f.runtime.dataDir, "config.json"), "utf8")).toContain("EXAMPLE_FLAG");
+    expect(installState(f.runtime.installRoot)).toMatchObject({ outcome: "installed", installedVersion: "1.3.0" });
+  });
+
+  it("puts the old plist back and starts the service the earlier way when the registration fails", async () => {
+    const f = machine({ legacy: true });
+    const app = fakeAppService(f, { registerFails: "Operation not permitted" });
+    f.deps.appService = app;
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+    // 旧 plist 原样回来，bootstrap 过，服务在跑；备份删掉了。
+    expect(readFileSync(f.plistPath, "utf8")).toBe(f.legacyXml);
+    expect(f.host.loaded).toBe(true);
+    expect(f.host.calls).toEqual(["capture", "stop", "app register", "app unregister", "stop", `bootstrap ${f.plistPath}`, "ensure_running"]);
+    expect(existsSync(join(f.runtime.installRoot, LEGACY_PLIST_BACKUP))).toBe(false);
+    expect(f.cleanups).toEqual([]);
+    expect(launchdDone(f.host.events)).toMatchObject({
+      code: "app_service_fallback",
+      message: "The background service could not move into the app, so it runs the earlier way: Operation not permitted",
+    });
+  });
+
+  it("writes a plist for the current runtime when a fresh registration fails, so the service still starts", async () => {
+    const f = machine();
+    f.deps.appService = fakeAppService(f, { neverStarts: true });
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+    expect(readFileSync(f.plistPath, "utf8")).toBe(f.legacyXml);
+    expect(launchdDone(f.host.events)).toMatchObject({ code: "app_service_fallback" });
+    expect(launchdDone(f.host.events)!.message).toContain("did not start in 60 seconds");
+  });
+
+  it("tells the user where to allow the background item and waits for it", async () => {
+    const f = machine({ legacy: true });
+    f.deps.appService = fakeAppService(f, { needsApproval: true, approves: true });
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+    const asked = f.host.events.find((event) => event.code === "app_service_needs_approval");
+    expect(asked?.message).toContain("Login Items & Extensions");
+    expect(launchdDone(f.host.events)?.code).toBeUndefined();
+    expect(existsSync(f.plistPath)).toBe(false);
+  });
+
+  it("goes back to the plist when the user does not allow the background item", async () => {
+    const f = machine({ legacy: true });
+    f.deps.appService = fakeAppService(f, { needsApproval: true });
+    f.deps.appServiceApprovalWaitMs = 10;
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+    expect(launchdDone(f.host.events)).toMatchObject({ code: "app_service_fallback" });
+    expect(launchdDone(f.host.events)!.message).toContain("not allowed in Login Items");
+    expect(readFileSync(f.plistPath, "utf8")).toBe(f.legacyXml);
+    expect(f.host.loaded).toBe(true);
+  });
+
+  describe("a new runtime version while the App runs the service", () => {
+    function upgraded() {
+      const f = machine();
+      f.deps.appService = fakeAppService(f, { initial: "enabled" });
+      f.host.loaded = true;
+      openDb(join(f.runtime.dataDir, "plc.db")).close();
+      addRuntimeVersion(f.runtime.installRoot, "1.2.0");
+      writeFileSync(join(f.runtime.installRoot, "install-state.json"), JSON.stringify({ version: 1, outcome: "installed", installedVersion: "1.2.0" }));
+      return f;
+    }
+    const shellPointsCurrentAt = (runtime: Runtime, version: string) => {
+      rmSync(runtime.root);
+      symlinkSync(join("versions", version), runtime.root);
+    };
+
+    it("restarts by unregistering and registering again, and writes no plist", async () => {
+      const f = upgraded();
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+      expect(f.host.events.find((event) => event.step === "detect" && event.state === "done")).toMatchObject({ takeover: "upgrade" });
+      expect(f.host.calls).toEqual(expect.arrayContaining(["drain", "app unregister", "app register", "health"]));
+      expect(f.host.calls.filter((call) => call.startsWith("launchctl bootstrap") || call.startsWith("bootstrap"))).toEqual([]);
+      expect(existsSync(f.plistPath)).toBe(false);
+      expect(installState(f.runtime.installRoot)).toMatchObject({ installedVersion: "1.3.0", serviceVersion: "1.3.0" });
+    });
+
+    it("points current back and registers again when the new version does not start", async () => {
+      const f = upgraded();
+      f.deps.takeover.health = async () => { throw new Error("the new daemon did not answer status"); };
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: false, code: "takeover_rolled_back" });
+      expect(readlinkSync(f.runtime.root)).toBe(join("versions", "1.2.0"));
+      expect(f.host.loaded).toBe(true);
+      expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app unregister", "app register", "app unregister", "app register"]);
+      expect(existsSync(f.plistPath)).toBe(false);
+      shellPointsCurrentAt(f.runtime, "1.3.0");
+    });
+  });
+});
