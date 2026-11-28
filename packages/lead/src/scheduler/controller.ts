@@ -19,8 +19,8 @@ export type LeadAbortReason =
   | { kind: "budget" }
   // 红线以后的交接窗口用完了。
   | { kind: "handoff_timeout" }
-  // 阶段超时（D7，P3 才用）。
-  | { kind: "stage_timeout"; stage: "A" | "B2" | "C" }
+  // 阶段超时（D7；#594）：模型请求发出以后醒着等了 waitedMs 还没有第一段输出（B1、B2），或者输出停了（C）。
+  | { kind: "stage_timeout"; stage: "A" | "B1" | "B2" | "C"; waitedMs?: number }
   // 用户的 /stop。
   | { kind: "user_stop" }
   // 停机前排空到时。

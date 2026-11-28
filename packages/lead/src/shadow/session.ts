@@ -4,7 +4,9 @@
 //   - 开头固定（SHADOW_OPENING）：建好会话以后先放进一轮固定的用户和助手消息，事件放在后面。
 //   - 模型：设置里选的（lead_shadow 的 model），没选时和主会话同一个。注册不到时用主会话的模型，结果里写明。
 //   - 用量：每次模型调用的 input、output、cacheRead、cacheWrite 加起来，记进 lead.shadow_run（daemon 写），用来比对省没省。
-//   - 时限：超过时限就中止，这一批全部交给主会话（resolveShadowOutcome）。
+//   - 时限：超过时限就中止，这一批全部交给主会话（resolveShadowOutcome）。时限按醒着的时间算（#594：合盖睡着的时间不算）。
+//   - 模型不出字（#594）：和 Lead 同一套首字超时、流中断超时（scheduler/stall-watch.ts），到了就中止，错误写「模型无响应」，
+//     这一批交给主会话。
 // 测试接缝：ShadowSessionFactory 可以注入（测试用 pi-ai 的假模型）。
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -12,6 +14,8 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { loadLeadModelConfig, registerLeadProviders, resolveLeadModel } from "../model-config.js";
 import { createIsolatedLookupSession, LOOKUP_MAX_OUTPUT_TOKENS, type LookupSession } from "../lookup/session.js";
 import { SHADOW_OPENING } from "./shadow.js";
+import type { Locale } from "@pi-lead-child/protocol";
+import { modelNoResponseError, stallLimitsFromEnv, StallWatch, type ModelStall, type StallLimits } from "../scheduler/stall-watch.js";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 export interface ShadowSessionRequest {
@@ -73,6 +77,12 @@ export interface ShadowTurnHooks {
   onCall?: (usage: Record<string, unknown>, stopReason: string | null) => void;
   timeoutMs?: number;
   now?: () => number;
+  /** 醒着的时间（daemon 给调度器的 awakeNow）：时限和首字超时按它算。不给时用 now。 */
+  awakeNow?: () => number;
+  /** 首字超时和流中断超时。不给时读环境变量（和 Lead 同一组）；false 时不看。 */
+  stall?: StallLimits | false;
+  /** 「模型无响应」那句错误用的语言（用户现在选的）。缺省英文。 */
+  locale?: Locale;
 }
 
 /**
@@ -86,15 +96,27 @@ export async function runShadowTurn(input: ShadowTurnHooks & {
   finished: () => boolean;
 }): Promise<{ usage: ShadowUsage; error: string | null; durationMs: number }> {
   const now = input.now ?? Date.now;
+  const awakeNow = input.awakeNow ?? now;
   const started = now();
+  const startedAwake = awakeNow();
   const usage: ShadowUsage = { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   let error: string | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
   let timedOut = false;
+  let stalled: ModelStall | null = null;
   const session = input.session;
+  const stallLimits = input.stall === undefined ? stallLimitsFromEnv() : input.stall;
+  const watch = stallLimits ? new StallWatch({
+    limits: stallLimits, awakeNow,
+    onStall: (stall) => { stalled = stall; void session.abort().catch(() => {}); },
+  }) : null;
   const unsubscribe = session.subscribe((event: any) => {
     if (event?.type === "tool_execution_start" && typeof event.toolName === "string") input.onToolStart?.(event.toolName);
+    // 一步的模型请求就要发出：开始等第一段输出；有了输出、这次回答结束时跟着走。
+    if (event?.type === "turn_start") watch?.request();
+    if (event?.type === "message_update" && event.message?.role === "assistant") watch?.output();
     if (event?.type !== "message_end" || event.message?.role !== "assistant") return;
+    watch?.end();
     const used = event.message.usage ?? {};
     input.onCall?.(used, event.message.stopReason ? String(event.message.stopReason) : null);
     usage.calls += 1;
@@ -106,15 +128,24 @@ export async function runShadowTurn(input: ShadowTurnHooks & {
   });
   try {
     const timeoutMs = input.timeoutMs ?? DEFAULT_SHADOW_TIMEOUT_MS;
-    timer = setTimeout(() => { timedOut = true; void session.abort().catch(() => {}); }, timeoutMs);
+    // 时限按醒着的时间算：隔一会儿看一次，不用一个长定时器（机器睡着时定时器怎么走取决于系统时钟，scheduler/clock-gap.ts）。
+    timer = setInterval(() => {
+      if (timedOut || awakeNow() - startedAwake < timeoutMs) return;
+      timedOut = true;
+      if (timer) clearInterval(timer);
+      timer = null;
+      void session.abort().catch(() => {});
+    }, Math.max(10, Math.min(5_000, Math.floor(timeoutMs / 4))));
     timer.unref?.();
     await session.prompt(input.text);
-    if (!input.finished() && !timedOut && !error) await session.prompt(NUDGE);
-    if (timedOut) error = `超过了 ${Math.round(timeoutMs / 1000)} 秒的时限`;
+    if (!input.finished() && !timedOut && !stalled && !error) await session.prompt(NUDGE);
+    if (stalled) error = modelNoResponseError(stalled, input.locale);
+    else if (timedOut) error = `超过了 ${Math.round(timeoutMs / 1000)} 秒的时限`;
   } catch (caught) {
-    error ??= timedOut ? "超过了时限" : caught instanceof Error ? caught.message : String(caught);
+    error = stalled ? modelNoResponseError(stalled, input.locale) : error ?? (timedOut ? "超过了时限" : caught instanceof Error ? caught.message : String(caught));
   } finally {
-    if (timer) clearTimeout(timer);
+    if (timer) clearInterval(timer);
+    watch?.dispose();
     try { unsubscribe(); } catch { /* 会话已经坏了 */ }
   }
   return { usage, error, durationMs: now() - started };

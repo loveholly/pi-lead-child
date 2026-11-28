@@ -9,6 +9,11 @@
 //     就叫 daemon 释放 Lead（换掉会话，session-slot.ts）。规则是固定的，不问模型。中止已经发出、还没停下时用户再 /stop，
 //     daemon 调 releaseNow，马上释放。中止晚到了（释放以前停下了）就取消释放，写 abort.late。
 //   · 记录：每个单元的开始和结束、值得记的决定、中止，写进 events 表（record）和会话文件（extension 绑定的 recorder）。
+//   · 醒着的时间（#594）：给了 clockGap 时，每个事件交给状态机之前先看一次进程有没有停住过（clock-gap.ts），停住的那一段先作为
+//     clock.gap 交给状态机。以前只有轮询报时钟：红线中断以后机器睡了一觉，醒来时 prompt.returned 比轮询先到，交接提示里写了
+//     「做了 17 分 56 秒」。首字超时（extension 的 stall-watch）和 shadow 的时限也按这里的醒着的时间（awakeNow）算。
+import { AwakeClock } from "./clock-gap.js";
+import type { ModelStall } from "./stall-watch.js";
 import { abortExecution, abortReasonText, LeadTaskController, type AbortExecutionResult, type LeadAbortReason } from "./controller.js";
 import {
   initialSchedulerState, isBusy, schedulerLine, schedulerStep,
@@ -72,6 +77,8 @@ export interface LeadSchedulerRuntimeOptions {
   // 释放 Lead（daemon 换掉会话）。不给时中止停不下只写 abort.stuck（以前的样子）。
   release?: (request: LeadReleaseRequest) => Promise<unknown>;
   newUnitId?: () => string;
+  // 检测进程停住的时间（clock-gap.ts）：expectedMs 是轮询的间隔，thresholdMs 缺省按它算。不给时不检测，awakeNow 就是 now。
+  clockGap?: { expectedMs: number; thresholdMs?: number };
 }
 
 // 一次还没停下的中止（同一步里第二次中止，例如红线以后用户 /stop，算同一次）。
@@ -105,10 +112,39 @@ export class LeadSchedulerRuntime {
   #releasing: Promise<void> | null = null;
   readonly #options: LeadSchedulerRuntimeOptions;
   readonly #now: () => number;
+  readonly #clock: AwakeClock | null;
 
   constructor(options: LeadSchedulerRuntimeOptions) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
+    this.#clock = options.clockGap ? new AwakeClock({
+      ...options.clockGap, wall: this.#now,
+      onGap: (gapMs) => {
+        this.#options.log(schedulerLine("clock.gap_seen", { gapMs, unit: this.#state.unit?.id ?? "-" }));
+        this.dispatch({ type: "clock.gap", gapMs });
+      },
+    }) : null;
+  }
+
+  /** 看一次进程有没有停住过：停住过时把那一段交给状态机（clock.gap）。返回停住的毫秒数。 */
+  checkClock(): number {
+    return this.#clock?.check() ?? 0;
+  }
+
+  /** 醒着的时间（毫秒，只用来算差）：先看一次时钟。没有检测时就是 now。 */
+  awakeNow(): number {
+    return this.#clock ? this.#clock.now() : this.#now();
+  }
+
+  /** extension 发现这一步的模型不出字了（stall-watch.ts，#594）：交给状态机决定中不中止。 */
+  stageTimeout(stall: ModelStall): SchedulerEffect[] {
+    return this.dispatch({ type: "stage.timeout", ...stall });
+  }
+
+  /** extension 看到这一步的模型有了第一段输出。每个单元只交给状态机一次。 */
+  noteOutput(): void {
+    const unit = this.#state.unit;
+    if (unit && !unit.output) this.dispatch({ type: "step.output" });
   }
 
   get state(): SchedulerState {
@@ -238,6 +274,8 @@ export class LeadSchedulerRuntime {
   }
 
   dispatch(event: SchedulerEvent): SchedulerEffect[] {
+    // 按时间做判断之前，先把停住的那一段扣掉（clock.gap 自己不再看，免得绕回来）。
+    if (event.type !== "clock.gap") this.checkClock();
     const before = this.#state;
     const step = schedulerStep(before, event, this.#now());
     this.#state = step.state;

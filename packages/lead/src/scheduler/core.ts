@@ -114,6 +114,9 @@ export interface UnitState {
   preemptPending: { by: string; at: number } | null;
   // 机器睡着、进程停住的时间（clock.gap，工单「夜间挂起风暴」）。预算和交接窗口不算这段时间。
   pausedMs: number;
+  // 模型在这个单元里输出过东西（文字、思考或者工具调用的第一段，step.output）。一个字都没出、也没调工具的单元被红线停下，
+  // 是模型没有回答（#594）：不当成功，也不挂起。旧的状态没有这个字段，当没有输出。
+  output?: boolean;
 }
 
 export interface SchedulerState {
@@ -171,7 +174,12 @@ export type SchedulerEvent =
   | { type: "preempt.withdraw"; by: string }
   // 进程停住了一段时间（机器睡眠、合盖，或者主线程被卡住）：gapMs 是没有醒着的时间。就地预算和交接窗口按醒着的时间算，
   // 不把它算进去（2026-11-24 夜里：合盖以后每次只醒几秒，墙钟把 8–17 分钟的睡眠算成「就地做了」，一醒就停下）。
-  | { type: "clock.gap"; gapMs: number };
+  | { type: "clock.gap"; gapMs: number }
+  // 这一步的模型有了第一段输出（extension 的 message_update，每个单元只报一次）。
+  | { type: "step.output" }
+  // 这一步的模型请求不出字了（stall-watch.ts，#594）：醒着等过了门槛还没有第一段输出（B1、B2），或者输出停了（C）。
+  // 中止这一段（stage_timeout），不走红线交接，不挂起：daemon 按模型失败收尾，事件退回，按退避再试。
+  | { type: "stage.timeout"; stage: "B1" | "B2" | "C"; waitedMs: number; thresholdMs: number };
 
 /** 要写进 events 表和会话文件的调度记录（D12）。payload 里只有编号、数字和种类。 */
 export type SchedulerRecordKind = "unit_started" | "unit_ended" | "decided" | "aborted" | "lane_changed" | "stage_slow"
@@ -232,6 +240,12 @@ export function abortedForPreempt(state: SchedulerState): boolean {
   return state.unit?.aborts.some((reason) => reason.kind === "preempt") ?? false;
 }
 
+/** 模型请求不出字，这一段被中止了（stage_timeout，#594）：返回那次中止；没有时为 null。 */
+export function modelStall(state: SchedulerState): Extract<LeadAbortReason, { kind: "stage_timeout" }> | null {
+  const found = state.unit?.aborts.find((reason) => reason.kind === "stage_timeout");
+  return found?.kind === "stage_timeout" ? found : null;
+}
+
 /** 这一步以 aborted 结束，是红线要求的（停下，或者交接超时）。 */
 export function abortedByRedLine(state: SchedulerState): boolean {
   const phase = redLinePhase(state);
@@ -243,8 +257,8 @@ export function abortedByRedLine(state: SchedulerState): boolean {
  * 是模型一直没有给出回答（请求挂住、连不上）。daemon 把它记成一次模型调用失败（model-hold.ts 的熔断），
  * 连续几次以后暂停自动调用、告诉用户，不再一轮轮静默地挂起（2026-11-24 夜里的挂起风暴）。
  */
-export function emptyRedLineUnit(unit: Pick<UnitState, "totalToolCalls" | "aborts"> | null | undefined): boolean {
-  if (!unit || unit.totalToolCalls > 0) return false;
+export function emptyRedLineUnit(unit: Pick<UnitState, "totalToolCalls" | "aborts" | "output"> | null | undefined): boolean {
+  if (!unit || unit.totalToolCalls > 0 || unit.output) return false;
   return unit.aborts.some((reason) => reason.kind === "budget" || reason.kind === "handoff_timeout");
 }
 
@@ -252,7 +266,7 @@ export function emptyRedLineUnit(unit: Pick<UnitState, "totalToolCalls" | "abort
  * 一轮结束时，对模型暂停（model-hold.ts）做什么：答上了解除（lift），一个工具都没调就被红线停下的记一次失败（fail）。
  * 没答上的一轮在出错的地方已经记过失败，这里不再记（null）。以前答上了就一律解除，空转的单元把熔断的计数一次次清零。
  */
-export function modelHoldAfterUnit(succeeded: boolean, unit: Pick<UnitState, "totalToolCalls" | "aborts"> | null | undefined): "lift" | "fail" | null {
+export function modelHoldAfterUnit(succeeded: boolean, unit: Pick<UnitState, "totalToolCalls" | "aborts" | "output"> | null | undefined): "lift" | "fail" | null {
   if (!succeeded) return null;
   return emptyRedLineUnit(unit) ? "fail" : "lift";
 }
@@ -321,6 +335,8 @@ function checkBudget(state: SchedulerState, facts: BudgetFacts, now: number): Sc
   const effects: SchedulerEffect[] = [];
   let unit = state.unit;
   if (state.draining || !unit || unit.budgetStartedAt === null || unit.redLine) return { state, effects };
+  // 模型不出字，这一段已经中止了（stage_timeout）：这一轮按模型失败收尾，不再走红线（#594）。
+  if (modelStall(state)) return { state, effects };
   // 正在压缩上下文：不停下。压缩做完以后的这一次检查照常。
   if (facts.compacting) return { state, effects };
   const { limits } = facts;
@@ -467,7 +483,7 @@ export function schedulerStep(state: SchedulerState, event: SchedulerEvent, now:
         id: event.id, lane: event.lane, source: event.source, origin: event.origin, turnId: event.turnId,
         openedAt: now, beganAt: null, budgetStartedAt: null, toolCalls: 0, totalToolCalls: 0, steps: 0,
         yellowReminded: false, secondReminded: false, queueNoticed: false, queueHeld: false, redLine: null, aborts: [],
-        tools: {}, segment: 1, handedOff: null, preemptPending: null, pausedMs: 0,
+        tools: {}, segment: 1, handedOff: null, preemptPending: null, pausedMs: 0, output: false,
       };
       const deadline = LANES[event.lane].firstResponseMs;
       return {
@@ -594,7 +610,11 @@ export function schedulerStep(state: SchedulerState, event: SchedulerEvent, now:
       }
       const reason: LeadAbortReason = { kind: "handoff_timeout" };
       // 交接窗口到了还没交（H1）：中止这一段，单元挂起（H10）。已经交了（Lead 还在写那句话）时只中止。
-      const suspend: SchedulerEffect[] = unit.handedOff ? [] : [
+      // 模型一个字都没出、也没调工具（#594）：没有可交接的工作，不挂起；daemon 把这一轮记成失败，事件退回，按退避再试。
+      const empty = emptyRedLineUnit({ ...unit, aborts: [...unit.aborts, reason] });
+      const suspend: SchedulerEffect[] = unit.handedOff ? [] : empty ? [
+        { type: "log", line: schedulerLine("decide", { ...unitFields(unit), decision: "no_suspend", reason: "empty_unit", sinceStopMs: now - unit.redLine.stoppedAt }) },
+      ] : [
         { type: "log", line: schedulerLine("decide", { ...unitFields(unit), decision: "suspend", reason: "handoff_timeout", sinceStopMs: now - unit.redLine.stoppedAt }) },
         { type: "unit.suspend", reason: "handoff_timeout" },
       ];
@@ -606,7 +626,8 @@ export function schedulerStep(state: SchedulerState, event: SchedulerEvent, now:
     case "handoff.done": {
       if (!unit?.redLine || unit.redLine.phase === "done") return { state, effects: [] };
       // 交接这一段结束了却没有交（例如只写了一句话，或者用 follow_up 记了一条）：单元挂起（H1、H10）。窗口到时已经挂起过的不再挂。
-      const skipped = !unit.handedOff && unit.redLine.phase === "handoff";
+      // 一个字都没出的单元（#594）不挂起：没有可交接的工作，daemon 把这一轮记成失败。
+      const skipped = !unit.handedOff && unit.redLine.phase === "handoff" && !emptyRedLineUnit(unit);
       return {
         state: withUnit(state, { ...unit, redLine: { ...unit.redLine, phase: "done" } }),
         effects: [
@@ -636,7 +657,7 @@ export function schedulerStep(state: SchedulerState, event: SchedulerEvent, now:
         return preemptNow(state, unit.preemptPending.by, now, "yield_point", now - unit.preemptPending.at);
       }
       // 让出点（D3、D4）：用掉的时间加上一步的 p90 会超过就地预算时，这一步不再开始，在这里停下，请 Lead 交接。
-      if (!unit || state.draining || unit.budgetStartedAt === null || unit.redLine || event.facts.compacting) return { state, effects: [] };
+      if (!unit || state.draining || unit.budgetStartedAt === null || unit.redLine || event.facts.compacting || modelStall(state)) return { state, effects: [] };
       const elapsed = now - unit.budgetStartedAt;
       const { budgetMs } = event.facts.limits;
       if (elapsed + event.stepP90Ms < budgetMs) return { state, effects: [] };
@@ -691,6 +712,8 @@ export function schedulerStep(state: SchedulerState, event: SchedulerEvent, now:
       // 红线在停这一轮、请 Lead 交接：这一轮马上结束，用户的消息接着开一轮。
       if (unit.redLine) return skip("red_line");
       if (unit.aborts.some((reason) => reason.kind === "preempt")) return skip("already_preempted");
+      // 模型不出字，这一段已经中止了：这一轮马上按失败结束，用户的消息接着开一轮。
+      if (modelStall(state)) return skip("stage_timeout");
       const running = Object.values(unit.tools);
       if (running.length) {
         // 工具在跑（写操作不能打断，D5）：到下一个让出点再中止。
@@ -725,6 +748,33 @@ export function schedulerStep(state: SchedulerState, event: SchedulerEvent, now:
           { type: "record", kind: "decided", payload: {
             unitId: unit.id, turnId: unit.turnId, lane: laneName(unit.lane), decision: "clock_gap", gapMs: gap, pausedMs: next.pausedMs,
           } },
+        ],
+      };
+    }
+    case "step.output": {
+      if (!unit || unit.output) return { state, effects: [] };
+      return { state: withUnit(state, { ...unit, output: true }), effects: [] };
+    }
+    case "stage.timeout": {
+      if (!unit) return { state, effects: [] };
+      const fields = { ...unitFields(unit), stage: event.stage, waitedMs: event.waitedMs, thresholdMs: event.thresholdMs };
+      const skip = (reason: string): SchedulerStep => ({
+        state, effects: [{ type: "log", line: schedulerLine("decide", { ...fields, decision: "no_stage_timeout", reason }) }],
+      });
+      if (state.draining) return skip("draining");
+      // 红线已经在停这一轮（交接窗口有自己的时限）；别的中止（/stop、抢占、让路）已经在停这一段。
+      if (unit.redLine) return skip("red_line");
+      if (unit.aborts.length) return skip(`aborted:${unit.aborts.map(abortReasonText).join(",")}`);
+      const reason: LeadAbortReason = { kind: "stage_timeout", stage: event.stage, waitedMs: event.waitedMs };
+      return {
+        state: withUnit(state, { ...unit, aborts: [...unit.aborts, reason] }),
+        effects: [
+          { type: "log", line: schedulerLine("decide", { ...fields, decision: "stage_timeout", steps: unit.steps, toolCalls: unit.totalToolCalls }) },
+          { type: "record", kind: "decided", payload: {
+            unitId: unit.id, turnId: unit.turnId, lane: laneName(unit.lane), decision: "stage_timeout", stage: event.stage,
+            waitedMs: event.waitedMs, thresholdMs: event.thresholdMs,
+          } },
+          ...abortEffects(unit, reason, now, { waitedMs: event.waitedMs }),
         ],
       };
     }
