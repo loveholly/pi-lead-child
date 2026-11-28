@@ -4,7 +4,7 @@
 // describeAdapterContract。接入说明见 docs/runtime-adapter-guide.md。
 // Seam 2：adapter 经启动垫片（工单 14）启动 fake CLI。用例只看三样东西：adapter 发出的事件、wait() 的结果、
 // fake CLI 记下的 argv 和环境。
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -293,6 +293,14 @@ export function describeAdapterContract<Options>(adapter: RuntimeAdapter<Options
       expect(exit.ok).toBe(false);
     });
 
+    // #595：adapter 结束 Run 的时候（事件流结束、wait() 返回），垫片的启动目录已经删除。
+    // 测试读完事件就结束，测试文件结束时检查临时目录。pi 的 adapter 在 exit 上结束 Run，不等 close，
+    // 以前目录要到 close 之前才删，所以 pi 的测试文件偶尔留下 plc-launch-* 目录。
+    it("leaves no launch directory once the CLI has exited and the run has ended", async () => {
+      const { handle } = await run(fake.scenarios.missingResult);
+      expect(existsSync(handle.process!.launcher!.dir)).toBe(false);
+    });
+
     // 暂停、停止和停留到期都经 interrupt 结束 CLI（manager）。CLI 可能忽略 SIGTERM，所以宽限期之后要 SIGKILL。
     it("ends the run and stops the CLI on interrupt, even when the CLI ignores SIGTERM", async () => {
       const marker = join(tempDir(), "marker");
@@ -310,6 +318,8 @@ export function describeAdapterContract<Options>(adapter: RuntimeAdapter<Options
       expect(readText(marker)).toContain("SIGTERM");
       expect(onlyTerminal(events).type).toBe("run.failed");
       expect(ended).toMatchObject({ ok: false, signal: "SIGKILL" });
+      // interrupt 返回时，启动目录已经删除（#595）。
+      expect(existsSync(handle.process!.launcher!.dir)).toBe(false);
       const cli = handle.process!.pid!;
       const shim = handle.process!.launcher!.pid;
       await vi.waitFor(() => expect([alive(cli), alive(shim)]).toEqual([false, false]), { timeout: 5_000 });
