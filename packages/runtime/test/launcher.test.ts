@@ -192,6 +192,47 @@ describe("the launch files", () => {
     expect(alive(child.launcher.pid)).toBe(false);
     expect(existsSync(child.launcher.dir)).toBe(false);
   });
+
+  // #595：pi 的 adapter 在 exit 上结束 Run，不等 close；启动失败时 adapter 在 error 上结束 Run。
+  // 测试读完事件就结束，测试文件结束时检查临时目录。所以每个结束事件到来时，目录都已经删除。
+  describe("are already removed when the process reports its end", () => {
+    function dirAtEachEvent(child: LaunchedProcess): Promise<Record<string, boolean>> {
+      const seen: Record<string, boolean> = {};
+      for (const event of ["error", "exit"]) {
+        child.once(event, () => { seen[event] = existsSync(child.launcher.dir); });
+      }
+      return new Promise((resolve) => child.once("close", () => {
+        seen.close = existsSync(child.launcher.dir);
+        resolve(seen);
+      }));
+    }
+
+    it("on exit, when the CLI exits by itself", async () => {
+      const child = await launch("process.exit(3)", { baseDir: undefined });
+      expect(await dirAtEachEvent(child)).toEqual({ exit: false, close: false });
+    });
+
+    it("on exit, when the CLI is killed", async () => {
+      const child = await launch("process.stdout.write('ready\\n'); setInterval(() => {}, 1000)", { baseDir: undefined });
+      const seen = dirAtEachEvent(child);
+      await vi.waitFor(() => expect(readFileSync(join(child.launcher.dir, LAUNCH_FILES.output), "utf8")).toContain("ready"));
+      child.kill("SIGKILL");
+      expect(await seen).toEqual({ exit: false, close: false });
+    });
+
+    it("on exit, when the shim itself is killed", async () => {
+      const child = await launch("process.stdout.write('ready\\n'); setInterval(() => {}, 1000)", { baseDir: undefined });
+      const seen = dirAtEachEvent(child);
+      await vi.waitFor(() => expect(readFileSync(join(child.launcher.dir, LAUNCH_FILES.output), "utf8")).toContain("ready"));
+      process.kill(child.launcher.pid, "SIGKILL");
+      expect(await seen).toEqual({ exit: false, close: false });
+    });
+
+    it("on error, when the CLI cannot start", async () => {
+      const child = await launch("", { command: "/definitely/missing/cli", baseDir: undefined });
+      expect(await dirAtEachEvent(child)).toEqual({ error: false, close: false });
+    });
+  });
 });
 
 describe("the output cursor of a launched process", () => {

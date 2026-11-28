@@ -36,8 +36,8 @@ const HANDSHAKE_TIMEOUT_MS = 15_000;
 const READ_CHUNK_BYTES = 256 * 1024;
 const MIN_POLL_MS = 5;
 const MAX_POLL_MS = 100;
-// 删除启动目录之前，最多等垫片退出这么久。垫片写完退出记录以后还要关闭控制 socket（这一步删除 control.sock），
-// 然后才退出，通常只要几毫秒。垫片卡住时，到时间照样删除目录。
+// 删除启动目录之前，最多等垫片退出这么久。垫片写完退出记录以后还要关闭控制 socket（这一步删除 ctl.sock），
+// 然后才退出，通常只要几毫秒。到时间还没有退出时，SIGKILL 垫片，再等同样久，然后照样删除目录。
 const SHIM_EXIT_WAIT_MS = 5_000;
 // macOS 的 unix socket 路径上限是 104 字节（含结尾的 0）。留一点余量。
 const MAX_SOCKET_PATH_BYTES = 100;
@@ -328,8 +328,29 @@ export async function launchProcess(spec: LaunchSpec): Promise<LaunchedProcess> 
   privateDir(base);
   // 每次启动一个新目录。暂停后恢复的 Run 沿用同一个 Run id，所以目录名带随机后缀。
   const dir = mkdtempSync(join(base, ownsBase ? "plc-launch-" : `r${spec.runId}-`));
+  const started: { shim: ChildProcess | null; extraDir: string | null } = { shim: null, extraDir: null };
+  try {
+    return await startShim(spec, dir, ownsBase, started);
+  } catch (error) {
+    // 启动失败时删除这次新建的目录（#595）。垫片可能还活着（例如握手超时），还在往目录里写文件，
+    // 这时删除目录可能只删掉一部分（见 removeLaunchDir）。所以先停止垫片，等它退出，再删除。
+    if (started.shim) await stopShim(started.shim);
+    if (ownsBase) removeLaunchDir(dir);
+    if (started.extraDir) removeLaunchDir(started.extraDir);
+    throw error;
+  }
+}
+
+// launchProcess 的主体。started 记下已经建好的东西，失败时 launchProcess 据此清理。
+async function startShim(
+  spec: LaunchSpec,
+  dir: string,
+  ownsBase: boolean,
+  started: { shim: ChildProcess | null; extraDir: string | null },
+): Promise<LaunchedProcess> {
   chmodSync(dir, 0o700);
   const control = controlPathFor(dir);
+  started.extraDir = control.extraDir;
   const token = randomBytes(24).toString("hex");
   const logFd = openSync(join(dir, LAUNCH_FILES.log), "a", 0o600);
   let shim: ChildProcess;
@@ -341,24 +362,15 @@ export async function launchProcess(spec: LaunchSpec): Promise<LaunchedProcess> 
   } finally {
     closeSync(logFd);
   }
+  started.shim = shim;
   const removeOnExit = [...(spec.removeOnExit ?? []), ...(control.extraDir ? [control.extraDir] : [])];
-  const discard = () => {
-    if (ownsBase) removeLaunchDir(dir);
-    if (control.extraDir) rmSync(control.extraDir, { recursive: true, force: true });
-  };
   shim.stdin!.on("error", () => { /* 垫片提前退出时，握手会报告 */ });
-  // 先写启动记录，再交出启动说明（见 writeLaunchRecord）。写不了记录时，垫片还没有启动 CLI，停止它。
+  // 先写启动记录，再交出启动说明（见 writeLaunchRecord）。写不了记录时，垫片还没有启动 CLI，launchProcess 停止它。
   if (shim.pid !== undefined) {
-    try {
-      writeLaunchRecord({
-        runId: spec.runId,
-        identity: { version: 1, pid: shim.pid, childPid: null, token, dir, controlPath: control.path },
-      });
-    } catch (error) {
-      shim.kill("SIGKILL");
-      discard();
-      throw error;
-    }
+    writeLaunchRecord({
+      runId: spec.runId,
+      identity: { version: 1, pid: shim.pid, childPid: null, token, dir, controlPath: control.path },
+    });
   }
   shim.stdin!.end(JSON.stringify({
     version: PROTOCOL_VERSION,
@@ -374,25 +386,17 @@ export async function launchProcess(spec: LaunchSpec): Promise<LaunchedProcess> 
     removeOnExit,
     killGraceMs: spec.killGraceMs,
   }));
-  let handshake: Handshake;
-  try {
-    handshake = await readHandshake(shim);
-  } catch (error) {
-    discard();
-    throw error;
-  }
+  const handshake = await readHandshake(shim);
   if (handshake.version !== PROTOCOL_VERSION) {
-    discard();
     throw new Error(`launcher speaks protocol ${String(handshake.version)}, expected ${PROTOCOL_VERSION}`);
   }
   if (!handshake.ok && !handshake.spawnError) {
-    discard();
     throw new Error(`launcher failed: ${handshake.fatal ?? "unknown error"}`);
   }
   // 握手以后 daemon 和垫片之间只剩文件和控制 socket。
   shim.stdout!.destroy();
   shim.unref();
-  const launched = new LaunchedProcess({
+  return new LaunchedProcess({
     shim,
     identity: {
       version: 1, pid: handshake.shimPid ?? shim.pid!, childPid: handshake.childPid ?? null,
@@ -402,7 +406,29 @@ export async function launchProcess(spec: LaunchSpec): Promise<LaunchedProcess> 
     hasStdin: spec.stdin === true,
     removeDirOnClose: ownsBase,
   });
-  return launched;
+}
+
+// 垫片已经退出时立即返回。否则等它退出，最多 timeoutMs。返回垫片是否已经退出。
+function shimExitWithin(shim: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (shim.exitCode !== null || shim.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const done = (exited: boolean) => {
+      clearTimeout(timer);
+      shim.removeListener("exit", onExit);
+      resolve(exited);
+    };
+    const onExit = () => done(true);
+    const timer = setTimeout(() => done(false), timeoutMs);
+    shim.once("exit", onExit);
+  });
+}
+
+// 启动失败时停止垫片：SIGKILL，再等它退出（有上限）。垫片没有启动成功，没有要保留的东西。
+// pid 为 undefined：垫片根本没有启动（spawn 报 error），没有要等的进程。
+async function stopShim(shim: ChildProcess): Promise<void> {
+  if (shim.pid === undefined || shim.exitCode !== null || shim.signalCode !== null) return;
+  try { shim.kill("SIGKILL"); } catch { /* 已经退出 */ }
+  await shimExitWithin(shim, SHIM_EXIT_WAIT_MS);
 }
 
 // ── 接管（spec D7，工单 15）────────────────────────────────────────────────────
@@ -610,14 +636,15 @@ export class LaunchedProcess extends EventEmitter implements RuntimeProcess {
   outputOffset = 0;
 
   private readonly control: LauncherControl | null;
+  private readonly shim: ChildProcess | null;
   private readonly removeDirOnClose: boolean;
+  private readonly shimExitWaitMs: number;
   private file: FileHandle | null = null;
   private readonly readBuffer = Buffer.alloc(READ_CHUNK_BYTES);
   private partial = Buffer.alloc(0);
   // 还没有结束的那一行 stdout 的第一帧的起点。
   private openLineStart: number | null = null;
   private shimExited = false;
-  private readonly shimExitWaiters: Array<() => void> = [];
   private finished = false;
   private detached = false;
   private pollDelay = MIN_POLL_MS;
@@ -634,14 +661,17 @@ export class LaunchedProcess extends EventEmitter implements RuntimeProcess {
     removeDirOnClose: boolean;
     control?: LauncherControl | null;
     shimExited?: boolean;
+    // 删除启动目录之前等垫片退出的上限，缺省 SHIM_EXIT_WAIT_MS。测试用它缩短等待。
+    shimExitWaitMs?: number;
   }) {
     super();
     this.launcher = options.identity;
     this.removeDirOnClose = options.removeDirOnClose;
+    this.shim = options.shim;
+    this.shimExitWaitMs = options.shimExitWaitMs ?? SHIM_EXIT_WAIT_MS;
     this.pid = options.spawnError ? undefined : options.identity.childPid ?? undefined;
     const shimGone = () => {
       this.shimExited = true;
-      for (const waiter of this.shimExitWaiters.splice(0)) waiter();
       this.wake?.();
     };
     options.shim?.once("exit", shimGone);
@@ -668,14 +698,14 @@ export class LaunchedProcess extends EventEmitter implements RuntimeProcess {
       syscall: record.syscall ?? undefined, path: record.path ?? undefined,
     });
     this.exitCode = record.errno;
-    setImmediate(() => {
+    this.afterCleanup(() => {
       this.emit("error", error);
       this.stdin?.destroy();
       this.stdout.push(null);
       this.stderr.push(null);
       this.stdout.resume();
       this.stderr.resume();
-      this.closeAfterCleanup(record.errno, null);
+      this.emit("close", record.errno, null);
     });
   }
 
@@ -813,13 +843,13 @@ export class LaunchedProcess extends EventEmitter implements RuntimeProcess {
     void this.file?.close().catch(() => {});
     this.control?.close();
     // 先让已经推进流里的数据送达，再报告退出。pi 在 exit 事件里读 stderr，这时 stderr 已经完整。
-    setImmediate(() => {
+    this.afterCleanup(() => {
       this.emit("exit", record.exitCode, record.signal);
       let open = 2;
       const closed = () => {
         open -= 1;
         if (open > 0) return;
-        this.closeAfterCleanup(record.exitCode, record.signal);
+        this.emit("close", record.exitCode, record.signal);
       };
       for (const stream of [this.stdout, this.stderr]) {
         stream.once("end", closed);
@@ -830,38 +860,41 @@ export class LaunchedProcess extends EventEmitter implements RuntimeProcess {
     });
   }
 
-  // 启动目录由 daemon 新建时（removeDirOnClose），先等垫片退出，再删除目录，最后发 close。
-  // 所以等 close 的一方（测试、adapter）看到 close 时，目录已经不在了。
-  // 起因（#592）：以前 close 之后立刻删除目录，那时垫片可能刚写完退出记录，还在关闭控制 socket（删除 ctl.sock）：
+  // 结束事件（error、exit、close）之前的收尾。启动目录由 daemon 新建时（removeDirOnClose），
+  // 先等垫片退出，再删除目录，然后才发第一个结束事件。所以不管调用方在哪个结束事件上收尾，目录都已经不在了。
+  // emit 总在 setImmediate 里调用：已经推进流里的数据先送达。
+  //
+  // 起因一（#592）：以前 close 之后立刻删除目录，那时垫片可能刚写完退出记录，还在关闭控制 socket（删除 ctl.sock）：
   // launcher-shim.mjs 的 finish 先 writeExitRecord，再 release → closeControl。
   // Linux 上 Node 24 的 rmSync 用 libstdc++ 的 remove_all：遍历时一个条目被别人删掉（ENOENT），remove_all 就停下，
   // 剩下的条目和目录本身都没删，Node 却把 ENOENT 当成成功，不报错。目录就这样留下了。
-  private closeAfterCleanup(code: number | null, signal: NodeJS.Signals | null): void {
+  // 起因二（#595）：#592 只让 close 等删除目录。pi 的 adapter 在 exit 上结束 Run（pi.ts 的 processEnded 和
+  // exit 处理），启动失败时在 error 上结束 Run。测试读完事件就结束，测试文件结束时检查临时目录，
+  // 这时 close 可能还没来，目录还在。
+  private afterCleanup(emit: () => void): void {
     if (!this.removeDirOnClose) {
-      this.emit("close", code, signal);
+      setImmediate(emit);
       return;
     }
     void this.waitForShimExit().then(() => {
       removeLaunchDir(this.launcher.dir);
-      this.emit("close", code, signal);
+      setImmediate(emit);
     });
   }
 
-  private waitForShimExit(): Promise<void> {
-    if (this.shimExited) return Promise.resolve();
-    return new Promise((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(done, SHIM_EXIT_WAIT_MS);
-      this.shimExitWaiters.push(done);
-    });
+  // 等垫片退出，最多 shimExitWaitMs。还没有退出时 SIGKILL 它，再等同样久：
+  // 垫片写完退出记录以后没有要保留的东西，删除目录时它不能还在删 ctl.sock。
+  private async waitForShimExit(): Promise<void> {
+    if (this.shimExited || !this.shim) return;
+    if (await shimExitWithin(this.shim, this.shimExitWaitMs)) return;
+    try { this.shim.kill("SIGKILL"); } catch { /* 已经退出 */ }
+    await shimExitWithin(this.shim, this.shimExitWaitMs);
   }
 }
 
-// 删除启动目录，删完核对一遍：rmSync 在条目同时被删时会只删一部分却不报错（见 closeAfterCleanup）。
+// 删除启动目录，删完核对一遍：rmSync 在条目同时被删时会只删一部分却不报错（见 afterCleanup）。
 // 删除失败不抛出：这里在事件回调里，抛出会成为未捕获的异常。留下的目录由测试的临时目录检查报告。
+// 也用于启动失败时删除 /tmp 下的控制 socket 目录。
 function removeLaunchDir(dir: string): void {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
