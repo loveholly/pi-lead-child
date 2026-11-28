@@ -27,9 +27,13 @@
 //     多一条消息会让这次运行多调一次模型。
 //   · 让出点（D3、D4）：第二步起的 turn_start（工具结果回来以后、下一次模型请求之前）叫 hooks.yieldPoint，
 //     调度器在这里决定要不要停下这一轮、请 Lead 交接。
+//
+// #594（2026-11-28 夜里，模型拿到 200 以后一个字都不回）：等第一段输出过慢时以前只记 stage_slow。现在加了首字超时和流中断超时
+// （stall-watch.ts），按醒着的时间算：到了门槛记一行 [sched] stage.timeout，交给调度器（stage.timeout），由它中止这一段。
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { redLineGateExtension } from "../red-line.js";
 import type { LeadSchedulerRuntime, LeadStageInfo } from "./runtime.js";
+import { stallLimitsFromEnv, StallWatch, type StallLimits } from "./stall-watch.js";
 
 export const STAGE_A_WARN_MS = 10_000;
 // 等模型的第一段输出（B1、B2）等过这么久：记一条「模型回复慢」（D7、S8c）。这不算卡死，不中止。
@@ -47,7 +51,11 @@ export interface LeadSchedulerExtensionOptions {
   stageBSlowMs?: number;
   now?: () => number;
   // daemon 的调度器（runtime.ts）：单元编号、阶段、会话文件里的调度记录、阶段 A 超时的事件。不给时只记阶段。
-  scheduler?: Pick<LeadSchedulerRuntime, "unit" | "noteStage" | "bindSessionRecorder" | "unbindSessionRecorder" | "noteStageSlow">;
+  // awakeNow、stageTimeout、noteOutput（#594）：醒着的时间、模型不出字时中止、这个单元有了输出。
+  scheduler?: Pick<LeadSchedulerRuntime, "unit" | "noteStage" | "bindSessionRecorder" | "unbindSessionRecorder" | "noteStageSlow">
+    & Partial<Pick<LeadSchedulerRuntime, "awakeNow" | "stageTimeout" | "noteOutput">>;
+  // 首字超时和流中断超时（stall-watch.ts）。不给时读环境变量；false 时不看。
+  stall?: StallLimits | false;
   // 红线以后这一轮能用的工具（red-line.ts）；没有限制时为 null。
   toolGate?: () => ReadonlySet<string> | null;
   // P2：交接的钩子（daemon 给）。
@@ -189,12 +197,27 @@ export function leadSchedulerExtension(options: LeadSchedulerExtensionOptions = 
     };
     // 调度器的记录（单元的开始和结束、决定、中止）写进会话文件，和对话记录放在一起（D12）。
     scheduler?.bindSessionRecorder(record);
+    // 首字超时和流中断超时（#594）：按醒着的时间算（调度器的 awakeNow，睡着的时间不算）。到了门槛只报一次，由调度器中止这一段。
+    const stallLimits = options.stall === undefined ? stallLimitsFromEnv() : options.stall;
+    let stallStep: StepState | null = null;
+    const watch = stallLimits ? new StallWatch({
+      limits: stallLimits,
+      awakeNow: () => (scheduler?.awakeNow ? scheduler.awakeNow() : now()),
+      onStall: (stall) => {
+        const state = stallStep;
+        const unit = unitId();
+        log(`[sched] stage.timeout stage=${stall.stage}${unit !== undefined ? ` unit=${unit ?? "-"}` : ""} run=${run} step=${state?.step ?? "-"} turn=${turnId() ?? "-"} waitedMs=${stall.waitedMs} thresholdMs=${stall.thresholdMs}`);
+        record({ kind: "stage_timeout", stage: stall.stage, run, step: state?.step ?? null, waitedMs: stall.waitedMs, thresholdMs: stall.thresholdMs, at: new Date().toISOString() });
+        hook(() => { scheduler?.stageTimeout?.(stall); });
+      },
+    }) : null;
     // 红线以后这一轮只能用交接的工具（以前是单独的 plc-red-line 扩展）。
     if (options.toolGate) redLineGateExtension(options.toolGate, log)(pi);
 
     const finishStep = (state: StepState) => {
       clearStageATimer();
       clearStageBTimer();
+      if (stallStep === state) { watch?.end(); stallStep = null; }
       // 这一步一直没等到输出就结束了（中止、出错）：界面上的「模型回复慢」撤掉。
       if (state.bSlow) {
         state.bSlow = false;
@@ -260,6 +283,8 @@ export function leadSchedulerExtension(options: LeadSchedulerExtensionOptions = 
       stage(state, "B1");
       clearStageATimer();
       clearStageBTimer();
+      stallStep = state;
+      watch?.request();
       stageBTimer = setTimeout(() => {
         stageBTimer = null;
         if (current !== state || state.firstOutputAt !== null || state.requestAt === null) return;
@@ -287,15 +312,18 @@ export function leadSchedulerExtension(options: LeadSchedulerExtensionOptions = 
       state.responseAt = now();
       state.status = typeof event.status === "number" ? event.status : null;
       stage(state, "B2");
+      if (stallStep === state) watch?.response();
     });
 
     pi.on("message_update", (event) => {
       const state = current;
       if (!state || (event.message as { role?: string }).role !== "assistant") return;
       const at = now();
+      if (stallStep === state) watch?.output();
       if (state.firstOutputAt === null) {
         state.firstOutputAt = at;
         clearStageBTimer();
+        hook(() => { scheduler?.noteOutput?.(); });
         if (state.bSlow && state.requestAt !== null) {
           log(`[sched] stage.over stage=B run=${run} step=${state.step} turn=${turnId() ?? "-"} ms=${at - state.requestAt} thresholdMs=${slowMs}`);
           state.bSlow = false;
@@ -311,6 +339,8 @@ export function leadSchedulerExtension(options: LeadSchedulerExtensionOptions = 
       const message = event.message as { role?: string; stopReason?: string; content?: Array<{ type?: string }>; usage?: unknown };
       if (!state || message.role !== "assistant") return;
       state.modelEndAt = now();
+      // 这一次回答结束了：不再等它的输出（工具在跑的时间不算不出字）。
+      if (stallStep === state) { watch?.end(); stallStep = null; }
       state.usage = stepUsage(message.usage);
       state.toolCalls = Array.isArray(message.content) ? message.content.filter((block) => block?.type === "toolCall").length : 0;
       if (message.stopReason && message.stopReason !== "stop" && message.stopReason !== "toolUse") state.stop = message.stopReason;
@@ -358,6 +388,8 @@ export function leadSchedulerExtension(options: LeadSchedulerExtensionOptions = 
     pi.on("session_shutdown", () => {
       clearStageATimer();
       clearStageBTimer();
+      watch?.dispose();
+      stallStep = null;
       scheduler?.unbindSessionRecorder(record);
     });
   };

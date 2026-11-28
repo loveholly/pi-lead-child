@@ -40,7 +40,10 @@ import { isSummaryTokenCapError, leadCompactionInstructions, LEAD_COMPACTION_BUD
 import { contextUsageLine, leadContextUsage, type LeadContextUsage } from "@pi-lead-child/lead";
 import { isInterruptedForSteer } from "@pi-lead-child/lead";
 import { compactionBeforeTurn } from "@pi-lead-child/lead";
-import { ClockGapDetector, clockGapThreshold, EMPTY_RED_LINE_FAILURE, modelHoldAfterUnit } from "@pi-lead-child/lead";
+import {
+  clockGapThreshold, EMPTY_RED_LINE_FAILURE, emptyRedLineTurnError, emptyRedLineUnit, isModelNoResponse, modelHoldAfterUnit,
+  modelNoResponseError, modelStall,
+} from "@pi-lead-child/lead";
 import {
   AutoCallBudget, autoCallBudgetLimits, autoCallUsageLine, cacheRetentionOf, ModelHold, modelBreakerLimitsFromEnv, PREFIX_WARM_LONG_MS,
   PREFIX_WARM_MS, uncachedTokens, wakePaceDecision, type ModelHoldPort,
@@ -827,6 +830,12 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     // 一步中止以后还停不下：abort.stuck 以后再等这么久，就换掉 Lead 的会话（releaseLead，.scratch/tool-occupancy/spec.md L3）。
     releaseWaitMs: releaseWaitMsFromEnv(),
     release: (request) => releaseLead(request),
+    // 进程停住的时间（机器睡眠、合盖；lead 的 clock-gap.ts）：每个事件交给调度器之前先看一次，停住的那一段不算进就地预算、
+    // 交接窗口（2026-11-24 夜里的挂起风暴；#594：门槛从 30 秒降到轮询间隔的 2 倍，红线以后的 prompt.returned 不再早于它）。
+    clockGap: {
+      expectedMs: Number(process.env.PLC_NOTICE_POLL_MS ?? 3000),
+      thresholdMs: clockGapThreshold(process.env, Number(process.env.PLC_NOTICE_POLL_MS ?? 3000)),
+    },
   });
   // 空闲车道 L4（lead 的 scheduler/idle-lane.ts、idle-runtime.ts，lead-scheduler spec D8，P4）：压缩、整理笔记、回收区的删除和
   // 清理扫描改到 Lead 空闲时做。压缩的摘要在子进程里写，接上只在 Lead 空闲时（几毫秒）；整理笔记的 L4 单元给新输入让路；
@@ -1052,14 +1061,10 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   // 两盏灯（lead 的 overflow.ts 和 red-line.ts，用户 2026-11-03）的状态和红线的阶段在调度器里（core.ts）。
   // 这里只留交接窗口的定时器：它是执行层的东西，到点时告诉调度器（handoff.timeout）。
   let handoffTimer: NodeJS.Timeout | null = null;
-  // 进程停住的时间（机器睡眠、合盖）：轮询和交接窗口的定时器每次被叫到时报一下（lead 的 clock-gap.ts）。停住的那一段
-  // 不算进就地预算和交接窗口（2026-11-24 夜里的挂起风暴）。
-  const clockGap = new ClockGapDetector({ thresholdMs: clockGapThreshold(), expectedMs: Number(process.env.PLC_NOTICE_POLL_MS ?? 3000) });
+  // 进程停住的时间（机器睡眠、合盖）：轮询和交接窗口的定时器每次被叫到时报一下（lead 的 clock-gap.ts）。调度器在每个事件之前
+  // 也看一次（runtime.ts）。停住的那一段不算进就地预算和交接窗口（2026-11-24 夜里的挂起风暴）。
   function noteClockGap(): void {
-    const gapMs = clockGap.observe(Date.now());
-    if (gapMs <= 0) return;
-    log(schedulerLine("clock.gap_seen", { gapMs, unit: sched.unit?.id ?? "-" }));
-    sched.dispatch({ type: "clock.gap", gapMs });
+    sched.checkClock();
   }
   const RED_LINE_TOOLS: ReadonlySet<string> = new Set(RED_LINE_HANDOFF_TOOLS);
   let publishControlEvent: (args: Parameters<typeof publishGatewayEvent>[1]) => ReturnType<typeof publishGatewayEvent> =
@@ -4023,6 +4028,8 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       feedLeadText((guard) => guard.push(delta));
     }
     if (event.type === "message_update") streamRenderUi(event.assistantMessageEvent);
+    // 模型在这个单元里出过字（#594）：一个字都没出的单元被红线停下时记成失败、不挂起。extension 也报一次，调度器只记第一次。
+    if (event.type === "message_update") sched.noteOutput();
     if (event.type === "tool_execution_end") sched.dispatch({ type: "tool.end", id: String(event.toolCallId) });
     if (event.type === "tool_execution_start") {
       // 输出算外部内容的工具（turn-origin.ts 的清单，没声明的也算）：这一轮算读过外部内容，记下是哪个工具。
@@ -4105,6 +4112,9 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
         } else if (stoppedByAbort && abortedForPreempt(sched.state)) {
           // 用户本人的消息抢占了这一轮（lead-scheduler spec D4，P3）：不是失败。单元已经挂起，交接包存好了。
           log("lead step stopped: the user's message preempted this unit");
+        } else if (stoppedByAbort && modelStall(sched.state)) {
+          // 模型请求不出字，调度器中止了这一步（stage_timeout，#594）：runTurnNow 按「模型无响应」收尾，这里不再记一次。
+          log("lead step stopped: the model gave no output (stage_timeout)");
         } else if (event.message.stopReason === "error" || event.message.stopReason === "aborted") {
           const rawError = String(
             event.message.errorMessage
@@ -4994,13 +5004,24 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
             if (!isLeadSessionReleased(handoffError)) throw handoffError;
             released = true;
           }
+        } else if (modelStall(sched.state)) {
+          // 模型不出字，调度器中止了这一段（#594）：下面按「模型无响应」收尾。
         } else {
           throw error;
         }
       }
       // 排空中断了这一轮：pi 不一定发出 aborted 的 message_end（例如中断时工具正在执行），按被打断收尾。
       if (abortedForRestart(sched.state)) throw new Error(LEAD_RESTART_INTERRUPTED_ERROR);
+      // 模型请求不出字，调度器中止了这一段（stage_timeout，#594）：这一轮按模型失败收尾。先探一次网络：断网按断网，
+      // 网是通的就是模型服务的问题。不交接、不挂起；系统回合不落成，交给它的事件留在游标后面，按退避再试。
+      const stall = modelStall(sched.state);
+      if (stall && !stoppedByUser(sched.state) && !released) {
+        throw new Error(modelNoResponseError({ stage: stall.stage === "A" ? "B1" : stall.stage, waitedMs: stall.waitedMs ?? 0, thresholdMs: 0 }, getLocale(db)));
+      }
       if (activeTurnError && !stoppedByUser(sched.state) && !released) throw new Error(activeTurnError);
+      // 一个字都没出、也没调工具就被红线停下的一轮（#594）：模型没有回答。以前它走成功的分支（turnSucceeded，系统回合不留痕迹），
+      // read_lead_turns 和顶栏都显示一切正常。现在记成失败：系统回合落成一轮失败，顶栏记一次失败，事件按退避再试。
+      if (emptyRedLineUnit(sched.unit) && !stoppedByUser(sched.state) && !released) throw new Error(emptyRedLineTurnError(getLocale(db)));
       // 这次运行结束时还在 pi 队列里的输入：交出去时 pi 已经过了最后一次取队列。用户的消息转为下一轮的输入，
       // 插进来的系统事件不算交给了 Lead（工单 04）。
       takeLeftoverInputs();
@@ -5079,6 +5100,12 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
           leadHealth.reclassify(error);
         }
       }
+      // 模型无响应（#594：首字超时、流中断，或者一个字都没出就被红线停下）：顶栏和 read_lead_turns 的健康状态记一次失败。
+      // 别的失败在 message_end 里已经记过（stopReason=error）；这两种的 message_end 是 aborted，那里不记。
+      const noResponse = !interrupted && isModelNoResponse(error);
+      if (noResponse && !networkFailure) leadHealth.failed(error);
+      // 首字超时、流中断的系统回合：和断网一样不落成一轮（#594），失败记在健康状态里。
+      const stalled = !interrupted && modelStall(sched.state) !== null;
       // 限流或者连续溢出：下一轮换模型（spec D9）。断网和被重启打断不是模型的问题。
       // 「只这一条」的一轮失败了：那是单轮模型的问题，不换分工的模型；记模型暂停时算作还有别的模型（分工的模型照常可用）。
       const switched = !interrupted && !networkFailure && !turnModelUsed ? noteLeadModelFailure(error) : turnModelUsed;
@@ -5094,7 +5121,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       const quietNotes = options.system === SYSTEM_TURN_ORIGINS.precipitate && !activeChannelTurn
         && (systemTurnBuffer ? systemTurnSpokenText(systemTurnBuffer) : "") === "";
       const contextFull = classifyLeadModelError(error) === "context";
-      if (quietNotes || ((networkFailure || interrupted || contextFull) && options.system && !activeChannelTurn)) {
+      if (quietNotes || ((networkFailure || interrupted || contextFull || stalled) && options.system && !activeChannelTurn)) {
         pendingSystemOrigin = null;
         systemTurnBuffer = null;
         offline = networkFailure;
@@ -6226,6 +6253,9 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
             conversation: briefing, events: batch.text, ids,
           }),
           finished: () => current.recorder.report !== null,
+          // 时限和首字超时按醒着的时间算（#594）：合盖睡着的时间不算。
+          awakeNow: () => sched.awakeNow(),
+          locale: getLocale(db),
           onToolStart: (name) => {
             if (isExternalTextTool(name)) current.origin = withExternalContent(current.origin, { via: "tool", tool: name });
           },
@@ -6321,6 +6351,9 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
           events: batch.text, ids,
         }),
         finished: () => recorder.report !== null,
+        // 时限和首字超时按醒着的时间算（#594）：合盖睡着的时间不算。
+        awakeNow: () => sched.awakeNow(),
+        locale: getLocale(db),
         onToolStart: (name) => {
           if (isExternalTextTool(name)) origin = withExternalContent(origin, { via: "tool", tool: name });
         },
@@ -6803,6 +6836,8 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     const tail = activeChannelTurn;
     if (!unit || unit.source !== "user" || !tail) return;
     if (tail.assistantText.slice(spokenBefore).trim()) return;
+    // 模型一个字都没出（#594）：没有交出去，也没有挂起，这一轮按「模型无响应」失败，不写确认。
+    if (emptyRedLineUnit(unit)) return;
     const handed = handoffs.handoffOf(unit.id);
     const m = serverMessages(getLocale(db)).handoff;
     const text = handed ? m.handedOff(handed.ticketId) : m.suspended(leadDisplayName(db));

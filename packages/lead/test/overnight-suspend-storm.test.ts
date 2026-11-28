@@ -101,6 +101,8 @@ describe("2026-11-24 night: the in-place budget counts only awake time", () => {
   it("moves the hand-off window past a sleep: the timer that fires on wake re-arms instead of suspending the unit", () => {
     const m = overnight();
     openBlockerUnit(m);
+    // 模型在这一轮里写过字：一个字都没出的单元到时不挂起（#594，见 model-no-response.test.ts）。
+    m.send({ type: "step.output" });
     m.awake(150_000);
     expect(m.of("abort")).toHaveLength(1);
     m.send({ type: "prompt.returned", limits: LIMITS });

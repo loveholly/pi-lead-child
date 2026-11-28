@@ -44,8 +44,9 @@ function openUnit(m: ReturnType<typeof machine>, source: "user" | "system" = "us
   m.send({ type: "unit.begin" });
 }
 
-// 被迫交：到了就地预算，中止，这一次 prompt 返回，进交接窗口。
+// 被迫交：到了就地预算，中止，这一次 prompt 返回，进交接窗口。模型在这一轮里写过字（一个字都没出的单元不挂起，#594）。
 function forceHandoff(m: ReturnType<typeof machine>) {
+  m.send({ type: "step.output" });
   m.advance(150_000);
   m.send({ type: "budget.check", facts: facts() });
   m.send({ type: "prompt.returned", limits: LIMITS });
