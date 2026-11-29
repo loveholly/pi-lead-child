@@ -2,7 +2,7 @@
 // 核查包由 engine 的 review-packet.ts 拼，这里只存和取。「有没有结论」仍看 review_verdicts（总结论和证据）；
 // 这里存的是结论里结构化的那一部分（逐条结论、escalate），结论落定以后不能再改（触发器）。
 import type {
-  ReviewCriterionResult, ReviewCriterionVerdict, ReviewEscalation, ReviewEscalationReason, ReviewPacket, ReviewPacketSummary,
+  ReviewCriterionResult, ReviewCriterionVerdict, ReviewEscalation, ReviewEscalationReason, ReviewPacketSummary, StoredReviewPacketContent,
 } from "@pi-lead-child/protocol";
 import type { Db } from "./db.js";
 
@@ -13,7 +13,7 @@ export interface StoredReviewPacket {
   deliverySequence: number | null;
   deliverySnapshotId: number | null;
   previousRunId: number | null;
-  packet: ReviewPacket;
+  packet: StoredReviewPacketContent;
   summary: ReviewPacketSummary;
   createdAt: string;
 }
@@ -38,7 +38,7 @@ function packetOf(row: ReviewPacketRow): StoredReviewPacket {
     deliverySequence: row.delivery_sequence,
     deliverySnapshotId: row.delivery_snapshot_id,
     previousRunId: row.previous_run_id,
-    packet: JSON.parse(row.packet_json) as ReviewPacket,
+    packet: JSON.parse(row.packet_json) as StoredReviewPacketContent,
     summary: JSON.parse(row.summary_json) as ReviewPacketSummary,
     createdAt: row.created_at,
   };
@@ -56,7 +56,7 @@ export interface RecordReviewPacketInput {
   deliverySequence: number | null;
   deliverySnapshotId: number | null;
   previousRunId: number | null;
-  packet: ReviewPacket;
+  packet: StoredReviewPacketContent;
   summary: ReviewPacketSummary;
   now?: Date;
 }

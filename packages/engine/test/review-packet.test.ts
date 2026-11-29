@@ -9,12 +9,14 @@ import { Value } from "typebox/value";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { TicketAcceptanceCriteriaSchema, TicketReviewsSchema } from "@pi-lead-child/protocol";
 import {
-  addAcceptanceCriteria, createItem, createRun, editAcceptanceCriteria, getItem, grantDelegationPolicy, insertOutcomeSnapshot,
+  addAcceptanceCriteria, appendBody, createItem, createRun, editAcceptanceCriteria, getItem, grantDelegationPolicy, insertOutcomeSnapshot,
   normalizeOutcomePayload, openDb, recordDeliverySnapshot, transition, updateRun, type Db,
 } from "@pi-lead-child/store";
 import { createDispatcher } from "../src/coordinator/dispatch.js";
 import { ticketAcceptanceCriteria } from "../src/coordinator/acceptance-criteria.js";
-import { prepareReviewPacket, renderReviewPacket } from "../src/coordinator/review-packet.js";
+import {
+  REVIEW_PACKET_BODY_MAX, prepareReviewPacket, renderReviewPacket, reviewPacketPromptSection,
+} from "../src/coordinator/review-packet.js";
 import { ReviewVerdictError, ticketReviews, ticketReviewsText } from "../src/coordinator/review-verdict.js";
 
 let db: Db;
@@ -408,5 +410,60 @@ describe("verdicts are stored per delivery", () => {
       .toEqual([["pass", second], ["pass", second]]);
     expect(ticketReviewsText(db, itemId)).toContain(`核查 Run #${second}`);
     expect(ticketReviewsText(db, itemId)).toContain("总结论 PASS（还算数）");
+  });
+});
+
+// #596：执行者返工时只在工单正文里补了带 `路径:行号` 的交付说明，没有新提交。核查员的提示里没有正文，沙箱里又读不到账本
+// （plc show 连不上 daemon，只读复制 plc.db 被拒绝），第 1 条只能判无法核实。现在核查包带上正文，核查员一定拿得到。
+describe("the review packet carries the ticket body", () => {
+  it("gives the reviewer the latest body section when a rework only edited the body", async () => {
+    const { itemId, ids } = ticket();
+    deliver(itemId, { head: sha("b"), commits: [sha("b")] });
+    appendBody(db, itemId, "## 交付说明（提交 bbbb）\n- 改了空输入的校验");
+    const first = await review(itemId);
+    appendBody(db, itemId, "【独立核查报告】\n第 2 条不通过：交付说明里没有 `路径:行号`。");
+    submit(first, {
+      verdict: "fail", evidence: "第 2 条没写位置",
+      criteria: [{ id: ids[0], result: "pass", evidence: "curl 返回 400" }, { id: ids[1], result: "fail", evidence: "没有位置" }],
+    });
+    appendBody(db, itemId, "【用户返工请求】\n补上 `路径:行号`。");
+    // 返工：代码没改（head 还是 bbbb），只在正文里加了一节。
+    appendBody(db, itemId, "## 返工：交付说明，带 `路径:行号`\n- 空输入在 src/api.ts:42 返回 400");
+    deliver(itemId, { head: sha("b"), commits: [sha("b")], summary: "在工单正文里补了带 路径:行号 的交付说明，没有新提交" });
+
+    const second = createRun(db, { itemId, role: "reviewer", purpose: "review" });
+    const prompt = await reviewPacketPromptSection(db, { itemId, runId: second, purpose: "review" });
+
+    expect(prompt).toContain("工单正文");
+    expect(prompt).toContain(JSON.stringify("## 返工：交付说明，带 `路径:行号`\n- 空输入在 src/api.ts:42 返回 400"));
+    expect(prompt).toContain(JSON.stringify("【用户返工请求】\n补上 `路径:行号`。"));
+    expect(prompt).toContain(JSON.stringify("## 交付说明（提交 bbbb）\n- 改了空输入的校验"));
+    // 正文里核查员自己写的报告不放进来：上次的结论在「复核」一节，同一次交付再核查时新的核查员不该读到上一个的结论。
+    expect(prompt).not.toContain("交付说明里没有 `路径:行号`");
+    // 正文是 agent 写的：放进引号，写不出系统那几节的标题。
+    expect(prompt.split("\n").filter((line) => line.startsWith("## 返工"))).toEqual([]);
+  });
+
+  it("keeps the newest sections when the body is longer than the cap", async () => {
+    const { itemId } = ticket();
+    appendBody(db, itemId, `## 很早的一节\n${"旧".repeat(REVIEW_PACKET_BODY_MAX)}`);
+    appendBody(db, itemId, "## 最新的一节\n- src/api.ts:42");
+    deliver(itemId, { head: sha("b"), commits: [sha("b")] });
+    const reviewer = createRun(db, { itemId, role: "reviewer", purpose: "review" });
+    const prompt = await reviewPacketPromptSection(db, { itemId, runId: reviewer, purpose: "review" });
+
+    expect(prompt).toContain(JSON.stringify("## 最新的一节\n- src/api.ts:42"));
+    expect(prompt).not.toContain("## 很早的一节");
+    expect(prompt).toContain("更早的 1 节");
+  });
+
+  it("keeps the body off the wire, where clients check the packet strictly", async () => {
+    const { itemId } = ticket();
+    appendBody(db, itemId, "## 交付说明\n- src/api.ts:42");
+    deliver(itemId, { head: sha("b"), commits: [sha("b")] });
+    await review(itemId);
+    const view = ticketReviews(db, itemId)!;
+    expect(Value.Check(TicketReviewsSchema, view)).toBe(true);
+    expect(JSON.stringify(view)).not.toContain("src/api.ts:42");
   });
 });
