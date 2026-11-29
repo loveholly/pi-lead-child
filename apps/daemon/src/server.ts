@@ -182,6 +182,7 @@ import {
   ExposureListener, isWildcardHost, listenWithFallback, resolveGatewayListen, wildcardExposure,
 } from "./gateway-listen.js";
 import { createControlPlaneService, isLeadActivityEvent } from "@pi-lead-child/gateway";
+import { createWakeStateProbe, MaintenanceWakeGate, runsDuringMaintenanceWake, type WakeState } from "./power-state.js";
 import { shadowRoute, eventShadowFacts, eventHandoffLane, eventMustBeTold, pendingUserActionOfEvent, splitForShadow } from "./shadow-routing.js";
 import { createUserActionService } from "@pi-lead-child/gateway";
 import {
@@ -644,6 +645,8 @@ export interface DaemonOpts {
   // 按批叫醒 Lead 的判断（spec D3，工单 04）：现在该不该为摘要叫醒 Lead、有哪些事件。缺省见 lead-input.ts 的 defaultDigestBatch
   // （05 的常设指令 events.digest_batch）。
   digestBatch?: DigestBatchPolicy;
+  // 机器现在是不是维护唤醒（DarkWake，工单 #597，power-state.ts）。缺省在 macOS 上问 pmset；测试注入。
+  wakeState?: () => WakeState;
   // Jev 分诊的影子模式（工单 09，triage-shadow.ts）。测试注入 SmartModel 和间隔；false 关掉。
   triageShadow?: TriageShadowDaemonOptions;
   // 通道（工单 11，channels.ts）：外部来源的消息、会话卡、代你行动。测试注入假的来源和凭据；false 关掉。
@@ -1066,6 +1069,20 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   function noteClockGap(): void {
     sched.checkClock();
   }
+  // 维护唤醒（DarkWake，工单 #597，power-state.ts）：机器合着盖短暂醒来做维护时，摘要、挂起单元的提醒、攒着的系统事件
+  // 先不开，等真正醒来（下一次轮询看到醒着时照常开）。每段维护唤醒里每种单元记一条 scheduler.deferred。
+  // 用户的消息、到点的提醒、用户设的跟进、外部的人的消息、blocker、interrupt 级的事不经过这里。判断不出来时照常开。
+  const maintenanceWake = new MaintenanceWakeGate({
+    // 探测是异步的（不阻塞事件循环）：答复以后马上再派发一次，不等下一次轮询。
+    state: opts.wakeState ?? createWakeStateProbe({
+      onSettled: () => setImmediate(() => {
+        dispatchLeadWork();
+        wakeForSuspended();
+      }),
+    }),
+    record: (payload) => { recordSchedulerEvent(db, "deferred", payload); },
+    log,
+  });
   const RED_LINE_TOOLS: ReadonlySet<string> = new Set(RED_LINE_HANDOFF_TOOLS);
   let publishControlEvent: (args: Parameters<typeof publishGatewayEvent>[1]) => ReturnType<typeof publishGatewayEvent> =
     (args) => publishGatewayEvent(db, args);
@@ -6460,6 +6477,13 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     const only = userTimer ? { only: [userTimer] } : {};
     // 预算暂停里只放有人在等的事：别的事接着等。
     if (mode.waitingOnly && !userTimer) return;
+    // 机器在维护唤醒（工单 #597）：攒着的普通系统事件（例如 attention）等真正醒来；有 blocker、interrupt 级的事、
+    // 到点的定时器、交回的 L0/L1 结果时照常叫醒。
+    if (!userTimer) {
+      const pending = leadInput.pendingMessages();
+      const mustRun = pending.some((event) => runsDuringMaintenanceWake(event, handoffLaneOf(event)));
+      if (!mustRun && maintenanceWake.holds("events", pending.length)) return;
+    }
     // 节奏：普通的系统事件在缓存冷了以后攒一会儿再一起交（wakePaceHolds）。用户设的跟进不等。
     if (!userTimer && wakePaceHolds()) return;
     log(`system event: waking lead (${userTimer ? `the user's follow-up #${userTimer.seq}` : `${leadInput.pendingMessages().length} event(s)`}`
@@ -6547,6 +6571,8 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     if (leadInput.pendingMessages().length || carryOverTurns.length || queuedInputs.length) return;
     const next = handoffs.nextWake();
     if (!next) return;
+    // 机器在维护唤醒：等真正醒来再叫（工单 #597）。没有 noteWake，醒来后照常叫这一次。
+    if (maintenanceWake.holds("suspended", 1)) return;
     log(schedulerLine("suspended.wake_start", { pkg: next.pkg.id, of: next.pkg.unitId, lane: `L${next.lane}`, raised: next.raised }));
     void runTurn(SUSPENDED_WAKE_TEXT, { system: SYSTEM_TURN_ORIGINS.blocker, lane: next.lane, suspendedWake: next.pkg.id }).then((outcome) => {
       if (!outcome.deferred && !outcome.offline) handoffs.noteWake(next.pkg.id, next.lane);
@@ -7117,6 +7143,8 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       if (options.patrol && decision.dueAt === null) leadHealth.patrolled();
       return;
     }
+    // 机器在维护唤醒：等真正醒来再叫（工单 #597）。lastDigestWakeAt 不动，醒来后第一次轮询就叫。
+    if (maintenanceWake.holds("digest", decision.events.length)) return;
     const previousWakeAt = lastDigestWakeAt;
     lastDigestWakeAt = Date.now();
     log(`digest: waking lead (${decision.events.length} event(s): ${decision.reason})`);
