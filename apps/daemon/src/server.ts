@@ -1073,7 +1073,13 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   // 先不开，等真正醒来（下一次轮询看到醒着时照常开）。每段维护唤醒里每种单元记一条 scheduler.deferred。
   // 用户的消息、到点的提醒、用户设的跟进、外部的人的消息、blocker、interrupt 级的事不经过这里。判断不出来时照常开。
   const maintenanceWake = new MaintenanceWakeGate({
-    state: opts.wakeState ?? createWakeStateProbe(),
+    // 探测是异步的（不阻塞事件循环）：答复以后马上再派发一次，不等下一次轮询。
+    state: opts.wakeState ?? createWakeStateProbe({
+      onSettled: () => setImmediate(() => {
+        dispatchLeadWork();
+        wakeForSuspended();
+      }),
+    }),
     record: (payload) => { recordSchedulerEvent(db, "deferred", payload); },
     log,
   });

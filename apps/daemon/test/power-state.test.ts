@@ -1,7 +1,8 @@
 // 维护唤醒（DarkWake）的判断和推迟的留档（工单 #597，power-state.ts）。
 import { describe, expect, it } from "vitest";
 import {
-  createWakeStateProbe, MaintenanceWakeGate, parseSystemState, runsDuringMaintenanceWake, type DeferralRecord, type WakeState,
+  createWakeStateProbe, MaintenanceWakeGate, parseSystemState, runsDuringMaintenanceWake, type DeferralRecord, type ProbedWakeState,
+  type WakeState,
 } from "../src/power-state.js";
 
 const FULL = "Current System Capabilities are: CPU Graphics Audio Network \nCurrent Power State: 4\n";
@@ -21,25 +22,55 @@ describe("reading pmset -g systemstate", () => {
 });
 
 describe("the wake-state probe", () => {
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+
   it("is unknown off macOS and when the switch is off, and never runs pmset then", () => {
     let runs = 0;
-    const run = () => { runs += 1; return DARK; };
+    const run = async () => { runs += 1; return DARK; };
     expect(createWakeStateProbe({ platform: "linux", run })()).toBe("unknown");
     expect(createWakeStateProbe({ platform: "win32", run })()).toBe("unknown");
     expect(createWakeStateProbe({ platform: "darwin", env: { PLC_DARKWAKE_DEFER: "off" }, run })()).toBe("unknown");
     expect(runs).toBe(0);
   });
 
-  it("is unknown when pmset fails", () => {
-    const probe = createWakeStateProbe({ platform: "darwin", env: {}, run: () => { throw new Error("spawn ETIMEDOUT"); } });
-    expect(probe()).toBe("unknown");
+  it("asks pmset in the background: checking first, then the answer, and it tells the caller when it settles", async () => {
+    const answers: WakeState[] = [];
+    let release: (text: string) => void = () => {};
+    let runs = 0;
+    const probe = createWakeStateProbe({
+      platform: "darwin", env: {}, onSettled: (state) => { answers.push(state); },
+      run: () => { runs += 1; return new Promise<string>((resolve) => { release = resolve; }); },
+    });
+    expect(probe()).toBe("checking");
+    // 还没答复：不再开第二个 pmset。
+    expect(probe()).toBe("checking");
+    expect(runs).toBe(1);
+    release(DARK);
+    await settled();
+    expect(answers).toEqual(["maintenance"]);
+    expect(probe()).toBe("maintenance");
+    expect(runs).toBe(1);
   });
 
-  it("caches the answer for a few seconds of wall clock, so a sleep always asks again", () => {
+  it("is unknown when pmset fails, times out, or throws before it starts", async () => {
+    const failing = createWakeStateProbe({ platform: "darwin", env: {}, run: async () => { throw new Error("Command failed: spawn ETIMEDOUT"); } });
+    expect(failing()).toBe("checking");
+    await settled();
+    expect(failing()).toBe("unknown");
+
+    const throwing = createWakeStateProbe({ platform: "darwin", env: {}, run: () => { throw new Error("spawn EAGAIN"); } });
+    expect(throwing()).toBe("checking");
+    await settled();
+    expect(throwing()).toBe("unknown");
+  });
+
+  it("caches the answer for a few seconds of wall clock, so a sleep always asks again", async () => {
     let now = 1_000;
     let output = FULL;
     let runs = 0;
-    const probe = createWakeStateProbe({ platform: "darwin", env: {}, now: () => now, ttlMs: 5_000, run: () => { runs += 1; return output; } });
+    const probe = createWakeStateProbe({ platform: "darwin", env: {}, now: () => now, ttlMs: 5_000, run: async () => { runs += 1; return output; } });
+    expect(probe()).toBe("checking");
+    await settled();
     expect(probe()).toBe("full");
     output = DARK;
     now += 3_000;
@@ -47,11 +78,15 @@ describe("the wake-state probe", () => {
     expect(runs).toBe(1);
     // 机器睡了 27 秒：墙钟跳过去了，缓存过期，重新问。
     now += 27_000;
+    expect(probe()).toBe("checking");
+    await settled();
     expect(probe()).toBe("maintenance");
     expect(runs).toBe(2);
     // 时钟往回拨：也重新问。
     now -= 60_000;
     output = FULL;
+    expect(probe()).toBe("checking");
+    await settled();
     expect(probe()).toBe("full");
     expect(runs).toBe(3);
   });
@@ -74,7 +109,7 @@ describe("what still runs during a maintenance wake", () => {
 });
 
 describe("the maintenance-wake gate", () => {
-  function gate(states: WakeState[]) {
+  function gate(states: ProbedWakeState[]) {
     const records: DeferralRecord[] = [];
     const logs: string[] = [];
     let now = 10_000;
@@ -117,6 +152,15 @@ describe("the maintenance-wake gate", () => {
     expect(g.holds("digest", 1)).toBe(true);
     expect(records).toHaveLength(4);
     expect(records[3]!.unitId).not.toBe(records[0]!.unitId);
+  });
+
+  it("holds while pmset has not answered yet, without counting it as a deferral", () => {
+    const { g, records, logs } = gate(["checking", "full"]);
+    expect(g.holds("digest", 1)).toBe(true);
+    expect(records).toEqual([]);
+    expect(g.deferring).toBe(false);
+    expect(logs).toEqual([]);
+    expect(g.holds("digest", 1)).toBe(false);
   });
 
   it("still holds when the record cannot be written", () => {
