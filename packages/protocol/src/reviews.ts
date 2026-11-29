@@ -166,6 +166,20 @@ export const ReviewPacketSchema = StrictObject({
 });
 export type ReviewPacket = Static<typeof ReviewPacketSchema>;
 
+// 核查包里的工单正文（#596）：执行者常把交付说明（带 `路径:行号`）写进工单正文，返工时可能只改正文、不提交。核查员在沙箱里
+// 读不到账本，所以派核查时把正文一起存进核查包，写进核查员的提示。只存在账本里，不上线：上面的 ReviewPacketSchema 是严格的，
+// 客户端严格校验核查列表，多一个字段旧客户端整个列表都加载不出来（engine 的 review-verdict.ts 上线前去掉它）。
+//   sections              正文按 appendBody 的分隔线分成的节，旧的在前。核查员写的【独立核查报告】不放进来。
+//   omittedSections       放不下、去掉的更早的节数。
+//   omittedReviewReports  去掉的【独立核查报告】节数。
+export interface ReviewPacketTicketBody {
+  sections: string[];
+  omittedSections: number;
+  omittedReviewReports: number;
+}
+// 账本里存的核查包：线上的那份加上工单正文。这个功能上线以前存的没有 ticketBody。
+export type StoredReviewPacketContent = ReviewPacket & { ticketBody?: ReviewPacketTicketBody | null };
+
 // 收起时的一句摘要：「拿到 3 条验收标准、3 个文件（+94）、1 个提交、2 项待核实的验证」。
 export const ReviewPacketSummarySchema = StrictObject({
   criteria: Type.Integer({ minimum: 0 }),

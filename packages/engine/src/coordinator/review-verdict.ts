@@ -10,7 +10,8 @@ import type { Run } from "@pi-lead-child/core";
 import {
   REVIEW_CRITERION_RESULTS, REVIEW_ESCALATION_REASONS, redactAndCap,
   type AcceptedWithoutReview, type CriterionVerdict, type ReviewCriterionResult, type ReviewCriterionVerdict, type ReviewEscalation,
-  type ReviewEscalationReason, type ReviewVerdict, type TicketReviewAttempt, type TicketReviews,
+  type ReviewEscalationReason, type ReviewPacket, type ReviewVerdict, type StoredReviewPacketContent, type TicketReviewAttempt,
+  type TicketReviews,
 } from "@pi-lead-child/protocol";
 import {
   deliveryRunBefore, getDeliverySnapshotBySequence, latestDeliveryRunId, getLatestDeliverySnapshot, getReviewPacket,
@@ -202,6 +203,12 @@ function verdictOf(db: Db, itemId: number, runId: number, details: ReviewVerdict
   };
 }
 
+// 线上的核查包：账本里那份去掉工单正文（#596）。线上的 ReviewPacketSchema 是严格的，旧客户端多一个字段整个核查列表都加载不出来。
+function wirePacket(packet: StoredReviewPacketContent): ReviewPacket {
+  const { ticketBody: _ticketBody, ...wire } = packet;
+  return wire;
+}
+
 function attemptOf(db: Db, itemId: number, run: Run): TicketReviewAttempt {
   const packet = getReviewPacket(db, run.id);
   return {
@@ -213,7 +220,7 @@ function attemptOf(db: Db, itemId: number, run: Run): TicketReviewAttempt {
     startedAt: run.started_at,
     endedAt: run.ended_at,
     packetSummary: packet?.summary ?? null,
-    packet: packet?.packet ?? null,
+    packet: packet ? wirePacket(packet.packet) : null,
     verdict: verdictOf(db, itemId, run.id, getReviewVerdictDetails(db, run.id)),
   };
 }

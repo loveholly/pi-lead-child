@@ -404,8 +404,9 @@ export function loadEnvConfig(
 // 以前只有能跑命令的 Codex 能当核查员，Codex 停用以后核查一直挂着。现在换成不能跑命令的核查员，
 // 提示里写明这一点：结论只基于阅读，证据里要说没有实际运行，用户才知道这次核查的分量。
 // 核查的材料是系统拼好的核查包（工单 10，engine 的 review-packet.ts），由 children/manager.ts 接在这段后面：
-// 编号的验收标准、brief 原文、交付快照、执行 agent 的自述，复核时加上次的逐条结论。这里只写身份、纪律和怎么交结论。
-// 以前这里放 brief 和工单正文：#102 的正文是空的，核查员只能从零开始找改了什么。
+// 编号的验收标准、brief 原文、交付快照、执行 agent 的自述、工单正文，复核时加上次的逐条结论。这里只写身份、纪律和怎么交结论。
+// 以前这里放 brief 和工单正文：#102 的正文是空的，核查员只能从零开始找改了什么。工单正文现在在核查包里（#596）：
+// 核查包按下面的【独立核查报告】开头去掉核查员自己写的报告，改这个开头时要一起改 review-packet.ts 的 REVIEW_REPORT_MARK。
 export function buildReviewerPrompt(
   t: Pick<Item, "id" | "title">,
   options: { canRunCommands?: boolean } = {},
