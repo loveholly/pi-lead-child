@@ -1,13 +1,19 @@
 # 发布 release 时打出签了名的 Android 安装包（Lead-Child），把 apk 和它的 SHA-256 挂到 release 上。
 # 用户从 GitHub 下载安装；签名和密钥怎么准备见 docs/release/android-signing.md。
 # - 一个 ubuntu job：runner 自带 Android SDK 和 JDK 17，不用另装。先 expo prebuild 生成 android/，再用 Gradle 打 release 包。
-# - 签名：keystore 从 secret 解到临时目录；口令写进临时 Gradle home 的 gradle.properties（权限 600），用 AGP 的
+# - 签名：keystore 从 secret 解到临时目录；口令写进 ~/.gradle/gradle.properties（权限 600），用 AGP 的
 #   android.injected.signing.* 属性签名，不改生成的 build.gradle。job 结束时（成功或失败）都删掉。
+# - Gradle 下载的依赖和 Gradle 本体按 package-lock.json 缓存（只缓存 caches/modules-2 和 wrapper/dists，
+#   不缓存 gradle.properties）。有的插件只在 Gradle 插件门户上有（React Native 的 gradle-plugin 带的
+#   foojay-resolver-convention、ktfmt），门户一抖动，没缓存的构建就失败。tag 上存的缓存别的 tag 读不到，
+#   所以 master 上 App 的依赖变了时也跑一次检查构建，把缓存存在 master 上，发版时读它。
+# - 没缓存或缓存不全时，依赖下载失败（网络错误或「not found」）最多再试 2 次，中间等 1 分钟和 3 分钟，
+#   重试时加 --refresh-dependencies，不让 Gradle 记住的「找不到」挡住重试。编译错误不重试。
 # - 只打 arm64-v8a 和 armeabi-v7a：真机都在这两种里，包小一半。
 # - 签完用 apksigner 校验；仓库变量 ANDROID_SIGNING_CERT_SHA256 有值时，证书指纹必须和它一样，签错了钥匙就不上传。
 # - 用 workflow_dispatch 填同一个 tag 能重跑；--clobber 覆盖已经传上去的附件。
-# - PR 改了这个 workflow 或者 App 的配置时，同一个 job 打一次包检查能不能打出来：用 prebuild 缺省的调试签名，
-#   不读 secret，不上传。
+# - PR 改了这个 workflow 或者 App 的配置时（合进 master 时也一样），同一个 job 打一次包检查能不能打出来：
+#   用 prebuild 缺省的调试签名，不读 secret，不上传。
 # - 只有这个 job 读签名的 secret；第三方 action 固定到 commit SHA。
 # - 事件或输入里的 tag 先校验格式，再经 env 带引号传给 shell，不用 ${{ }} 拼进脚本。
 name: release-android
@@ -16,6 +22,16 @@ on:
   release:
     types: [published]
   pull_request:
+    paths:
+      - .github/workflows/release-android.yml
+      - apps/companion/app.json
+      - apps/companion/app.config.ts
+      - apps/companion/plugins/**
+      - apps/companion/locales/**
+      - apps/companion/package.json
+      - package-lock.json
+  push:
+    branches: [master]
     paths:
       - .github/workflows/release-android.yml
       - apps/companion/app.json
@@ -44,8 +60,8 @@ jobs:
     timeout-minutes: 60
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      # PR 上只检查能不能打出包（调试签名，不上传）。
-      RELEASE: ${{ github.event_name != 'pull_request' }}
+      # PR 和 master 上只检查能不能打出包（调试签名，不上传）。
+      RELEASE: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
       EXPO_NO_DOTENV: "1"
       EXPO_NO_TELEMETRY: "1"
     steps:
@@ -58,7 +74,7 @@ jobs:
           fi
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
-      - name: Use a check version on a pull request
+      - name: Use a check version outside a release
         if: env.RELEASE != 'true'
         run: echo "VERSION=0.0.0-check.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
 
@@ -87,7 +103,7 @@ jobs:
           ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
 
-      - name: Check out the pull request
+      - name: Check out the pushed commit or pull request
         if: env.RELEASE != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,6 +116,17 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Restore the Gradle download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: android-gradle-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: android-gradle-${{ runner.os }}-
 
       - name: Generate the native Android project
         working-directory: apps/companion
@@ -117,7 +144,7 @@ jobs:
         run: |
           umask 077
           signing="$RUNNER_TEMP/signing"
-          mkdir -p "$signing/gradle-home"
+          mkdir -p "$signing" "$HOME/.gradle"
           printf '%s' "$KEYSTORE" | base64 --decode > "$signing/release.keystore"
           # gradle.properties 是 Java 的 properties 格式：口令里的 \ : = ! # 和开头的空格要转义。
           node -e '
@@ -131,14 +158,28 @@ jobs:
               `android.injected.signing.key.password=${esc(process.env.KEY_PASSWORD)}`,
             ];
             fs.writeFileSync(process.argv[2], lines.join("\n") + "\n", { mode: 0o600 });
-          ' "$signing/release.keystore" "$signing/gradle-home/gradle.properties"
-          echo "GRADLE_USER_HOME=$signing/gradle-home" >> "$GITHUB_ENV"
+          ' "$signing/release.keystore" "$HOME/.gradle/gradle.properties"
 
       - name: Build the signed APK
         working-directory: apps/companion/android
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
-          ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+          log="$RUNNER_TEMP/gradle-build.log"
+          # 这些是下载依赖或 Gradle 本体失败的写法；别的失败（编译错误）不重试。
+          transient='was not found in any of the following sources|Could not resolve|Could not (GET|HEAD|download)|timed out|Connection reset|Remote host terminated|java\.net\.|javax\.net\.ssl\.'
+          refresh=()
+          for attempt in 1 2 3; do
+            if ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,armeabi-v7a "${refresh[@]}" 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if (( attempt == 3 )) || ! grep -Eq "$transient" "$log"; then
+              exit 1
+            fi
+            delay=$(( attempt == 1 ? 60 : 180 ))
+            echo "::warning::Gradle could not download a dependency (attempt $attempt). Trying again in $delay seconds."
+            sleep "$delay"
+            refresh=(--refresh-dependencies)
+          done
 
       - name: Verify the signature
         if: env.RELEASE == 'true'
@@ -179,4 +220,4 @@ jobs:
 
       - name: Remove the signing key
         if: always()
-        run: rm -rf "$RUNNER_TEMP/signing"
+        run: rm -rf "$RUNNER_TEMP/signing" "$HOME/.gradle/gradle.properties"
