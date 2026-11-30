@@ -148,10 +148,10 @@ describe("默认网关", () => {
       "Internet:",
       "Destination        Gateway            Flags               Netif Expire",
       "default            10.8.0.1           UGScg               utun4",
-      "default            172.16.8.1         UGScIg                en0",
+      "default            192.168.50.1         UGScIg                en0",
       "127                127.0.0.1          UCS                   lo0",
     ].join("\n");
-    expect(parseDefaultGateway(netstat)).toBe("172.16.8.1");
+    expect(parseDefaultGateway(netstat)).toBe("192.168.50.1");
   });
 
   it("只有 link# 网关或者没有默认路由：null", () => {
