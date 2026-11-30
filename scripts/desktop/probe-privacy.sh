@@ -4,7 +4,7 @@
 #
 # 它跑这几种启动方式，每种都连一次局域网（默认网关的 80 端口，或者参数给的主机和端口），并读 Chrome 的
 # DevToolsActivePort：
-#   here         直接在运行本脚本的 shell 里跑。从 Fairy 的 run_on_host 跑时，这就是现在 daemon 的进程链。
+#   here         直接在运行本脚本的 shell 里跑。从 Lead 的 run_on_host 跑时，这就是现在 daemon 的进程链。
 #   bare         LaunchAgent，程序是裸的可执行文件（ad-hoc 签名，没有 Info.plist），AssociatedBundleIdentifiers 指向
 #                com.bytezard.plc。和现在运行包的后台服务一样。
 #   app          LaunchAgent，程序在一个 .app 包里，Info.plist 带 NSLocalNetworkUsageDescription，plist 写包外的软链接。

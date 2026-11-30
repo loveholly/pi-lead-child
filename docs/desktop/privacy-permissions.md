@@ -86,7 +86,7 @@ Service kTCCServiceSystemPolicyAppDataDetailed does not allow prompting; recordi
 
 1. 用户在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里手动加上后台服务的程序。完全磁盘访问能不能越过这一项保护，还没有实测。
 2. 不读 DevToolsActivePort：让 chrome-devtools-mcp 用 `--browserUrl` 或 `--wsEndpoint` 直接连已经打开远程调试的 Chrome，而不是 `--autoConnect`。
-3. 由有权限的程序去读，例如从用户自己的终端读出端口再交给 Fairy。
+3. 由有权限的程序去读，例如从用户自己的终端读出端口再交给 Lead。
 
 ## 3. 打包修复方案（第一版，已被第 4 节取代）
 
