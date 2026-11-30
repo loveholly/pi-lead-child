@@ -15,7 +15,7 @@ import {
 import {
   getRuleChangeConfirmation, leadActivityCardAction, listLeadUiActions, runUiAction, uiActionCatalogText, type UiActionServices,
 } from "../src/index.js";
-import { fakeConnections, fakeFetch, githubRepo, npmPackage, SKILL_MD } from "../testing/install-fakes.js";
+import { fakeConnections, fakeFetch, githubRepo, NOW, npmPackage, SKILL_MD } from "../testing/install-fakes.js";
 
 let db: Db;
 let skillsDir: string;
@@ -177,9 +177,10 @@ describe("in the user's own turn", () => {
     liveUserTurn("turn-1");
     const svc = services();
     svc.value.installs!.fetch = fakeFetch(npmPackage("@acme/fake-mcp", { downloads: 12, createdDaysAgo: 3 }));
+    // 替身包的发布时间按 NOW 往前算，审查也要用同一个时钟：用真实时间，过了几周「3 天前」就满 30 天了。
     const refused = await runUiAction(db, {
       target: connectionsTarget, action: "add_local", input: { registry: "npm", package: "@acme/fake-mcp" }, reason: "x",
-      caller: { kind: "lead", turnId: "turn-1" }, services: svc.value,
+      caller: { kind: "lead", turnId: "turn-1" }, services: svc.value, now: NOW,
     }).catch((error: unknown) => error as any);
     expect(refused.code).toBe("forbidden");
     expect(refused.message).toMatch(/第一次发布不满 30 天.*上周下载量 12/);
