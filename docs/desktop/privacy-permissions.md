@@ -193,6 +193,25 @@ launchd ─ Bytezard Lead.app/Contents/MacOS/Bytezard Lead（ELECTRON_RUN_AS_NOD
 
 发版以前在沙箱外跑 `sh scripts/desktop/verify-signed-build.sh <证书目录>`：它按发版流水线的步骤连续打两次 App，核对两次的 Authority、TeamIdentifier 和签名要求一样，Info.plist 有 NSLocalNetworkUsageDescription，App 包里有后台服务的 plist 和启动器。
 
+### 签名核对的结果（2026-11-30，沙箱外）
+
+Fairy 在沙箱外跑 `sh scripts/desktop/verify-signed-build.sh ~/bytezard-lead-signing`，退出码 0。两次构建的构建号不同（20261130060101、20261130060202），摘录：
+
+```
+build 1: Authority=Bytezard Lead Release Signing  Identifier=com.bytezard.plc  TeamIdentifier=not set  CDHash=5e24d367…
+build 2: Authority=Bytezard Lead Release Signing  Identifier=com.bytezard.plc  TeamIdentifier=not set  CDHash=6d892249…
+designated => identifier "com.bytezard.plc" and certificate leaf = H"81968be2e56eedd3069983fb4c4e052a819110e8"（两次一样）
+codesign --verify --deep --strict: ok（两次）
+NSLocalNetworkUsageDescription: Bytezard Lead runs commands for you that connect to devices on your local network, for example ssh to another computer.
+Contents/MacOS/Bytezard Lead <- Contents/Library/LaunchAgents/com.bytezard.plc.supervisor.plist
+Contents/Resources/agent-boot.cjs is there
+RESULT: the signing identity is the same in both builds.
+```
+
+- 签名要求是「标识 + 证书」，不再含 cdhash。每次构建的 cdhash 都变，但 macOS 按签名要求认程序，所以认得出是同一个 App。
+- TeamIdentifier 是 `not set`：自签名证书没有 Apple 的 Team ID，这是预期的，两次一样。
+- 同一天，Fairy 在沙箱外跑了沙箱里跑不了的 3 个测试文件（supervisor.test.ts、single-owner.test.ts、hindsight-child.test.ts）：39 条过了 38 条。唯一失败的是 `hindsight-child.test.ts:70`，master 上本来就失败（/var 和 /private/var 路径比较）。
+
 ## 6. 交付说明（给用户）
 
 **升级到这一版时**
@@ -223,4 +242,11 @@ launchd ─ Bytezard Lead.app/Contents/MacOS/Bytezard Lead（ELECTRON_RUN_AS_NOD
 
 **发版以前**
 
-主人要先生成一次证书、设两个 secret（第 5 节「还要主人做的」第 1 条）。没设时发版流程打 dmg 那一步失败，不会发出 ad-hoc 签名的 App。
+两个签名 secret（`BYTEZARD_CODESIGN_P12_BASE64`、`BYTEZARD_CODESIGN_PASSWORD`）2026-11-30 已经设到仓库。证书留在主人自己的地方，不要换：换了证书，签名要求就变，用户要重新允许一次。
+
+**发版以后由用户升级来验证**
+
+1. 升级以后，macOS 问「Bytezard Lead 想查找本地网络上的设备」时点一次「允许」。
+2. 「本地网络」里 Bytezard Lead 的开关打开以后，不会自己弹回关着。
+3. Fairy 的 bash 能 ssh 到局域网里的主机。
+4. 下一次发版再升级以后，列表里不多出新条目，第 3 条照样通。
