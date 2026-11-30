@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { runningHostJobs } from "@pi-lead-child/core";
 import { openDb, type Db } from "@pi-lead-child/store";
 import {
-  createItem, createWorkspace, getItem, getWorkspace, listActivities, listInbox, resolveWorkspace,
+  addActivity, createItem, createWorkspace, getItem, getWorkspace, listActivities, listInbox, resolveWorkspace,
 } from "@pi-lead-child/store";
 import { tempDir } from "@pi-lead-child/core/testing";
 import type { AgentRuntime, RuntimeStartRequest } from "@pi-lead-child/runtime";
@@ -166,6 +166,38 @@ describe("the sweep and an isolated worktree of a finished ticket", () => {
     expect(git(repo, "branch", "--list", committed.branch!)).toBe("");
   });
 
+  // #603：用户合并以后自己删了分支，目录也不在了。以前读分支就报错，扫描每次失败，工作区一直挂在「等合并决定」。
+  it("archives a worktree whose directory and branch are both gone instead of failing every sweep", async () => {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    commitIn(worktree.path, "feature.txt", "feature\n");
+    finish(itemId);
+    await sweepWorkspaces(db, later(0));
+    expect(getWorkspace(db, worktree.id)?.state).toBe("pending_integration");
+    rmSync(worktree.path, { recursive: true, force: true });
+    git(repo, "worktree", "prune");
+    git(repo, "branch", "-D", worktree.branch!);
+
+    expect(await sweepWorkspaces(db, later(0))).toMatchObject({ cleaned: 1, awaitingDecision: 0, failed: [] });
+    expect(getWorkspace(db, worktree.id)?.state).toBe("archived");
+  });
+
+  // #603：删 worktree 之前再看一次它是干净的。
+  it("does not remove a released worktree that got an uncommitted file after the release", async () => {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    finish(itemId);
+    await releaseWorkspace(db, worktree.id, { mergeStatus: "abandoned" });
+    expect(getWorkspace(db, worktree.id)?.state).toBe("released");
+    writeFileSync(join(worktree.path, "late.txt"), "written after the release\n");
+
+    const result = await sweepWorkspaces(db, later(30));
+    expect(result).toMatchObject({ cleaned: 0 });
+    expect(result.failed).toEqual([expect.objectContaining({ workspaceId: worktree.id, error: expect.stringContaining("uncommitted") })]);
+    expect(getWorkspace(db, worktree.id)?.state).toBe("released");
+    expect(readFileSync(join(worktree.path, "late.txt"), "utf8")).toBe("written after the release\n");
+  });
+
   it("removes a PR checkout that a crashed daemon left behind", async () => {
     const itemId = codingTicket();
     const path = join(workspaceRootFor(realpathSync(repo)), "pr-7-item-1-dead");
@@ -239,18 +271,120 @@ describe("a branch that was merged on origin", () => {
     expect(decisionsOf(itemId, "workspace_cleaned").at(-1)).toMatchObject({ merged: true, branchDeleted: true });
   });
 
-  it("does not ask about a squash-merged branch of a ticket that just finished", async () => {
+  // #603：以前要闲置满 TTL（7 天）才处理，这期间 merge_status 一直是 pending，cleanup_workspace 也被拒。
+  it("marks a squash-merged branch of a ticket that just finished as merged, then removes it after the retention", async () => {
     const itemId = codingTicket();
     const worktree = isolatedFor(itemId);
     commitIn(worktree.path, "feature.txt", "feature\n");
     mergeOnOrigin(worktree.branch!, "squash");
     finish(itemId);
 
-    expect(await sweepWorkspaces(db, later(0))).toMatchObject({ awaitingDecision: 0, failed: [] });
+    expect(await sweepWorkspaces(db, later(0))).toMatchObject({ cleaned: 0, awaitingDecision: 0, failed: [] });
     expect(inboxOf("workspace_merge_decision")).toHaveLength(0);
-    expect(await sweepWorkspaces(db, later(8))).toMatchObject({ cleaned: 1, failed: [] });
+    // 保留期里还在磁盘上，工单对话照样能用它；但已经记成已合并，不等合并决定。
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "active", merge_status: "merged" });
+    expect(existsSync(worktree.path)).toBe(true);
+    expect(decisionsOf(itemId, "workspace_merge_detected")).toEqual([expect.objectContaining({ evidence: "content" })]);
+
+    expect(await sweepWorkspaces(db, later(2))).toMatchObject({ cleaned: 1, failed: [] });
     expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "archived", merge_status: "merged" });
+    expect(existsSync(worktree.path)).toBe(false);
     expect(git(repo, "branch", "--list", worktree.branch!)).toBe("");
+  });
+
+  // #603：squash 合并以后 master 又改了同一个文件，内容比对认不出来；系统给这条分支开的 PR 已经合并时，看 PR。
+  describe("when master changed the same file again after the squash merge", () => {
+    const PR_URL = "https://github.com/acme/x/pull/7";
+
+    function squashThenChangeAgain(branch: string): void {
+      mergeOnOrigin(branch, "squash");
+      const hub = join(dir, `hub-again-${randomBytes(3).toString("hex")}`);
+      execFileSync("git", ["clone", "-q", origin, hub]);
+      git(hub, "config", "user.email", "hub@example.test");
+      git(hub, "config", "user.name", "Hub");
+      commitIn(hub, "feature.txt", "feature, edited later on main\n");
+      git(hub, "push", "-q", "origin", "main");
+      git(repo, "fetch", "-q", "origin");
+    }
+
+    function recordPullRequest(itemId: number, workspaceId: number): void {
+      addActivity(db, {
+        itemId, actor: "system", kind: "decision",
+        payload: { decision: "workspace_pr_opened", workspaceId, url: PR_URL },
+      });
+    }
+
+    async function shipped() {
+      const itemId = codingTicket();
+      const worktree = isolatedFor(itemId);
+      commitIn(worktree.path, "feature.txt", "feature\n");
+      recordPullRequest(itemId, worktree.id);
+      const prHead = git(worktree.path, "rev-parse", "HEAD");
+      squashThenChangeAgain(worktree.branch!);
+      finish(itemId);
+      return { itemId, worktree, prHead };
+    }
+
+    it("cleans the worktree up as merged when its pull request was merged at the branch's head", async () => {
+      const { itemId, worktree, prHead } = await shipped();
+      const asked: string[] = [];
+      const readPullRequest = async (url: string) => { asked.push(url); return { merged: true, headSha: prHead }; };
+
+      expect(await sweepWorkspaces(db, later(0), { readPullRequest })).toMatchObject({ cleaned: 0, awaitingDecision: 0, failed: [] });
+      expect(asked).toEqual([PR_URL]);
+      expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "active", merge_status: "merged" });
+      expect(decisionsOf(itemId, "workspace_merge_detected")).toEqual([expect.objectContaining({ evidence: "pull_request" })]);
+      expect(inboxOf("workspace_merge_decision")).toHaveLength(0);
+
+      expect(await sweepWorkspaces(db, later(2), { readPullRequest })).toMatchObject({ cleaned: 1, failed: [] });
+      expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "archived", merge_status: "merged" });
+      expect(existsSync(worktree.path)).toBe(false);
+    });
+
+    it("still asks the user when the pull request is not merged", async () => {
+      const { worktree, prHead } = await shipped();
+      const readPullRequest = async () => ({ merged: false, headSha: prHead });
+
+      expect(await sweepWorkspaces(db, later(30), { readPullRequest })).toMatchObject({ cleaned: 0, awaitingDecision: 1, failed: [] });
+      expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "pending_integration", merge_status: "pending" });
+      expect(existsSync(worktree.path)).toBe(true);
+    });
+
+    it("still asks the user and deletes nothing when the branch has a commit the merged pull request did not have", async () => {
+      const { worktree, prHead } = await shipped();
+      commitIn(worktree.path, "after.txt", "only on the branch\n");
+      const readPullRequest = async () => ({ merged: true, headSha: prHead });
+
+      expect(await sweepWorkspaces(db, later(30), { readPullRequest })).toMatchObject({ cleaned: 0, awaitingDecision: 1, failed: [] });
+      expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "pending_integration", merge_status: "pending" });
+      expect(existsSync(worktree.path)).toBe(true);
+      expect(git(repo, "branch", "--list", worktree.branch!)).toContain(worktree.branch!);
+    });
+
+    it("does not count the merged pull request while the worktree has an uncommitted file", async () => {
+      const { worktree, prHead } = await shipped();
+      writeFileSync(join(worktree.path, "draft.txt"), "not committed\n");
+      const readPullRequest = async () => ({ merged: true, headSha: prHead });
+
+      expect(await sweepWorkspaces(db, later(30), { readPullRequest })).toMatchObject({ cleaned: 0, awaitingDecision: 1, failed: [] });
+      expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "pending_integration", merge_status: "pending" });
+      expect(existsSync(join(worktree.path, "draft.txt"))).toBe(true);
+    });
+  });
+
+  it("asks again when a ticket chat adds a commit to a worktree that was marked merged", async () => {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    commitIn(worktree.path, "feature.txt", "feature\n");
+    mergeOnOrigin(worktree.branch!, "squash");
+    finish(itemId);
+    await sweepWorkspaces(db, later(0));
+    expect(getWorkspace(db, worktree.id)?.merge_status).toBe("merged");
+
+    commitIn(worktree.path, "follow-up.txt", "from the ticket chat\n");
+    expect(await sweepWorkspaces(db, later(2))).toMatchObject({ cleaned: 0, awaitingDecision: 1, failed: [] });
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "pending_integration", merge_status: "pending" });
+    expect(existsSync(worktree.path)).toBe(true);
   });
 
   it("still asks the user when the branch got a new commit after the squash merge", async () => {

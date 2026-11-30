@@ -18,6 +18,7 @@ import {
   chooseWorktreeBase, chooseWorktreeBaseAsync, originDefaultBranchAsync, recordWorktreeBase, type WorktreeBase,
 } from "./workspace-remote.js";
 import { workspaceContentHash } from "./workspace-integrity.js";
+import { readPullRequestStateWithGh, workspacePullRequestUrl, type PullRequestStateReader } from "./pull-request-state.js";
 import { startWorktreeDependencies } from "./worktree-dependencies.js";
 import { createCheckpointDomainService } from "./checkpoints.js";
 import { MAX_ARTIFACT_BYTES, openArtifactContentAsync, stageArtifactAsync } from "@pi-lead-child/store";
@@ -801,7 +802,7 @@ export async function worktreeChanges(workspace: Workspace): Promise<WorktreeCha
   const head = present
     ? await git(["rev-parse", "HEAD"], workspace.path)
     : workspace.branch && !workspace.branch.startsWith("refs/")
-      ? await git(["rev-parse", "--verify", `refs/heads/${workspace.branch}^{commit}`], workspace.repo_root)
+      ? await branchTip(workspace.repo_root, workspace.branch)
       : null;
   const dirtyFiles = present
     ? (await git(["status", "--porcelain", "--untracked-files=normal"], workspace.path)).split("\n").filter(Boolean).slice(0, 20)
@@ -809,6 +810,36 @@ export async function worktreeChanges(workspace: Workspace): Promise<WorktreeCha
   const counted = head ? Number(await git(["rev-list", "--count", `HEAD..${head}`], workspace.repo_root)) : 0;
   const unmergedCommits = counted > 0 && head && await contentMergedInto(workspace.repo_root, head) !== null ? 0 : counted;
   return { head, dirtyFiles, unmergedCommits };
+}
+
+// 分支现在的提交。分支已经不在时（用户合并以后自己删了）是 null：目录也不在时，磁盘上没有可丢的东西。
+// 以前这里用 rev-parse --verify，分支不在就报错，清理扫描每次都失败，工作区一直挂在「等合并决定」（#603）。
+// 仓库本身打不开等别的错误照样抛出：出错永远不会导致删除。
+async function branchTip(repoRoot: string, branch: string): Promise<string | null> {
+  const listed = await git(["for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`], repoRoot);
+  return listed.split("\n")[0] || null;
+}
+
+/**
+ * 分支的 PR 在 GitHub 上已经合并（squash 合并也算），并且分支上没有 PR 以外的提交（#603）。
+ * PR 合并时的 head 必须就是分支现在的提交，或者分支现在的提交是它的祖先；PR 合并以后分支又加了提交时不算。
+ * 有没提交的文件、没有 PR、读不到 PR、任何 git 错误都按「没合并」处理。
+ */
+async function mergedByPullRequest(
+  db: Db, workspace: Workspace, changes: WorktreeChanges, readPullRequest: PullRequestStateReader,
+): Promise<boolean> {
+  if (changes.dirtyFiles.length || changes.unmergedCommits === 0 || !changes.head || !workspace.repo_root) return false;
+  const url = workspacePullRequestUrl(db, workspace.owner_item_id, workspace.id);
+  if (!url) return false;
+  const state = await readPullRequest(url, workspace.repo_root);
+  if (!state?.merged || !state.headSha) return false;
+  if (state.headSha === changes.head) return true;
+  try {
+    await git(["merge-base", "--is-ancestor", changes.head, state.headSha], workspace.repo_root);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -887,6 +918,15 @@ async function deleteMergedBranch(workspace: Workspace): Promise<boolean> {
 }
 
 async function removeReleasedWorktree(db: Db, id: number): Promise<{ workspace: Workspace; branchDeleted: boolean }> {
+  // 删之前再看一次工作区是干净的（#603）：释放以后有人往里写了文件，就不删，状态留在 released，下次扫描再看。
+  // 删了一半的目录（failed，#191 接着删）不看：已跟踪的文件本来就少了一部分，快照已经记下了内容。
+  const released = getWorkspace(db, id);
+  if (released?.state === "released" && released.git_worktree && existsSync(released.path)) {
+    const dirty = (await git(["status", "--porcelain", "--untracked-files=normal"], released.path)).split("\n").filter(Boolean);
+    if (dirty.length) {
+      throw new Error(`worktree #${id} has uncommitted changes (${dirty.slice(0, 20).join(", ")}); it is not removed`);
+    }
+  }
   const archived = await cleanupWorkspace(db, id);
   const branchDeleted = await deleteMergedBranch(archived);
   restoreItemWorkdir(db, archived);
@@ -1044,6 +1084,11 @@ export interface WorkspaceSweepOptions {
   sharedTtlMs?: number;
   // <repo>.plc-workspaces 下没有登记的目录多久没动以后处理。
   orphanTtlMs?: number;
+  // 改动已经合进默认分支（祖先关系、内容比对或 PR 已合并）的 worktree 从最后一次使用算起保留多久，满了自动释放并删除（#603）。
+  // 保留期里工作区不释放：释放了的工作区不能再给 Run 用（runs.ts），工单对话还要能用它。缺省 1 天。
+  mergedRetentionMs?: number;
+  // 读 PR 状态。缺省用本机的 gh；测试注入假的。
+  readPullRequest?: PullRequestStateReader;
 }
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -1109,9 +1154,12 @@ function idleFor(workspace: Workspace, now: Date): number {
   return now.getTime() - at;
 }
 
+interface IsolatedSweepPolicy { ttlMs: number; mergedRetentionMs: number; readPullRequest: PullRequestStateReader }
+
 async function sweepIsolatedWorktree(
-  db: Db, listed: Workspace, now: Date, ttlMs: number,
+  db: Db, listed: Workspace, now: Date, policy: IsolatedSweepPolicy,
 ): Promise<"cleaned" | "awaiting" | null> {
+  const { ttlMs } = policy;
   // 排到它的时候再读一次：前面排着的合并、放弃可能已经改了它。
   const workspace = getWorkspace(db, listed.id);
   if (!workspace) return null;
@@ -1135,7 +1183,11 @@ async function sweepIsolatedWorktree(
     });
     return "cleaned";
   }
-  const changes = await worktreeChanges(workspace);
+  let changes = await worktreeChanges(workspace);
+  // squash 合并以后 master 又改过同一批文件时，内容比对认不出来；分支的 PR 已经合并、PR 的 head 就是分支现在的提交时，
+  // 也算已经合并（#603）。
+  const pullRequestMerged = await mergedByPullRequest(db, workspace, changes, policy.readPullRequest);
+  if (pullRequestMerged) changes = { ...changes, unmergedCommits: 0 };
   // 目录已经不在了（有人手动删了它，或者 daemon 重启时把它标成了 failed）：没有没合并的 commit 时，只收拾 git 的登记和分支。
   // 已经放弃的（abandon 删目录时中断，#191）不再问合并决定：用户已经决定了，分支保留。
   if (!existsSync(workspace.path)) {
@@ -1163,10 +1215,21 @@ async function sweepIsolatedWorktree(
   }
   // 没有要合并的东西：等合并决定的、合并冲突的（用户自己合并了）马上清理，其余闲置满 TTL 再清理，期间工单对话还能用它。
   // merge_status 是 conflict 的也马上清理：旧代码把已经快进合并的分支记成 conflict，状态却留在 idle（#191）。
+  // 分支有提交、都已经在默认分支里（例如 PR 在 GitHub 上 squash 合并了）：马上记成已合并，不再等合并决定，
+  // 也不等 TTL；从最后一次使用算起满保留期就释放并删除（#603）。以前要闲置满 TTL（7 天）才处理，merge_status 一直是 pending。
   const awaitedMerge = ["pending_integration", "blocked"].includes(workspace.state) || workspace.merge_status === "conflict";
-  if (!awaitedMerge && idleFor(workspace, now) < ttlMs) return null;
   const merged = changes.head !== null && changes.head !== workspace.base_ref;
-  if (merged) db.prepare("UPDATE workspaces SET merge_status='merged' WHERE id=?").run(workspace.id);
+  if (merged && workspace.merge_status !== "merged") {
+    db.prepare("UPDATE workspaces SET merge_status='merged' WHERE id=?").run(workspace.id);
+    addActivity(db, {
+      itemId: workspace.owner_item_id, actor: "system", kind: "decision",
+      payload: {
+        decision: "workspace_merge_detected", workspaceId: workspace.id, branch: workspace.branch, head: changes.head,
+        evidence: pullRequestMerged ? "pull_request" : "content",
+      },
+    });
+  }
+  if (!awaitedMerge && idleFor(workspace, now) < (merged ? policy.mergedRetentionMs : ttlMs)) return null;
   await releaseWorkspace(db, workspace.id, { mergeStatus: merged ? "merged" : "abandoned" });
   const { branchDeleted } = await removeReleasedWorktree(db, workspace.id);
   addActivity(db, {
@@ -1324,6 +1387,11 @@ export async function sweepWorkspaces(db: Db, now = new Date(), options: Workspa
   const isolatedTtlMs = options.isolatedTtlMs ?? 7 * DAY_MS;
   const sharedTtlMs = options.sharedTtlMs ?? 14 * DAY_MS;
   const orphanTtlMs = options.orphanTtlMs ?? 7 * DAY_MS;
+  const isolatedPolicy: IsolatedSweepPolicy = {
+    ttlMs: isolatedTtlMs,
+    mergedRetentionMs: options.mergedRetentionMs ?? DAY_MS,
+    readPullRequest: options.readPullRequest ?? readPullRequestStateWithGh,
+  };
   const result: WorkspaceSweepResult = { checked: 0, released: 0, cleaned: 0, awaitingDecision: 0, failed: [] };
   const workspaces = listWorkspaces(db);
   result.checked = workspaces.length;
@@ -1345,7 +1413,7 @@ export async function sweepWorkspaces(db: Db, now = new Date(), options: Workspa
         continue;
       }
       if (workspace.git_worktree && workspace.kind === "isolated_child") {
-        const outcome = await withWorkspaceLock(workspace.id, () => sweepIsolatedWorktree(db, workspace, now, isolatedTtlMs));
+        const outcome = await withWorkspaceLock(workspace.id, () => sweepIsolatedWorktree(db, workspace, now, isolatedPolicy));
         if (outcome === "cleaned") result.cleaned += 1;
         if (outcome === "awaiting") result.awaitingDecision += 1;
         continue;
