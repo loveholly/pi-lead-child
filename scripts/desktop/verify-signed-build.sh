@@ -3,7 +3,8 @@
 #   - 两次的 Authority、TeamIdentifier、签名要求（designated requirement）一样，签名要求里没有 cdhash；
 #   - Info.plist 有 NSLocalNetworkUsageDescription；
 #   - 后台服务的 plist 在 Contents/Library/LaunchAgents/，启动器在 Contents/Resources/agent-boot.cjs。
-# 现在后台服务由 App 主程序拉起（ELECTRON_RUN_AS_NODE），不再是 lead-agent，所以核对的是 Bytezard Lead.app 本身。
+# 现在后台服务由 App 主程序拉起（ELECTRON_RUN_AS_NODE），所以主要核对 Bytezard Lead.app 本身；运行包里的 bin/lead-agent
+# 也核对一次：App 注册失败、退回旧 plist 时，launchd 直接拉起它（v1.16.3，2026-11-30）。
 #
 #   sh scripts/desktop/verify-signed-build.sh <证书目录>
 #
@@ -29,8 +30,15 @@ die() { printf 'FAILED: %s\n' "$*"; exit 1; }
 
 step "build the service and the web pages"
 npm run build >/dev/null && npm run build:web >/dev/null || die "npm run build"
-step "pack the runtime ($VERSION, $REPO)"
-node --import tsx scripts/desktop/pack-runtime.ts --arch arm64 --version "$VERSION" --repository "$REPO" >/dev/null || die "pack-runtime"
+step "pack the runtime ($VERSION, $REPO), bin/lead-agent signed with the release certificate"
+BYTEZARD_CODESIGN_P12_BASE64="$(cat "$CERT_DIR/bytezard-lead-signing.p12.base64")" \
+BYTEZARD_CODESIGN_PASSWORD="$(cat "$CERT_DIR/bytezard-lead-signing.password")" \
+BYTEZARD_REQUIRE_CODESIGN=1 \
+  node --import tsx scripts/desktop/pack-runtime.ts --arch arm64 --version "$VERSION" --repository "$REPO" >/dev/null || die "pack-runtime"
+AGENT="$ROOT/out/runtime/bin/lead-agent"
+codesign -dv --verbose=2 "$AGENT" 2>&1 | grep -E '^(Identifier|Authority|Signature)=' | sed 's/^/  lead-agent: /'
+codesign -d -r- "$AGENT" 2>&1 | grep designated | sed 's/^/  lead-agent: /'
+codesign -dv "$AGENT" 2>&1 | grep -q '^Authority=Bytezard Lead Release Signing' || die "bin/lead-agent is not signed with the release certificate"
 step "install the shell dependencies"
 (cd desktop && npm ci --no-audit --no-fund >/dev/null) || die "npm ci in desktop"
 

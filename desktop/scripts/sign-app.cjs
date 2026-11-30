@@ -52,8 +52,11 @@ function parseKeychainList(output) {
   return String(output).split("\n").map((line) => line.trim().replace(/^"(.*)"$/, "$1")).filter(Boolean);
 }
 
-/** 用证书重新签 appPath。返回签名要求（日志用，不含密钥）。 */
-function signWithCertificate(appPath, plan, exec = run) {
+/**
+ * 用证书重新签 appPath（App 包，或者一个程序文件）。返回签名要求（日志用，不含密钥）。
+ * options.identifier：签一个程序文件时给它的签名标识（运行包的 bin/lead-agent 是 com.bytezard.plc.agent）。
+ */
+function signWithCertificate(appPath, plan, exec = run, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), "bytezard-sign-"));
   const keychain = join(dir, "release.keychain-db");
   const p12 = join(dir, "release.p12");
@@ -74,7 +77,8 @@ function signWithCertificate(appPath, plan, exec = run) {
     const hash = firstIdentityHash(identities);
     if (!hash) throw new Error("the release certificate has no code signing identity");
     try {
-      exec("/usr/bin/codesign", ["--force", "--deep", "--sign", hash, "--keychain", keychain, appPath]);
+      const identifier = options.identifier ? ["--identifier", options.identifier] : [];
+      exec("/usr/bin/codesign", ["--force", "--deep", "--sign", hash, "--keychain", keychain, ...identifier, appPath]);
     } catch (error) {
       // 说清楚当时 keychain 里有什么、搜索列表是什么（只有路径和证书名，没有密钥）。
       const stderr = error && error.stderr ? String(error.stderr).trim() : String(error);

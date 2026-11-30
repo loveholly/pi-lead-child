@@ -16,6 +16,8 @@ import { addRuntimeVersion, fakeHost, installedRuntime, installState, type Runti
 /** 假的 SMAppService。注册好、批准了时 supervisor 就在跑（和 fakeHost 的 launchd 共用一份状态）。 */
 function fakeAppService(env: ReturnType<typeof fakeHost>, o: {
   registerFails?: string; neverStarts?: boolean; needsApproval?: boolean; approves?: boolean; initial?: AppServiceStatus;
+  /** Like launchd: while a job with the same label is still loaded, the registration does not take. */
+  failsWhileLoaded?: boolean;
 } = {}) {
   let status: AppServiceStatus = o.initial ?? "not_registered";
   const service: DesktopAppService & { calls: string[] } = {
@@ -25,6 +27,7 @@ function fakeAppService(env: ReturnType<typeof fakeHost>, o: {
       service.calls.push("register");
       env.host.calls.push("app register");
       if (o.registerFails) throw new Error(o.registerFails);
+      if (o.failsWhileLoaded && env.host.loaded) return status;
       status = o.needsApproval ? "requires_approval" : "enabled";
       if (status === "enabled" && !o.neverStarts) env.host.loaded = true;
       return status;
@@ -63,6 +66,7 @@ function machine(o: { legacy?: boolean } = {}) {
   }
   const cleanups: string[] = [];
   env.deps.cleanupLegacyIdentity = async () => { cleanups.push("cleanup"); };
+  env.deps.sleep = async () => {};
   // 旧的 stopRunning 会删掉 plist（ops 的 uninstallAgent），假的也这样做，核对备份在停服务以前就做好了。
   env.deps.launchd.stopRunning = async () => {
     env.host.calls.push("stop");
@@ -118,13 +122,57 @@ describe("the background service registered by the App (SMAppService)", () => {
     // 旧 plist 原样回来，bootstrap 过，服务在跑；备份删掉了。
     expect(readFileSync(f.plistPath, "utf8")).toBe(f.legacyXml);
     expect(f.host.loaded).toBe(true);
-    expect(f.host.calls).toEqual(["capture", "stop", "app register", "app unregister", "stop", `bootstrap ${f.plistPath}`, "ensure_running"]);
+    // It tries twice (launchd may still be unloading the old job), then goes back to the plist.
+    expect(f.host.calls).toEqual(["capture", "stop", "app register", "app register", "app unregister", "stop", `bootstrap ${f.plistPath}`, "ensure_running"]);
     expect(existsSync(join(f.runtime.installRoot, LEGACY_PLIST_BACKUP))).toBe(false);
     expect(f.cleanups).toEqual([]);
     expect(launchdDone(f.host.events)).toMatchObject({
       code: "app_service_fallback",
       message: "The background service could not move into the app, so it runs the earlier way: Operation not permitted",
     });
+  });
+
+  // v1.16.3 (2026-11-30): the old supervisor exited, and 0.3 s later the App registered the service under the same label
+  // while launchd was still unloading the old job. The registration did not take (status not_registered) and the install
+  // went back to the plist. Now it waits until launchd has unloaded the job, and tries once more.
+  it("waits until launchd has unloaded the old job before it registers, so the same label does not clash", async () => {
+    const f = machine({ legacy: true });
+    f.deps.appService = fakeAppService(f, { failsWhileLoaded: true });
+    // launchctl bootout returns at once; the job stays loaded for a few more polls.
+    let unloadPolls = 3;
+    f.deps.launchd.stopRunning = async () => {
+      f.host.calls.push("stop");
+      rmSync(f.plistPath, { force: true });
+    };
+    f.deps.launchd.loaded = async () => {
+      if (f.host.loaded && unloadPolls-- <= 0) f.host.loaded = false;
+      return f.host.loaded;
+    };
+    const slept: number[] = [];
+    f.deps.sleep = async (ms) => { slept.push(ms); };
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+    expect(launchdDone(f.host.events)).toMatchObject({ message: "The background service now runs as part of the Bytezard Lead app." });
+    expect(launchdDone(f.host.events)?.code).toBeUndefined();
+    expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app register"]);
+    expect(slept.length).toBeGreaterThanOrEqual(3);
+    expect(existsSync(f.plistPath)).toBe(false);
+  });
+
+  it("tries once more when the first registration does not take, and keeps the App service when the second one does", async () => {
+    const f = machine({ legacy: true });
+    let attempts = 0;
+    const app = fakeAppService(f);
+    const register = app.register;
+    app.register = async () => {
+      attempts += 1;
+      if (attempts === 1) return "not_registered";
+      return register();
+    };
+    f.deps.appService = app;
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+    expect(attempts).toBe(2);
+    expect(launchdDone(f.host.events)?.code).toBeUndefined();
+    expect(existsSync(f.plistPath)).toBe(false);
   });
 
   it("writes a plist for the current runtime when a fresh registration fails, so the service still starts", async () => {
