@@ -102,7 +102,7 @@ import type { LeadDaemonEnvironment, LeadEngine, LeadEngineFactoryResult } from 
 import { channelPolicy, coreMemoryRefreshPrefix } from "@pi-lead-child/store";
 import { createSetupTracker, type SetupTracker } from "./setup-status.js";
 import {
-  adoptRunChild, childRunInput, childRuntimeProfile, liveTicketMessagePrompt, releaseSettledChild, resumeItemChild,
+  adoptRunChild, childRunInput, childRuntimeProfile, liveTicketMessagePrompt, releaseSettledChild, resumeItemChild, awaitFinishingRun,
   routeTicketMessageToAgentRun, runningChildren, spawnClaimedItem, spawnItemChild, ticketConversationFactsReady,
   warmTicketConversationFacts, type LeadDeps,
 } from "@pi-lead-child/lead";
@@ -2880,6 +2880,8 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       catch (e: any) { log(`[resume] run #${runId} failed: ${e.message}`); throw e; }
       reattachPausedTicketTurn(itemId, runId);
     },
+    // 上一段 Run 还在收尾时，恢复先等它结束，不让用户撞上「还有 Run 在收尾」（工单 #605）。
+    settleFinishingRun: (itemId) => awaitFinishingRun(itemId),
     // 页面的「开始执行」和 Lead 的 spawn_child（执行者）都经过工单操作 start 调它（ui-action-parity P03）。
     startRun: (itemId, options) => spawnItemChild(schedDeps, itemId, { ...options }),
     // 手动派发的独立核查与 orchestrator 的自动核查用同一个 reviewer runtime。

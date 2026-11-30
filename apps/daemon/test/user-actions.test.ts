@@ -14,7 +14,7 @@ import { addActivity } from "@pi-lead-child/store";
 import { liveChildren } from "@pi-lead-child/engine";
 import { createUserActionService } from "@pi-lead-child/gateway";
 import {
-  resumeItemChild, routeTicketMessageToAgentRun, spawnItemChild, runningChildren, type LeadDeps,
+  awaitFinishingRun, resumeItemChild, routeTicketMessageToAgentRun, spawnItemChild, runningChildren, type LeadDeps,
 } from "@pi-lead-child/lead";
 import { ClaudeRuntime, RuntimeRegistry } from "@pi-lead-child/runtime";
 import { ReplayRuntime } from "@pi-lead-child/runtime/testing";
@@ -327,6 +327,89 @@ describe("user run actions", () => {
     expect(getRun(db, pausedRunId)!.state).toBe("paused");
 
     await svc.resumeRun(pausedRunId);
+    await vi.waitFor(() => expect(getRun(db, pausedRunId)!.state).toBe("finished"), { timeout: 15_000 });
+    await vi.waitFor(() => expect(runningChildren().has(id)).toBe(false));
+  });
+
+  // 工单 #605 的判定边界，不起进程：工单还在 running 里收尾（进程已退出、库里不算在跑、live 表也空了）时，
+  // 恢复等收尾结束再拉起，不等的话宿主照常拒绝。宿主的 resumeRun 按 resumeItemChild 的规矩办：running 里有这张工单就拒绝。
+  it("holds a resume until the ticket's previous run has finished its wrap-up", async () => {
+    const id = createItem(db, { title: "t", brief: "b", createdBy: "system" });
+    transition(db, { itemId: id, to: "active", actor: "system", reason: "" });
+    const runId = createRun(db, { itemId: id });
+    updateRun(db, runId, { state: "running", sessionId: "sess-paused" });
+    const resumeRun = vi.fn((args: { itemId: number }) => {
+      if (runningChildren().has(args.itemId)) throw new Error(`item #${args.itemId} still has a run finishing; try again in a moment`);
+    });
+    const waiting = createUserActionService({ db, resumeRun, settleFinishingRun: (itemId) => awaitFinishingRun(itemId) });
+    const notWaiting = createUserActionService({ db, resumeRun });
+    await waiting.pauseRun(runId);
+
+    let finishWrapUp!: () => void;
+    const wrapUp = new Promise<void>((resolve) => { finishWrapUp = resolve; });
+    const entry = wrapUp.then(() => { runningChildren().delete(id); });
+    runningChildren().set(id, entry);
+    onTestFinished(() => { runningChildren().delete(id); });
+
+    // 不等收尾的宿主：恢复被拒绝，Run 留在 paused。
+    await expect(notWaiting.resumeRun(runId)).rejects.toThrow(`cannot resume run ${runId}: item #${id} still has a run finishing`);
+    expect(getRun(db, runId)!.state).toBe("paused");
+
+    // 等收尾的宿主：恢复先挂着，收尾一结束就拉起。
+    let settled = false;
+    const resumed = waiting.resumeRun(runId).finally(() => { settled = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(false);
+    expect(getRun(db, runId)!.state).toBe("paused");
+    finishWrapUp();
+    await resumed;
+    expect(getRun(db, runId)!.state).toBe("running");
+    expect(resumeRun).toHaveBeenLastCalledWith(expect.objectContaining({ itemId: id, runId, sessionId: "sess-paused" }));
+  });
+
+  // 收尾卡住时恢复不会一直挂着：等到上限就交回，由宿主照常拒绝。
+  it("stops waiting for a stuck wrap-up after the bound", async () => {
+    runningChildren().set(9_999, new Promise<void>(() => {}));
+    onTestFinished(() => { runningChildren().delete(9_999); });
+    await expect(awaitFinishingRun(9_999, 20)).resolves.toBeUndefined();
+    await expect(awaitFinishingRun(9_998)).resolves.toBeUndefined();
+  });
+
+  // 工单 #605：对话一回答完，用户马上点「继续」，正好落在对话 Run 离开 live 表、还没收尾完的那段时间。
+  // 以前恢复直接报「still has a run finishing; try again in a moment」，用户要自己再点一次。
+  // daemon 给恢复接上 awaitFinishingRun：恢复先等那段收尾结束，再拉起暂停的 Run，一次就成功。
+  it("waits for the chat beside the paused run to finish its wrap-up, then resumes on the first try", async () => {
+    const recording = (runtime: "codex") => new ReplayRuntime({
+      runtime, events: [{ type: "run.started", runtime, model: null }, { type: "run.completed", exitCode: 0 }],
+    });
+    const chatDeps: LeadDeps = { ...deps, childPi: undefined, runtimeRegistry: new RuntimeRegistry([recording("codex")]) };
+    const id = createItem(db, { title: "t", brief: "b", createdBy: "system", runtime: "codex" });
+    transition(db, { itemId: id, to: "active", actor: "system", reason: "" });
+    const pausedRunId = createRun(db, { itemId: id, runtime: "codex" });
+    updateRun(db, pausedRunId, { state: "running", sessionId: "sess-paused" });
+    const svc = createUserActionService({
+      db,
+      resumeRun: (args) => { resumeItemChild(chatDeps, args); },
+      settleFinishingRun: (itemId) => awaitFinishingRun(itemId),
+    });
+    await svc.pauseRun(pausedRunId);
+
+    // 对话 Run 一离开 live 表，就立刻恢复暂停的 Run。
+    const live = liveChildren();
+    const removeLive = live.delete.bind(live);
+    let resumed: Promise<unknown> | undefined;
+    live.delete = (key: number) => {
+      const removed = removeLive(key);
+      if (key === id && !resumed) resumed = svc.resumeRun(pausedRunId).then(() => null, (error: unknown) => error);
+      return removed;
+    };
+    try {
+      routeTicketMessageToAgentRun(chatDeps, { itemId: id, message: "在吗" });
+      await vi.waitFor(() => expect(resumed).toBeDefined(), { timeout: 15_000 });
+    } finally {
+      live.delete = removeLive;
+    }
+    expect(await resumed).toBeNull();
     await vi.waitFor(() => expect(getRun(db, pausedRunId)!.state).toBe("finished"), { timeout: 15_000 });
     await vi.waitFor(() => expect(runningChildren().has(id)).toBe(false));
   });

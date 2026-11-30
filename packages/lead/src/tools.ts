@@ -378,6 +378,24 @@ export async function releaseSettledChild(itemId: number, reason: string): Promi
   return true;
 }
 
+/**
+ * 等这张工单上一段 runItem 的收尾结束（工单 #605）。进程退出、离开 live 表以后，runItem 还要关工具桥、
+ * 清理会话文件里的密钥、记 attempt_end，这段时间它还在 running 里，resumeItemChild 会拒绝恢复。
+ * 恢复控制在确认没有在跑的 Run 以后调它（TicketActionHost.settleFinishingRun），用户点一次「继续」就够。
+ * 收尾卡住时最多等 timeoutMs，之后交回调用方，由 resumeItemChild 照常拒绝。条目的 promise 不会 reject。
+ */
+export async function awaitFinishingRun(itemId: number, timeoutMs = 10_000): Promise<void> {
+  const finishing = running.get(itemId);
+  if (!finishing) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); });
+  try {
+    await Promise.race([finishing, bound]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // 登记一次启动，并在 runItem 结束时收尾：移出 running，报告完成或出错。
 // daemon 正常停机时分离的 Run 没有结束（工单 15），所以不报告完成。
 // 只移出这次启动自己的条目：同一张工单之后的启动可能已经换上了自己的条目。

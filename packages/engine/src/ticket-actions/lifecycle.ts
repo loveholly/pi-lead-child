@@ -44,6 +44,10 @@ export interface StartRunOptions {
 
 export interface TicketActionHost {
   resumeRun?: (request: ResumeRunRequest) => void;
+  // 等这张工单上一段 Run 的收尾结束（工单 #605）。进程已经退出、库里也不算在跑，但 runItem 还在收尾时，
+  // 宿主的 resumeRun 会拒绝恢复。恢复在确认没有在跑的 Run 以后先等它。daemon 注入 Lead 的 awaitFinishingRun；
+  // 不注入时不等。
+  settleFinishingRun?: (itemId: number) => Promise<void>;
   // 拉起执行 agent（daemon 注入 Lead 的 spawnItemChild）。页面的「开始执行」和 Lead 的 spawn_child 都经过工单操作 start 调它。
   // 返回给人看的一句话（例如目标不可用时只排了派发请求）；没有时为 undefined。
   startRun?: (itemId: number, options?: StartRunOptions) => string | void;
@@ -376,8 +380,15 @@ export async function resumeItemRun(
   // 恢复的 Run 按它原来的角色和用途同步判定工作区：要的 git 事实先异步查好（lead-scheduler spec P0）。
   const owner = getItem(db, run.item_id);
   if (owner) await warmRunWorkspaceFacts(db, owner, { role: run.role, purpose: run.purpose });
-  const blocker = runResumeBlocker(db, runId);
+  let blocker = runResumeBlocker(db, runId);
   if (blocker) throw new Error(blocker);
+  // 没有在跑的 Run，但上一段 Run 可能还在收尾（进程已退出、离开了 live 表）。先等它结束再拉起，
+  // 否则宿主拒绝恢复，用户要再点一次（工单 #605）。等待期间状态可能变了（例如收尾放出的跟进消息起了新 Run），所以再查一次。
+  if (host.settleFinishingRun) {
+    await host.settleFinishingRun(run.item_id);
+    blocker = runResumeBlocker(db, runId);
+    if (blocker) throw new Error(blocker);
+  }
   if (!host.resumeRun) {
     throw new Error(`run ${runId} cannot be resumed: no runner is wired to this control plane`);
   }
