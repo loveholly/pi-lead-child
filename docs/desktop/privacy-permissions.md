@@ -195,7 +195,7 @@ launchd ─ Bytezard Lead.app/Contents/MacOS/Bytezard Lead（ELECTRON_RUN_AS_NOD
 
 ### 签名核对的结果（2026-11-30，沙箱外）
 
-Fairy 在沙箱外跑 `sh scripts/desktop/verify-signed-build.sh ~/bytezard-lead-signing`，退出码 0。两次构建的构建号不同（20261130060101、20261130060202），摘录：
+在沙箱外跑 `sh scripts/desktop/verify-signed-build.sh ~/bytezard-lead-signing`，退出码 0。两次构建的构建号不同（20261130060101、20261130060202），摘录：
 
 ```
 build 1: Authority=Bytezard Lead Release Signing  Identifier=com.bytezard.plc  TeamIdentifier=not set  CDHash=5e24d367…
@@ -210,7 +210,7 @@ RESULT: the signing identity is the same in both builds.
 
 - 签名要求是「标识 + 证书」，不再含 cdhash。每次构建的 cdhash 都变，但 macOS 按签名要求认程序，所以认得出是同一个 App。
 - TeamIdentifier 是 `not set`：自签名证书没有 Apple 的 Team ID，这是预期的，两次一样。
-- 同一天，Fairy 在沙箱外跑了沙箱里跑不了的 3 个测试文件（supervisor.test.ts、single-owner.test.ts、hindsight-child.test.ts）：39 条过了 38 条。唯一失败的是 `hindsight-child.test.ts:70`，master 上本来就失败（/var 和 /private/var 路径比较）。
+- 同一天，在沙箱外跑了沙箱里跑不了的 3 个测试文件（supervisor.test.ts、single-owner.test.ts、hindsight-child.test.ts）：39 条过了 38 条。唯一失败的是 `hindsight-child.test.ts:70`，master 上本来就失败（/var 和 /private/var 路径比较）。
 
 ## 6. 交付说明（给用户）
 
@@ -218,7 +218,7 @@ RESULT: the signing identity is the same in both builds.
 
 1. 打开新版 App。它把后台服务放进 App：先停旧的后台服务，再用 App 注册新的。数据目录、config.json、plc.db 都不动。
 2. macOS 可能提示「已添加后台项目」，或者要你在「系统设置 → 通用 → 登录项与扩展」里允许 Bytezard Lead 在后台运行。安装页会写出这一步，最多等 5 分钟。
-3. Fairy 第一次连局域网时，macOS 会问「Bytezard Lead 想查找本地网络上的设备」。点一次「允许」。
+3. Lead 第一次连局域网时，macOS 会问「Bytezard Lead 想查找本地网络上的设备」。点一次「允许」。
 4. 如果以前在「本地网络」里打开过开关但还是连不上，重启一次后台服务或者重启 Mac：已经在跑的旧服务拿着以前的结果（第 1 节第 4 条）。
 
 **以后再升级**
@@ -248,5 +248,5 @@ RESULT: the signing identity is the same in both builds.
 
 1. 升级以后，macOS 问「Bytezard Lead 想查找本地网络上的设备」时点一次「允许」。
 2. 「本地网络」里 Bytezard Lead 的开关打开以后，不会自己弹回关着。
-3. Fairy 的 bash 能 ssh 到局域网里的主机。
+3. Lead 的 bash 能 ssh 到局域网里的主机。
 4. 下一次发版再升级以后，列表里不多出新条目，第 3 条照样通。
