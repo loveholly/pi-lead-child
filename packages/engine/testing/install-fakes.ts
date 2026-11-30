@@ -22,6 +22,8 @@ export function fakeFetch(routes: Record<string, unknown | (() => Response)>): I
   return Object.assign(handler, { calls });
 }
 
+// 替身里的发布时间都按 NOW 往前算。测「不满 N 天」的审查时，把同一个 NOW 传给审查（deps.now 或 runUiAction 的 now）；
+// 用真实时钟的话，过几周这些时间就满了，测试会变红。
 export const NOW = new Date("2026-11-02T08:00:00.000Z");
 const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000).toISOString();
 
