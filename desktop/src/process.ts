@@ -16,19 +16,26 @@ export const execFile: ExecFile = (file, args, options = {}) => new Promise((res
 export interface LineProcess {
   /** 进程退出时的退出码；被信号杀掉时为 null。 */
   exitCode: Promise<number | null>;
+  /** 写到进程的 stdin（desktop-install 的注册请求的回答，app-service.ts）。进程已经退出时什么也不做。 */
+  write(text: string): void;
 }
 
 export type SpawnLines = (file: string, args: string[], onLine: (line: string) => void, onStderr: (text: string) => void) => LineProcess;
 
 /** 运行一个按行输出的进程（desktop-install --progress-json），每读到一整行就交给 onLine。 */
 export const spawnLines: SpawnLines = (file, args, onLine, onStderr) => {
-  const child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(file, args, { stdio: ["pipe", "pipe", "pipe"] });
+  // 进程不读 stdin 就退出时，写入会报 EPIPE：不当成错误。
+  child.stdin.on("error", () => {});
   const lines = lineSplitter(onLine);
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", lines.push);
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", onStderr);
   return {
+    write: (text) => {
+      if (!child.stdin.destroyed && child.stdin.writable) child.stdin.write(text);
+    },
     exitCode: new Promise((resolve) => {
       child.once("error", (error) => {
         onStderr(error.message);
@@ -36,6 +43,7 @@ export const spawnLines: SpawnLines = (file, args, onLine, onStderr) => {
       });
       child.once("close", (code) => {
         lines.flush();
+        child.stdin.destroy();
         resolve(code);
       });
     }),

@@ -144,6 +144,11 @@ export interface DataDirMigrationDeps {
   backupDatabase?(source: string, destination: string): Promise<void>;
   /** 测试注入：等 launchd 卸载任务时每次等多久（缺省是 setTimeout）。 */
   sleep?(ms: number): Promise<void>;
+  /**
+   * 后台服务由 App 用 SMAppService 注册（工单 #541）：只用于桌面版原地换版本（情况 C）。停服务是注销，起服务是重新注册，
+   * 不写也不 bootstrap ~/Library/LaunchAgents 里的 plist。回滚时同样先注销、指回旧版本、再注册。
+   */
+  appService?: { stop(): Promise<void>; start(): Promise<void> };
 }
 
 export interface DataDirMigrationResult {
@@ -323,11 +328,14 @@ export async function runDataDirMigration(deps: DataDirMigrationDeps): Promise<D
   const newSupervisorPlist = join(deps.launchAgentsDir, `${LAUNCHD_LABEL}.plist`);
   const newHindsightPlist = join(deps.launchAgentsDir, `${HINDSIGHT_LABEL}.plist`);
   // 要停的旧任务（Hindsight 在前，回滚时先起 Hindsight、再起 supervisor）。原地时只换 supervisor，Hindsight 的任务不动。
-  const oldServices: ReadonlyArray<readonly [label: string, plist: string]> = inPlace
+  const appService = inPlace && desktop ? deps.appService : undefined;
+  const oldServices: ReadonlyArray<readonly [label: string, plist: string]> = appService
+    ? []
+    : inPlace
     ? [[LAUNCHD_LABEL, newSupervisorPlist]]
     : [[PRE_RENAME_HINDSIGHT_LABEL, oldHindsightPlist], [PRE_RENAME_SUPERVISOR_LABEL, oldSupervisorPlist]];
   // 回滚时 bootout 的新任务。不再 bootstrap 独立的 Hindsight 任务，但以前的尝试可能留下它：回滚时也停掉。
-  const newLabels = inPlace ? [LAUNCHD_LABEL] : [LAUNCHD_LABEL, HINDSIGHT_LABEL];
+  const newLabels = appService ? [] : inPlace ? [LAUNCHD_LABEL] : [LAUNCHD_LABEL, HINDSIGHT_LABEL];
   const suffix = inPlace ? ".pre-takeover" : ".pre-rename";
   // 情况 C：换了版本。备份只留一份（UPGRADE_BACKUP）。
   const upgrade = inPlace && service.kind === "desktop" && service.previousVersion !== undefined;
@@ -369,7 +377,8 @@ export async function runDataDirMigration(deps: DataDirMigrationDeps): Promise<D
   };
   if (inPlace) {
     if (!desktop) throw new Error("an in-place migration only takes over for the desktop App");
-    if (!existsSync(newSupervisorPlist)) return stop("legacy_service_missing", m.errors.legacyServiceMissing(newSupervisorPlist));
+    // App 注册的后台服务没有 plist（工单 #541）。
+    if (!appService && !existsSync(newSupervisorPlist)) return stop("legacy_service_missing", m.errors.legacyServiceMissing(newSupervisorPlist));
   } else {
     if (!existsSync(oldDir)) {
       return missingOrEmpty(newDir)
@@ -416,6 +425,9 @@ export async function runDataDirMigration(deps: DataDirMigrationDeps): Promise<D
   let configRewritten = false;
   let agentPlaced: string[] = [];
   let newPlistsWritten: string[] = [];
+  // App 注册的后台服务：停过（注销了）、又起过（重新注册了）。回滚按它们决定要不要注销、再注册。
+  let appStopped = false;
+  let appStarted = false;
   const restoreFromBackup = !inPlace && existsSync(oldDb) && databaseMentions(oldDb, newDir);
   const dirNow = () => (moved ? newDir : oldDir);
   const backupPath = () => (backupRel ? join(dirNow(), backupRel) : undefined);
@@ -449,6 +461,10 @@ export async function runDataDirMigration(deps: DataDirMigrationDeps): Promise<D
     };
     for (const label of newLabels) {
       await attempt(`bootout ${label}`, async () => { await deps.launchctl(["bootout", `${gui}/${label}`]); });
+    }
+    if (appService && appStarted) {
+      await attempt("unregister the background service", () => appService.stop());
+      await attempt(`wait for ${newDir}`, () => deps.waitStopped(newDir));
     }
     for (const plist of newPlistsWritten) await attempt(`rm ${plist}`, () => rmSync(plist, { force: true }));
     if (newPlistsWritten.length) await attempt(`wait for ${newDir}`, () => deps.waitStopped(newDir));
@@ -499,6 +515,7 @@ export async function runDataDirMigration(deps: DataDirMigrationDeps): Promise<D
     for (const plist of oldPlistsMoved) {
       await attempt(`mv ${plist}${suffix} ${plist}`, () => renameSync(`${plist}${suffix}`, plist));
     }
+    if (appService && appStopped) await attempt("register the background service", () => appService.start());
     for (const [label, plist] of oldServices) {
       if (!existsSync(plist)) continue;
       await attempt(`bootstrap ${plist}`, async () => {
@@ -569,6 +586,10 @@ export async function runDataDirMigration(deps: DataDirMigrationDeps): Promise<D
     step = "stop_old";
     stopStarted = true;
     emit({ step, state: "running", message: m.stopOld.running });
+    if (appService) {
+      appStopped = true;
+      await appService.stop();
+    }
     for (const [label] of [...oldServices].reverse()) await bootout(label);
     await deps.waitStopped(oldDir);
     // 以前的尝试留下的独立 Hindsight 任务（新名字）：它占着 Hindsight 的端口，supervisor 运行的 Hindsight 起不来。
@@ -645,8 +666,12 @@ export async function runDataDirMigration(deps: DataDirMigrationDeps): Promise<D
     const logDir = join(newDir, "logs");
     mkdirSync(logDir, { recursive: true });
     mkdirSync(deps.launchAgentsDir, { recursive: true });
-    let supervisorPlist: string;
-    if (service.kind === "dev") {
+    let supervisorPlist: string | null = null;
+    if (appService) {
+      // App 注册的后台服务跑 <安装根>/current：current 已经指向新版本，重新注册就起新版本。
+      appStarted = true;
+      await appService.start();
+    } else if (service.kind === "dev") {
       const hadBin = new Set(existsSync(join(newDir, "bin")) ? readdirSync(join(newDir, "bin")) : []);
       const { launcher, binary, memoryLauncher } = await service.placeAgent(newDir);
       agentPlaced = [binary, launcher, ...(memoryLauncher ? [memoryLauncher] : [])]
@@ -658,10 +683,12 @@ export async function runDataDirMigration(deps: DataDirMigrationDeps): Promise<D
       supervisorPlist = plistContent(desktopPlistOptions(service.root, logDir));
     }
     // Hindsight 不另起任务：新的 supervisor 按 daemon 写的 run.json 运行它（hindsight.ts）。
-    writeFileSync(newSupervisorPlist, supervisorPlist);
-    newPlistsWritten = [...newPlistsWritten, newSupervisorPlist];
-    const result = await bootstrap(LAUNCHD_LABEL, newSupervisorPlist);
-    if (!result.ok) throw new Error(`launchctl bootstrap ${newSupervisorPlist}: ${result.out}`);
+    if (supervisorPlist !== null) {
+      writeFileSync(newSupervisorPlist, supervisorPlist);
+      newPlistsWritten = [...newPlistsWritten, newSupervisorPlist];
+      const result = await bootstrap(LAUNCHD_LABEL, newSupervisorPlist);
+      if (!result.ok) throw new Error(`launchctl bootstrap ${newSupervisorPlist}: ${result.out}`);
+    }
     emit({ step, state: "done", message: m.startNew.done });
     await after(step);
 

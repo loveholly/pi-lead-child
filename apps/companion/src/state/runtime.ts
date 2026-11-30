@@ -60,6 +60,7 @@ import type {
   LeadProfileDto,
   LeadProfileRequest,
   HostBypassDto,
+  HostPermissionsDto,
   BusyPlacement,
   AutoBudgetDto,
   SetAutoBudgetRequest,
@@ -229,7 +230,7 @@ export type CompanionTransport = Pick<
   | 'getDecisionModel' | 'updateDecisionModel' | 'testDecisionModel' | 'getModelSettings' | 'getSetup' | 'getWidgets'
   | 'getRuntimeSettings' | 'updateRuntimeSettings'
   | 'getLeadProfile' | 'updateLeadProfile'
-  | 'getHostBypass' | 'enableHostBypass' | 'disableHostBypass'
+  | 'getHostBypass' | 'enableHostBypass' | 'disableHostBypass' | 'getHostPermissions'
   | 'getBusyPlacement' | 'getAutoBudget' | 'getLeadShadow'
   | 'getTopics' | 'getTopic' | 'sendTopicMessage' | 'stopTopic'
   | 'getLeadAvatar' | 'getLeadAvatarImage' | 'uploadLeadAvatarSlot' | 'clearLeadAvatarSlot' | 'setLeadAvatarSlackEmoji' | 'previewSlackEmoji'
@@ -1614,6 +1615,11 @@ export class CompanionStateRuntime {
     const hostBypass = await this.memoryClient('disableHostBypass')();
     this.control.setState({ hostBypass });
     return hostBypass;
+  }
+
+  // macOS 的隐私保护有没有拦住后台服务（设置 → 免沙箱，工单 #541）。只在设置页打开时读，不进全局状态。
+  async getHostPermissions(refresh = false, signal?: AbortSignal): Promise<HostPermissionsDto> {
+    return this.memoryClient('getHostPermissions')(refresh, signal);
   }
 
   // 「Lead 忙时你发的消息」怎么放（设置 → Lead → 身份与风格，2026-11-09）：操作层的 busy_placement.set，和 Lead 的 perform_action
@@ -3255,7 +3261,7 @@ type MemoryClientMethod =
   | 'getDecisionModel' | 'updateDecisionModel' | 'testDecisionModel' | 'getModelSettings' | 'getSetup' | 'getWidgets'
   | 'getRuntimeSettings' | 'updateRuntimeSettings'
   | 'getLeadProfile' | 'updateLeadProfile'
-  | 'getHostBypass' | 'enableHostBypass' | 'disableHostBypass'
+  | 'getHostBypass' | 'enableHostBypass' | 'disableHostBypass' | 'getHostPermissions'
   | 'getBusyPlacement' | 'getAutoBudget' | 'getLeadShadow'
   | 'getTopics' | 'getTopic' | 'sendTopicMessage' | 'stopTopic'
   | 'getLeadAvatar' | 'getLeadAvatarImage' | 'uploadLeadAvatarSlot' | 'clearLeadAvatarSlot' | 'setLeadAvatarSlackEmoji' | 'previewSlackEmoji'

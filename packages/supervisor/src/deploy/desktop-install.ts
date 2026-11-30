@@ -6,7 +6,11 @@
 //                     复用 data-dir-migration.ts，失败自动回滚。设了 PLC_KEEP_DEV_INSTALL=1 时保留开发安装、直接打开它。
 //                     换了版本时按更新的种类（update-kind.ts，第 7.5.2 节）：服务没变（none、web）不重启、不备份
 //   login_shell_path  读登录 shell 的 PATH，写进 <数据目录>/login-shell-path.json
-//   launchd           写 plist，launchctl bootstrap gui/<uid>
+//   launchd           写 plist，launchctl bootstrap gui/<uid>。
+//                     App 给了 appService 时（--service app，工单 #541）：后台服务改由 App 用 SMAppService 注册，
+//                     launchd 拉起的是 App 自己的程序，daemon 和它拉起的命令都算在 Bytezard Lead.app 名下。
+//                     从旧 plist 切过来时先备份旧 plist、停旧任务、再注册；注册失败或者服务起不来时注销，
+//                     把旧 plist 放回去、bootstrap，安装照常往下走（code app_service_fallback）。
 //   supervisor        等 supervisor.sock 能回答（60 秒）
 //   daemon            发 ensure_running，等 plc.sock 回答 status（120 秒），拿到 gatewayUrl
 // 每一步按行输出 JSON（{step, state, message}，失败时带 code），同时写进 <安装根>/install-state.json。
@@ -39,6 +43,7 @@ export type DesktopInstallCode =
   | "takeover_refused" | "takeover_failed" | "takeover_rolled_back" | "takeover_rollback_failed"
   | "login_shell_path_unavailable" | "launchd_unchanged"
   | "launchd_bootstrap_failed" | "supervisor_timeout" | "daemon_refused" | "daemon_timeout"
+  | "app_service_needs_approval" | "app_service_fallback"
   | "disk_full" | "unexpected";
 
 export interface DesktopInstallEvent {
@@ -70,6 +75,23 @@ export const MAX_SOCKET_PATH_BYTES = 103;
 // 数据目录里 listen 的 socket。supervisor.sock 最长，它决定上限。
 const DATA_DIR_SOCKETS = ["plc.sock", "supervisor.sock"];
 export const SUPERVISOR_WAIT_MS = 60_000;
+/** SMAppService 注册以后要用户在「登录项」里批准时，等多久（工单 #541）。 */
+export const APP_SERVICE_APPROVAL_WAIT_MS = 5 * 60_000;
+/** 从旧 plist 切到 App 注册时，旧 plist 的备份（<安装根>/ 下）。切换成功后删掉，失败时放回去。 */
+export const LEGACY_PLIST_BACKUP = "supervisor.legacy.plist";
+
+/** SMAppService 的状态（Electron 的 getLoginItemSettings 的 status，连字符换成下划线）。 */
+export type AppServiceStatus = "enabled" | "requires_approval" | "not_registered" | "not_found";
+
+/**
+ * App 用 SMAppService 注册后台服务（工单 #541）。只有 App 能调，desktop-install 经 App 转一手（ops 的 --service app）。
+ * 每个方法返回调用以后的状态；出错时抛错，message 是原因。
+ */
+export interface DesktopAppService {
+  status(): Promise<AppServiceStatus>;
+  register(): Promise<AppServiceStatus>;
+  unregister(): Promise<AppServiceStatus>;
+}
 
 export interface DesktopInstallDeps {
   /** <安装根>/current，App 传进来的原样路径（plist 写它，不写解开软链接以后的版本目录）。 */
@@ -118,6 +140,12 @@ export interface DesktopInstallDeps {
     /** dataDir（缺省是安装的数据目录）的 plc.sock 回答 status 时返回它的 gatewayUrl；超过 timeoutMs 为 null。 */
     waitForStatus(timeoutMs: number, dataDir?: string): Promise<{ gatewayUrl: string } | null>;
   };
+  /** 后台服务由 App 注册（工单 #541）。不给时照旧写 ~/Library/LaunchAgents 里的 plist（开发机、旧 App）。 */
+  appService?: DesktopAppService;
+  /** 切到 App 注册以后，清掉旧身份（com.bytezard.plc.agent 等）留下的隐私授权。尽力而为，失败不影响安装。 */
+  cleanupLegacyIdentity?(): Promise<void>;
+  /** 测试注入：等用户在「登录项」里批准的时间（缺省 APP_SERVICE_APPROVAL_WAIT_MS）。 */
+  appServiceApprovalWaitMs?: number;
   /** daemon 步骤等 plc.sock 回答的期限。缺省和 supervisor 等 daemon 就绪的期限一样（daemonReadyTimeoutMs，10 分钟）。 */
   daemonWaitMs?: number;
   /** 删旧版本前看哪些版本还有进程在用（runtime-versions.ts）。缺省读 ps。 */
@@ -230,6 +258,8 @@ function acquireInstallLock(installRoot: string, alive: (pid: number) => boolean
 export function detectTakeover(o: {
   root: string; dataDir: string; plistPath: string; preRenamePlistPaths: string[]; preRenameDataDir: string | null;
   installedVersion: string | undefined; version: string;
+  /** 后台服务由 App 注册、正在用（工单 #541）：它总是跑 <安装根>/current，没有 plist 可看。 */
+  appServiceActive?: boolean;
 }): TakeoverCase | null {
   const old = o.preRenameDataDir;
   if (old && (o.preRenamePlistPaths.some((path) => existsSync(path)) || (existsSync(old) && holdsOnlyAppEntries(o.dataDir)))) {
@@ -237,8 +267,9 @@ export function detectTakeover(o: {
   }
   const kind = existingInstallKind(o.plistPath);
   if (kind === "dev") return { kind: "dev" };
-  if (kind === "other" && o.installedVersion && o.installedVersion !== o.version
-    && plistPointsAt(o.plistPath, o.root) && existsSync(join(dirname(o.root), "versions", o.installedVersion))) {
+  const serviceRunsRoot = (kind === "other" && plistPointsAt(o.plistPath, o.root)) || (kind === "none" && o.appServiceActive === true);
+  if (serviceRunsRoot && o.installedVersion && o.installedVersion !== o.version
+    && existsSync(join(dirname(o.root), "versions", o.installedVersion))) {
     return { kind: "upgrade", from: o.installedVersion, to: o.version };
   }
   return null;
@@ -329,9 +360,11 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
     // ── detect ──
     step = "detect";
     emit({ step, state: "running", message: m.detect.running });
+    const appServiceActive = deps.appService ? await deps.appService.status().catch(() => "not_found" as const) === "enabled" : false;
     const found = detectTakeover({
       root, dataDir: deps.dataDir, plistPath: deps.plistPath, preRenamePlistPaths: deps.preRenamePlistPaths,
       preRenameDataDir: deps.preRenameDataDir, installedVersion: state.installedVersion, version: manifest.version,
+      appServiceActive,
     });
     // 数据所在的目录：改名以前的安装还在旧目录里。
     const liveDataDir = found?.kind === "pre_rename" ? found.oldDir : deps.dataDir;
@@ -378,7 +411,9 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
     } else {
       const upgrading = found.kind === "upgrade";
       emit({ step, state: "running", message: upgrading ? m.upgrade.starting : m.takeover.starting });
-      const result = await takeOver(deps, found, root, (event) => emit(event));
+      // 换版本、后台服务由 App 注册、没有旧 plist：停服务和起服务用注销、注册（工单 #541）。
+      const viaApp = upgrading && appServiceActive && deps.appService && !existsSync(deps.plistPath) ? deps.appService : undefined;
+      const result = await takeOver(deps, found, root, (event) => emit(event), viaApp);
       if (!result.ok) throw takeoverFailure(m, result, upgrading);
       restarted = true;
       emit({ step, state: "done", message: upgrading ? m.upgrade.done(manifest.version) : m.takeover.done });
@@ -400,20 +435,18 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
     const logDir = join(deps.dataDir, "logs");
     mkdirSync(logDir, { recursive: true });
     const content = plistContent(desktopPlistOptions(deps.root, logDir));
-    const previous = existsSync(deps.plistPath) ? readFileSync(deps.plistPath, "utf8") : null;
-    if (previous === content && await deps.launchd.loaded() && await deps.supervisor.waitUntilAvailable(1_000)) {
-      emit({ step, state: "done", code: "launchd_unchanged", message: m.launchd.unchanged });
+    if (deps.appService) {
+      if (await switchToAppService(deps, deps.appService, content, (event) => emit(event))) restarted = true;
     } else {
-      await deps.launchd.stopRunning();
-      mkdirSync(dirname(deps.plistPath), { recursive: true });
-      writeFileSync(deps.plistPath, content);
-      try {
-        await deps.launchd.bootstrap(deps.plistPath);
-      } catch (error) {
-        throw new StepFailure("launchd_bootstrap_failed", m.errors.bootstrapFailed, error instanceof Error ? error.message : String(error));
+      const previous = existsSync(deps.plistPath) ? readFileSync(deps.plistPath, "utf8") : null;
+      if (previous === content && await deps.launchd.loaded() && await deps.supervisor.waitUntilAvailable(1_000)) {
+        emit({ step, state: "done", code: "launchd_unchanged", message: m.launchd.unchanged });
+      } else {
+        await deps.launchd.stopRunning();
+        await bootstrapLegacy(deps, content);
+        restarted = true;
+        emit({ step, state: "done", message: m.launchd.done });
       }
-      restarted = true;
-      emit({ step, state: "done", message: m.launchd.done });
     }
 
     // ── supervisor ──
@@ -475,13 +508,98 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
   }
 }
 
+/** 写 ~/Library/LaunchAgents 里的 plist 并 bootstrap。失败时抛 launchd_bootstrap_failed。 */
+async function bootstrapLegacy(deps: DesktopInstallDeps, content: string): Promise<void> {
+  const m = desktopInstallMessages(deps.locale);
+  mkdirSync(dirname(deps.plistPath), { recursive: true });
+  writeFileSync(deps.plistPath, content);
+  try {
+    await deps.launchd.bootstrap(deps.plistPath);
+  } catch (error) {
+    throw new StepFailure("launchd_bootstrap_failed", m.errors.bootstrapFailed, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
+ * launchd 一步，后台服务由 App 注册（工单 #541）。返回 true 表示这一次（重新）启动了后台服务。
+ *
+ * 已经是 App 注册的、没有旧 plist、服务在跑：什么都不动。否则：
+ *   1. 有旧 plist 时先备份到 <安装根>/supervisor.legacy.plist（停旧任务会删掉它）；
+ *   2. 停掉在跑的服务；已经注册过的先注销（重新注册才会按新的 App 拉起）；
+ *   3. 注册，等 supervisor.sock。要用户在「登录项」里批准时，告诉用户去哪里点，最多等 5 分钟；
+ *   4. 成功：删掉备份，清掉旧身份留下的隐私授权；
+ *   5. 失败：注销，把旧 plist 放回去（没有旧 plist 时按现在的运行包写一份）、bootstrap。服务照旧起来，安装接着做，
+ *      这一步记 app_service_fallback 和原因。下次换版本时再试。
+ */
+async function switchToAppService(
+  deps: DesktopInstallDeps, service: DesktopAppService, legacyContent: string, emit: (event: DesktopInstallEvent) => void,
+): Promise<boolean> {
+  const m = desktopInstallMessages(deps.locale);
+  const step = "launchd" as const;
+  const legacyExists = existsSync(deps.plistPath);
+  const before = await service.status().catch(() => "not_found" as AppServiceStatus);
+  if (!legacyExists && before === "enabled" && await deps.launchd.loaded() && await deps.supervisor.waitUntilAvailable(1_000)) {
+    emit({ step, state: "done", code: "launchd_unchanged", message: m.launchd.unchanged });
+    return false;
+  }
+  const backup = join(deps.installRoot, LEGACY_PLIST_BACKUP);
+  mkdirSync(deps.installRoot, { recursive: true });
+  if (legacyExists) writeFileSync(backup, readFileSync(deps.plistPath));
+  emit({ step, state: "running", message: m.launchd.appService });
+  try {
+    await deps.launchd.stopRunning();
+    rmSync(deps.plistPath, { force: true });
+    if (before === "enabled" || before === "requires_approval") await service.unregister();
+    let status = await service.register();
+    let waitMs = SUPERVISOR_WAIT_MS;
+    if (status === "requires_approval") {
+      emit({ step, state: "running", code: "app_service_needs_approval", message: m.launchd.needsApproval });
+      waitMs = deps.appServiceApprovalWaitMs ?? APP_SERVICE_APPROVAL_WAIT_MS;
+    } else if (status !== "enabled") {
+      throw new Error(`the background service was not registered (status: ${status})`);
+    }
+    if (!(await deps.supervisor.waitUntilAvailable(waitMs))) {
+      status = await service.status().catch(() => status);
+      throw new Error(status === "requires_approval"
+        ? "the background item of Bytezard Lead was not allowed in Login Items"
+        : `the background service did not start in ${Math.round(waitMs / 1000)} seconds (status: ${status})`);
+    }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    await service.unregister().catch(() => {});
+    await deps.launchd.stopRunning().catch(() => {});
+    const legacy = existsSync(backup) ? readFileSync(backup, "utf8") : legacyContent;
+    await bootstrapLegacy(deps, legacy);
+    rmSync(backup, { force: true });
+    emit({ step, state: "done", code: "app_service_fallback", message: m.launchd.fallback(reason) });
+    return true;
+  }
+  rmSync(backup, { force: true });
+  await deps.cleanupLegacyIdentity?.().catch(() => {});
+  emit({ step, state: "done", message: m.launchd.appServiceDone });
+  return true;
+}
+
 /** 用迁移模块接管（第 12.3–12.5 节）。迁移模块每一步的进度换成安装页的话，作为 takeover 这一步的进度发出去。 */
 async function takeOver(
   deps: DesktopInstallDeps, found: TakeoverCase, root: string, emit: (event: DesktopInstallEvent) => void,
+  appService?: DesktopAppService,
 ): Promise<DataDirMigrationResult> {
   const m = desktopInstallMessages(deps.locale);
+  const viaApp = appService
+    ? {
+      appService: {
+        stop: async () => { await appService.unregister(); },
+        start: async () => {
+          const status = await appService.register();
+          if (status !== "enabled") throw new Error(`the background service was not registered (status: ${status})`);
+        },
+      },
+    }
+    : {};
   return runDataDirMigration({
     ...deps.takeover,
+    ...viaApp,
     oldDir: found.kind === "pre_rename" ? found.oldDir : deps.dataDir,
     newDir: deps.dataDir,
     service: { kind: "desktop", root, ...(found.kind === "upgrade" ? { previousVersion: found.from } : {}) },

@@ -86,6 +86,7 @@ import {
   LeadAvatarImageSchema,
   LeadAvatarResponseSchema,
   HostBypassResponseSchema,
+  HostPermissionsResponseSchema,
   BusyPlacementResponseSchema,
   AutoBudgetResponseSchema,
   LeadShadowResponseSchema,
@@ -104,6 +105,7 @@ import {
   type LeadProfileRequest,
   type LeadAvatarDto,
   type HostBypassDto,
+  type HostPermissionsDto,
   type BusyPlacementDto,
   type AutoBudgetDto,
   type LeadShadowDto,
@@ -2118,6 +2120,13 @@ export class ControlPlaneClient {
   // 开和关要 tickets:create，都是操作层的 host_bypass：打开只有你本人能做，关 Lead 也能做。
   async getHostBypass(signal?: AbortSignal): Promise<HostBypassDto> {
     return (await this.request<{ hostBypass: HostBypassDto }>('/v1/lead/host-bypass', HostBypassResponseSchema, { signal })).hostBypass;
+  }
+
+  // macOS 的「本地网络」「其他 App 的数据」两项保护有没有拦住后台服务（工单 #541，契约在 protocol 的 host-permissions.ts）。
+  // 读要 tickets:view。refresh 为 true 时 daemon 重新试一次，不用 5 分钟的缓存。
+  async getHostPermissions(refresh = false, signal?: AbortSignal): Promise<HostPermissionsDto> {
+    const path = refresh ? '/v1/host/permissions?refresh=1' : '/v1/host/permissions';
+    return (await this.request<{ hostPermissions: HostPermissionsDto }>(path, HostPermissionsResponseSchema, { signal })).hostPermissions;
   }
 
   // 打开不带时长：打开以后一直开着，直到你或 Lead 关掉。

@@ -1055,10 +1055,23 @@ describe("lead tools", () => {
       status: vi.fn(async () => status),
       request: vi.fn(async () => request),
     };
-    deps = { ...deps, supervisor };
+    // 工单 #541：macOS 的本地网络保护拦住了后台服务。
+    const hostPermissions = vi.fn(async () => ({
+      platform: "darwin",
+      checkedAt: "2026-11-25T09:00:00.000Z",
+      checks: [
+        { id: "local_network" as const, state: "denied" as const, evidence: "connect 192.168.1.1:53 → EHOSTUNREACH", blocked: [] },
+        { id: "app_data" as const, state: "granted" as const, evidence: "listed 40 folder(s)", blocked: [] },
+      ],
+    }));
+    deps = { ...deps, supervisor, hostPermissions };
 
     resetSandboxHealthForTests();
     const health = await tool("get_runtime_health").execute("health", {});
+    const permissions = JSON.parse(health.content[0].text).hostPermissions;
+    expect(permissions.checks[0]).toMatchObject({ id: "local_network", state: "denied" });
+    expect(permissions.checks[0].advice).toContain("隐私与安全性 → 本地网络");
+    expect(permissions.checks[1].advice).toBeNull();
     expect(JSON.parse(health.content[0].text)).toMatchObject({
       schemaVersion: 18,
       childRuntimes: { entries: expect.any(Array) },

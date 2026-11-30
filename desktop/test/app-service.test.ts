@@ -1,0 +1,93 @@
+// 工单 #541：后台服务由 App 用 SMAppService 注册。核对 App 包里的 plist、打包配置，和 App 怎么回答 desktop-install 的请求。
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { parse } from "yaml";
+import { AGENT_BOOT_EVAL } from "../src/agent-boot.js";
+import { answerAppServiceRequest, APP_SERVICE_PLIST, electronAppService, normalizeStatus, type AppService } from "../src/app-service.js";
+import { SUPERVISOR_LABEL } from "../src/paths.js";
+
+const DESKTOP = join(import.meta.dirname, "..");
+const plistXml = readFileSync(join(DESKTOP, "assets", "LaunchAgents", APP_SERVICE_PLIST), "utf8");
+const builder = parse(readFileSync(join(DESKTOP, "desktop-builder.yml"), "utf8")) as {
+  productName: string;
+  extraResources: Array<{ from: string; to: string }>;
+  extraFiles: Array<{ from: string; to: string }>;
+  afterSign: string;
+  electronFuses?: Record<string, boolean>;
+  mac: { extendInfo: Record<string, string> };
+};
+
+const value = (key: string) => new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(plistXml)?.[1];
+
+describe("the plist inside the App", () => {
+  it("runs the App's own program as Node with the boot script, under the supervisor's label", () => {
+    expect(value("Label")).toBe(SUPERVISOR_LABEL);
+    expect(value("BundleProgram")).toBe(`Contents/MacOS/${builder.productName}`);
+    const args = [...plistXml.slice(plistXml.indexOf("<array>"), plistXml.indexOf("</array>")).matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
+    expect(args).toEqual([builder.productName, "-e", AGENT_BOOT_EVAL]);
+    expect(value("ELECTRON_RUN_AS_NODE")).toBe("1");
+    expect(plistXml).toMatch(/<key>KeepAlive<\/key><true\/>/);
+    // 同一个 App 给每个用户用：plist 里不能有用户目录。
+    expect(plistXml).not.toMatch(/\/Users\/|Application Support/);
+  });
+
+  it("is packed where SMAppService looks for it, next to the boot script, with a local network purpose", () => {
+    expect(builder.extraFiles).toContainEqual({ from: "assets/LaunchAgents", to: "Library/LaunchAgents" });
+    expect(builder.extraResources).toContainEqual({ from: "dist/agent-boot.cjs", to: "agent-boot.cjs" });
+    expect(builder.mac.extendInfo.NSLocalNetworkUsageDescription).toMatch(/local network/);
+    expect(builder.afterSign).toBe("scripts/sign-app.cjs");
+    // App 的程序要能当 Node 用（ELECTRON_RUN_AS_NODE）：不能关掉这个 fuse。
+    expect(builder.electronFuses?.runAsNode).not.toBe(false);
+  });
+});
+
+describe("electronAppService", () => {
+  it("is only there in a packaged App on macOS", () => {
+    const app = { getLoginItemSettings: vi.fn(), setLoginItemSettings: vi.fn() };
+    expect(electronAppService(app as never, false, "darwin")).toBeNull();
+    expect(electronAppService(app as never, true, "linux")).toBeNull();
+  });
+
+  it("registers and unregisters the agent service by the plist name, and reads the status back", () => {
+    let status = "not-registered";
+    const app = {
+      getLoginItemSettings: vi.fn(() => ({ status })),
+      setLoginItemSettings: vi.fn((options: { openAtLogin: boolean }) => { status = options.openAtLogin ? "requires-approval" : "not-registered"; }),
+    };
+    const service = electronAppService(app as never, true, "darwin")!;
+    expect(service.status()).toBe("not_registered");
+    expect(service.register()).toBe("requires_approval");
+    expect(app.setLoginItemSettings).toHaveBeenLastCalledWith({ type: "agentService", serviceName: APP_SERVICE_PLIST, openAtLogin: true });
+    expect(service.unregister()).toBe("not_registered");
+    expect(app.setLoginItemSettings).toHaveBeenLastCalledWith({ type: "agentService", serviceName: APP_SERVICE_PLIST, openAtLogin: false });
+    expect(app.getLoginItemSettings).toHaveBeenCalledWith({ type: "agentService", serviceName: APP_SERVICE_PLIST });
+  });
+
+  it("maps an unknown status to not_found", () => {
+    expect(normalizeStatus("enabled")).toBe("enabled");
+    expect(normalizeStatus(undefined)).toBe("not_found");
+    expect(normalizeStatus("weird")).toBe("not_found");
+  });
+});
+
+describe("answerAppServiceRequest", () => {
+  const service: AppService = { status: () => "enabled", register: () => "enabled", unregister: () => "not_registered" };
+
+  it("answers requests with the same id and ignores progress lines", () => {
+    expect(JSON.parse(answerAppServiceRequest('{"request":"app_service","id":7,"action":"unregister"}', service)!))
+      .toEqual({ reply: "app_service", id: 7, ok: true, status: "not_registered" });
+    expect(answerAppServiceRequest('{"step":"launchd","state":"running","message":"x"}', service)).toBeNull();
+    expect(answerAppServiceRequest("not json", service)).toBeNull();
+  });
+
+  it("says why when it cannot do it", () => {
+    const broken: AppService = { ...service, register: () => { throw new Error("Operation not permitted"); } };
+    expect(JSON.parse(answerAppServiceRequest('{"request":"app_service","id":1,"action":"register"}', broken)!))
+      .toEqual({ reply: "app_service", id: 1, ok: false, error: "Operation not permitted" });
+    expect(JSON.parse(answerAppServiceRequest('{"request":"app_service","id":2,"action":"delete"}', service)!))
+      .toMatchObject({ ok: false, error: "unknown action: delete" });
+    expect(JSON.parse(answerAppServiceRequest('{"request":"app_service","id":3,"action":"status"}', null)!))
+      .toMatchObject({ ok: false });
+  });
+});

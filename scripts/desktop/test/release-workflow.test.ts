@@ -88,8 +88,12 @@ describe("release-macos workflow", () => {
     expect(job.steps[stepIndex(/npm run dist /)]!.run).toContain('"-c.buildVersion=$BUILD"');
   });
 
-  it("reads no secret and pins every action to a commit SHA", () => {
-    expect(SOURCE).not.toMatch(/secrets\./);
+  // Ticket #541: the only secrets are the App's signing certificate, and only the dmg step gets them.
+  it("reads only the signing certificate, only in the dmg step, and pins every action to a commit SHA", () => {
+    expect([...SOURCE.matchAll(/secrets\.(\w+)/g)].map((match) => match[1])).toEqual(["BYTEZARD_CODESIGN_P12_BASE64", "BYTEZARD_CODESIGN_PASSWORD"]);
+    const withSecrets = job.steps.filter((step) => JSON.stringify(step).includes("secrets."));
+    expect(withSecrets.map((step) => step.name)).toEqual(["Build the dmg"]);
+    expect((withSecrets[0] as { env?: Record<string, string> }).env).toMatchObject({ BYTEZARD_REQUIRE_CODESIGN: "1" });
     const uses = job.steps.flatMap((step) => (step.uses ? [step.uses] : []));
     expect(uses.length).toBeGreaterThan(0);
     for (const action of uses) expect(action).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
