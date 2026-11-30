@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { AGENT_BOOT_EVAL } from "../src/agent-boot.js";
 import { answerAppServiceRequest, APP_SERVICE_PLIST, electronAppService, normalizeStatus, smAppServiceLogReason, type AppService } from "../src/app-service.js";
-import { SUPERVISOR_LABEL } from "../src/paths.js";
+import { APP_SERVICE_LABEL, SUPERVISOR_LABEL } from "../src/paths.js";
 
 const DESKTOP = join(import.meta.dirname, "..");
 const plistXml = readFileSync(join(DESKTOP, "assets", "LaunchAgents", APP_SERVICE_PLIST), "utf8");
@@ -21,8 +21,12 @@ const builder = parse(readFileSync(join(DESKTOP, "desktop-builder.yml"), "utf8")
 const value = (key: string) => new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(plistXml)?.[1];
 
 describe("the plist inside the App", () => {
-  it("runs the App's own program as Node with the boot script, under the supervisor's label", () => {
-    expect(value("Label")).toBe(SUPERVISOR_LABEL);
+  // v1.16.3: the same label as the old ~/Library/LaunchAgents plist made macOS treat both as one background item, and the
+  // registration failed ("Job is not allowed to bootstrap"). The App's agent has a label of its own.
+  it("runs the App's own program as Node with the boot script, under a label of its own", () => {
+    expect(value("Label")).toBe(APP_SERVICE_LABEL);
+    expect(value("Label")).not.toBe(SUPERVISOR_LABEL);
+    expect(APP_SERVICE_PLIST).toBe(`${APP_SERVICE_LABEL}.plist`);
     expect(value("BundleProgram")).toBe(`Contents/MacOS/${builder.productName}`);
     const args = [...plistXml.slice(plistXml.indexOf("<array>"), plistXml.indexOf("</array>")).matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
     expect(args).toEqual([builder.productName, "-e", AGENT_BOOT_EVAL]);

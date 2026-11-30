@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { dataDir, installRoot } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { LAUNCHD_LABEL } from "@pi-lead-child/supervisor";
-import { shellPaths, SUPERVISOR_LABEL } from "../src/paths.js";
+import { APP_SERVICE_LABEL as SUPERVISOR_APP_SERVICE_LABEL, LAUNCHD_LABEL } from "@pi-lead-child/supervisor";
+import { APP_SERVICE_LABEL, shellPaths, SUPERVISOR_LABEL } from "../src/paths.js";
 
 const saved = { PLC_DATA_DIR: process.env.PLC_DATA_DIR, HOME: process.env.HOME };
 
@@ -33,6 +33,7 @@ describe("shellPaths", () => {
 
   it("looks at the same launchd plist as the supervisor", () => {
     expect(SUPERVISOR_LABEL).toBe(LAUNCHD_LABEL);
+    expect(APP_SERVICE_LABEL).toBe(SUPERVISOR_APP_SERVICE_LABEL);
     expect(shellPaths({}, "/Users/alice").supervisorPlist).toBe(`/Users/alice/Library/LaunchAgents/${LAUNCHD_LABEL}.plist`);
   });
 

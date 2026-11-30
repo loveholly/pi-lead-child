@@ -17,6 +17,18 @@ export interface SignApp {
 
 export const UNSIGNED_AGENT_WARNING = "no release signing certificate (BYTEZARD_CODESIGN_P12_BASE64); bin/lead-agent stays ad-hoc signed.";
 
+/**
+ * 运行包里其余 Mach-O 文件（原生模块）的签名函数：有发版证书时用它签；没有时为 undefined，pack 不动它们（保留原来的签名）。
+ * 它们是 lead-agent 加载的库，不单独运行；签名为的是运行包里的程序都是同一个身份（Fairy 2026-11-30 的要求）。
+ */
+export function releaseMachOSigner(env: NodeJS.ProcessEnv, signApp: SignApp): ((path: string) => Promise<void>) | undefined {
+  const plan = signApp.signingPlan(env);
+  if (plan.kind !== "sign") return undefined;
+  return async (path) => {
+    signApp.signWithCertificate(path, plan);
+  };
+}
+
 /** 运行包的签名函数。没有证书且要求有时抛错。 */
 export function releaseAgentSigner(env: NodeJS.ProcessEnv, signApp: SignApp, warn: (line: string) => void = () => {}): SignFn {
   const plan = signApp.signingPlan(env);

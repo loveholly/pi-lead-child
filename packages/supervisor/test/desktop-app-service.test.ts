@@ -10,7 +10,7 @@ import { openDb } from "@pi-lead-child/store";
 import {
   LEGACY_PLIST_BACKUP, runDesktopInstall, type AppServiceStatus, type DesktopAppService,
 } from "../src/deploy/desktop-install.js";
-import { desktopPlistOptions, LAUNCHD_LABEL, plistContent } from "../src/deploy/launchd.js";
+import { APP_SERVICE_LABEL, desktopPlistOptions, LAUNCHD_LABEL, plistContent } from "../src/deploy/launchd.js";
 import { addRuntimeVersion, fakeHost, installedRuntime, installState, type Runtime } from "./desktop-fixtures.js";
 
 /** 假的 SMAppService。注册好、批准了时 supervisor 就在跑（和 fakeHost 的 launchd 共用一份状态）。 */
@@ -172,6 +172,55 @@ describe("the background service registered by the App (SMAppService)", () => {
     expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
     expect(attempts).toBe(2);
     expect(launchdDone(f.host.events)?.code).toBeUndefined();
+    expect(existsSync(f.plistPath)).toBe(false);
+  });
+
+  // v1.16.3 (2026-11-30, system log in docs/desktop/privacy-permissions.md): backgroundtaskmanagementd knows a background
+  // item by its launchd label ("8.<label>"). The App's agent had the label of the old ~/Library/LaunchAgents plist, so
+  //   1. status() reported the old plist's item: enabled ("Found status: 1");
+  //   2. desktop-install unregistered, which disabled that item;
+  //   3. register() found the existing item "type=legacy agent, disposition=[disabled, …]": "Job is not allowed to bootstrap".
+  // The fake below follows those rules. With the old label it falls back to the plist; with APP_SERVICE_LABEL it registers.
+  function btmAppService(env: ReturnType<typeof fakeHost>, appLabel: string) {
+    // The old plist's item, created when the plist was loaded.
+    const items = new Map<string, { kind: "legacy" | "app"; enabled: boolean }>([[LAUNCHD_LABEL, { kind: "legacy", enabled: true }]]);
+    const service: DesktopAppService = {
+      status: async () => (items.get(appLabel)?.enabled ? "enabled" : "not_registered"),
+      unregister: async () => {
+        env.host.calls.push("app unregister");
+        const item = items.get(appLabel);
+        if (item) item.enabled = false;
+        return "not_registered";
+      },
+      register: async () => {
+        env.host.calls.push("app register");
+        const item = items.get(appLabel);
+        if (item?.kind === "legacy" && !item.enabled) throw new Error("Job is not allowed to bootstrap");
+        items.set(appLabel, { kind: "app", enabled: true });
+        env.host.loaded = true;
+        return "enabled";
+      },
+    };
+    return service;
+  }
+
+  it("falls back when the App's agent shares the old plist's label (the v1.16.3 failure)", async () => {
+    const f = machine({ legacy: true });
+    f.deps.appService = btmAppService(f, LAUNCHD_LABEL);
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+    expect(launchdDone(f.host.events)).toMatchObject({ code: "app_service_fallback" });
+    expect(launchdDone(f.host.events)!.message).toContain("Job is not allowed to bootstrap");
+  });
+
+  it("registers when the App's agent has its own label, next to the old plist's item", async () => {
+    expect(APP_SERVICE_LABEL).not.toBe(LAUNCHD_LABEL);
+    const f = machine({ legacy: true });
+    f.deps.appService = btmAppService(f, APP_SERVICE_LABEL);
+    expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+    expect(launchdDone(f.host.events)).toMatchObject({ message: "The background service now runs as part of the Bytezard Lead app." });
+    expect(launchdDone(f.host.events)?.code).toBeUndefined();
+    // Nothing to unregister first: the new label has no item yet.
+    expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app register"]);
     expect(existsSync(f.plistPath)).toBe(false);
   });
 

@@ -1,4 +1,4 @@
-// 后台服务的启动器（工单 #541）。App 用 SMAppService 注册 Contents/Library/LaunchAgents/com.bytezard.plc.supervisor.plist，
+// 后台服务的启动器（工单 #541）。App 用 SMAppService 注册 Contents/Library/LaunchAgents/com.bytezard.plc.service.plist，
 // launchd 按它拉起 App 自己的程序 Contents/MacOS/Bytezard Lead（ELECTRON_RUN_AS_NODE=1，当 Node 用），运行这个文件
 // （打包后是 Contents/Resources/agent-boot.cjs）。它再拉起运行包里的 supervisor：
 //
@@ -75,6 +75,9 @@ export function runAgentBoot(deps: AgentBootDeps = {}): ChildProcess | null {
     exit(EXIT_RUNTIME_MISSING);
     return null;
   }
+  // 一眼看出这次是 App 注册的服务拉起的（工单 #541）：supervisor 接着会打它自己的那一行。
+  writeSync(out, `[agent-boot] ${new Date().toISOString()} started by launchd job ${process.env.XPC_SERVICE_NAME || "(unknown)"}`
+    + ` as part of the App (${process.execPath}); starting ${plan.node}\n`);
   const child = (deps.spawn ?? spawn)(plan.node, [plan.entry], { cwd: plan.root, env: plan.env, stdio: ["ignore", out, err] });
   for (const signal of FORWARDED_SIGNALS) on(signal, () => { child.kill(signal); });
   child.once("error", (error) => {

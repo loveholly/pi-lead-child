@@ -16,6 +16,9 @@
 //   migrate-data-dir [--locale en|zh] [--follow]
 //                  开发机从改名以前的数据目录和 launchd 任务迁到新名字（supervisor 的 data-dir-migration.ts，P0-8）。
 //                  迁移在自己的会话里运行，进度写进 ~/Library/Logs/Bytezard Lead/ 下的日志；--follow 时在这里跟着输出
+//   identity [--json]
+//                  后台服务的身份自检（工单 #541）：走 App 注册的服务还是旧 plist、launchd 的 label 和程序、App 和 lead-agent 的
+//                  签名身份、上次安装时 launchd 这一步的结果（supervisor 的 service-identity.ts）。只读
 //   uninstall      卸载 launchd 常驻
 //   doctor         只读诊断
 //   lead-model     显示 Lead 模型与 provider
@@ -25,8 +28,8 @@
 //                  events 表里的 scheduler.* 合在一起。只读文件、只读打开账本，daemon 卡住时照样能查。缺省读
 //                  <数据目录>/logs/coordinatord.{out,err}.log 和 <数据目录>/daemon.log（开发 daemon）
 import Database from "better-sqlite3";
-import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, statSync, statfsSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, statfsSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -36,7 +39,7 @@ import {
   isReleaseRuntime, packageSource, preRenameDataDir, projectRoot, runtimeAssetPaths, saveLoginShellPath, workspaceDir,
 } from "@pi-lead-child/core";
 import {
-  activeLaunchdLabel, AGENT_BINARY, agentStatus, appServiceLink, resetLegacyPrivacy, autoStartRefusal, bootstrapAgent, installAgentBinary, itemsBlockingMaintenance,
+  activeLaunchdLabel, AGENT_BINARY, agentStatus, appServiceLink, formatServiceIdentity, resetLegacyPrivacy, serviceIdentity, autoStartRefusal, bootstrapAgent, installAgentBinary, itemsBlockingMaintenance,
   launchAgentsDir, launchctl, runDataDirMigration, socketListening, SUPERVISOR_WAIT_MS, buildsFreshReal, ensureRunningTimeoutMs, hasReleaseManifest, plistPath as launchdPlistPath,
   KEEP_DEV_INSTALL_ENV, preRenamePlistPaths, readReleaseManifest, runDesktopInstall, loadSupervisorState, saveSupervisorState, dbProbesReal, distFreshReal, formatChecks, installAgent, keychainSecretExists,
   plistContent, plistPath, resolveDaemonOnlyKey, resolveKeyReal, runDoctor, supervisorListening, supervisorRequest, supervisorSockPath,
@@ -54,7 +57,7 @@ import {
 import { formatSchedTrace, readTraceLogLines, readTraceSessionEntries, SCHED_TRACE_ID, schedTrace, unitsOf } from "./sched-trace.js";
 
 const PROJECT_ROOT = projectRoot();
-const USAGE = "usage: ops.mjs start [--auto] | stop | install | desktop-install --root <dir> [--locale en|zh] [--progress-json] [--service app] | login-shell-path | selfcheck | migrate-data-dir [--locale en|zh] [--follow] | uninstall | doctor | lead-model | lead-use <provider/model> | ledger-guard status|uninstall | sched-trace <unit_…|turn_…> [--log <file>]...";
+const USAGE = "usage: ops.mjs start [--auto] | stop | install | desktop-install --root <dir> [--locale en|zh] [--progress-json] [--service app] | login-shell-path | selfcheck | migrate-data-dir [--locale en|zh] [--follow] | identity [--json] | uninstall | doctor | lead-model | lead-use <provider/model> | ledger-guard status|uninstall | sched-trace <unit_…|turn_…> [--log <file>]...";
 const SCHED_TRACE_USAGE = "usage: plc sched trace <unit_…|turn_…> [--log <file>]...";
 // start --auto 被 supervisor 拒绝（plc 的 daemon-link.ts 认这个退出码）。
 const AUTO_START_REFUSED = 3;
@@ -364,7 +367,8 @@ async function desktopInstall(args: string[]): Promise<number> {
     emit: (event) => process.stdout.write(`${JSON.stringify(event)}\n`),
     captureLoginShellPath: () => captureLoginShellPath(),
     launchd: {
-      loaded: async () => (await agentStatus()) !== null,
+      // 只看旧 plist 的任务（LAUNCHD_LABEL）。App 注册的服务有自己的 label，状态问 App（工单 #541）。
+      loaded: async () => (await agentStatus(activeLaunchdLabel())) !== null,
       stopRunning: stopRunningService,
       bootstrap: async (plist) => { await bootstrapAgent(plist); },
     },
@@ -540,6 +544,29 @@ async function migrateDataDir(args: string[]): Promise<number> {
     emit: (event) => process.stdout.write(`${JSON.stringify(event)}\n`),
   });
   return result.ok ? 0 : 1;
+}
+
+// 后台服务的身份自检（工单 #541）。只读。数据目录和 App 的规则同 desktop-install：PLC_DATA_DIR，缺省是新名字的目录。
+async function identity(json: boolean): Promise<number> {
+  const home = homedir();
+  const appDataDir = process.env.PLC_DATA_DIR ?? defaultDataDir(home);
+  const run = (file: string, args: string[]) => new Promise<string | null>((done) => {
+    execFile(file, args, { timeout: 15_000 }, (error, stdout, stderr) => done(error ? null : `${stdout}${stderr}`));
+  });
+  const result = await serviceIdentity({
+    uid: process.getuid!(),
+    home,
+    dataDir: appDataDir,
+    appPath: "/Applications/Bytezard Lead.app",
+    legacyPlistPath: launchdPlistPath(),
+    launchctl,
+    run,
+    exists: (path) => existsSync(path),
+    readFile: (path) => { try { return readFileSync(path, "utf8"); } catch { return null; } },
+    realpath: (path) => { try { return realpathSync(path); } catch { return null; } },
+  });
+  process.stdout.write(json ? `${JSON.stringify(result, null, 2).split(home).join("~")}\n` : formatServiceIdentity(result, home));
+  return 0;
 }
 
 async function uninstall(): Promise<void> {
@@ -746,6 +773,7 @@ try {
     case "migrate-data-dir": process.exitCode = await migrateDataDir(args); break;
     case "uninstall": await uninstall(); break;
     case "doctor": process.exitCode = await doctor(); break;
+    case "identity": process.exitCode = await identity(args.includes("--json")); break;
     case "lead-model": leadModel(); break;
     case "lead-use": process.exitCode = await leadUse(args[0]); break;
     case "ledger-guard": process.exitCode = await ledgerGuard(args[0]); break;

@@ -131,7 +131,9 @@ describe("汇总、缓存和给 Lead 的话", () => {
     expect(hostPermissionAdvice(network!, "Bytezard Lead")).toContain("隐私与安全性 → 本地网络");
     expect(hostPermissionAdvice(network!, "Bytezard Lead")).toContain("No route to host");
     // 打开开关以后要重启后台服务；旧的 lead-agent 条目可以删（工单 #541）。
-    expect(hostPermissionAdvice(network!, "Bytezard Lead")).toContain("launchctl kickstart -k gui/$(id -u)/com.bytezard.plc.supervisor");
+    // The App-registered service first, then the old plist's job (#541).
+    expect(hostPermissionAdvice(network!, "Bytezard Lead"))
+      .toContain("launchctl kickstart -k gui/$(id -u)/com.bytezard.plc.service 2>/dev/null || launchctl kickstart -k gui/$(id -u)/com.bytezard.plc.supervisor");
     expect(hostPermissionAdvice(network!, "Bytezard Lead")).toContain("lead-agent");
     expect(hostPermissionAdvice(data!, "Bytezard Lead")).toContain("--browserUrl");
     expect(hostPermissionAdvice(data!, "Bytezard Lead")).toContain("Google/Chrome");

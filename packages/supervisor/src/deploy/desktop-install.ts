@@ -127,7 +127,7 @@ export interface DesktopInstallDeps {
   emit(event: DesktopInstallEvent): void;
   captureLoginShellPath(): Promise<LoginShellPathResult>;
   launchd: {
-    /** supervisor 的 launchd 任务已加载。 */
+    /** ~/Library/LaunchAgents 里旧 plist 的 supervisor 任务（LAUNCHD_LABEL）已加载。不看 App 注册的服务。 */
     loaded(): Promise<boolean>;
     /** 停掉正在跑的 supervisor 和 daemon（launchd 管的、自己起的都算），等它们退出。 */
     stopRunning(): Promise<void>;
@@ -550,7 +550,8 @@ async function switchToAppService(
   const step = "launchd" as const;
   const legacyExists = existsSync(deps.plistPath);
   const before = await service.status().catch(() => "not_found" as AppServiceStatus);
-  if (!legacyExists && before === "enabled" && await deps.launchd.loaded() && await deps.supervisor.waitUntilAvailable(1_000)) {
+  // App 注册的服务有自己的 label（APP_SERVICE_LABEL），状态可信：已注册、没有旧 plist、supervisor 在回答，就什么都不动。
+  if (!legacyExists && before === "enabled" && await deps.supervisor.waitUntilAvailable(1_000)) {
     emit({ step, state: "done", code: "launchd_unchanged", message: m.launchd.unchanged });
     return false;
   }

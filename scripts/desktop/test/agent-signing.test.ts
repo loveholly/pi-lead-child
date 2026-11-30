@@ -4,7 +4,11 @@
 import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 import { adhocSign } from "@pi-lead-child/supervisor";
-import { releaseAgentSigner, UNSIGNED_AGENT_WARNING, type SignApp } from "../lib/agent-signing.js";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "@pi-lead-child/core/testing";
+import { releaseAgentSigner, releaseMachOSigner, UNSIGNED_AGENT_WARNING, type SignApp } from "../lib/agent-signing.js";
+import { machOFiles } from "../lib/pack.js";
 
 const require = createRequire(import.meta.url);
 const realSignApp = require("../../../desktop/scripts/sign-app.cjs") as SignApp;
@@ -45,5 +49,39 @@ describe("releaseAgentSigner", () => {
     );
     const codesign = calls.find((call) => call[1] === "--force")!;
     expect(codesign.slice(-3)).toEqual(["--identifier", "com.bytezard.plc.agent", "/out/lead-agent"]);
+  });
+});
+
+// Fairy 2026-11-30: every binary in the runtime is signed with the release certificate, not only bin/lead-agent.
+describe("the other Mach-O files in the runtime", () => {
+  it("finds every Mach-O file, skips lead-agent and the symlinks to it, and ignores scripts and data", () => {
+    const dir = tempDir("plc-macho-");
+    const macho64 = Buffer.from("cffaedfe0c000001", "hex");
+    const fat = Buffer.from("cafebabe00000002", "hex");
+    mkdirSync(join(dir, "bin"), { recursive: true });
+    mkdirSync(join(dir, "node_modules", "better-sqlite3", "build", "Release"), { recursive: true });
+    mkdirSync(join(dir, "node_modules", "pi-tui", "native"), { recursive: true });
+    writeFileSync(join(dir, "bin", "lead-agent"), macho64);
+    symlinkSync("lead-agent", join(dir, "bin", "node"));
+    writeFileSync(join(dir, "bin", "plc"), "#!/bin/sh\nexec node\n");
+    writeFileSync(join(dir, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"), macho64);
+    writeFileSync(join(dir, "node_modules", "pi-tui", "native", "darwin-platform.node"), fat);
+    writeFileSync(join(dir, "node_modules", "pi-tui", "index.js"), "module.exports = 1;\n");
+    writeFileSync(join(dir, "tiny"), "ab");
+    expect(machOFiles(dir, ["bin/lead-agent"])).toEqual([
+      "node_modules/better-sqlite3/build/Release/better_sqlite3.node",
+      "node_modules/pi-tui/native/darwin-platform.node",
+    ]);
+  });
+
+  it("signs them with the release certificate when it is set, and leaves them alone without it", async () => {
+    const signWithCertificate = vi.fn(() => "");
+    const signer = releaseMachOSigner(
+      { BYTEZARD_CODESIGN_P12_BASE64: "cDEy", BYTEZARD_CODESIGN_PASSWORD: "pw" },
+      { signingPlan: realSignApp.signingPlan, signWithCertificate },
+    )!;
+    await signer("/out/runtime/node_modules/x.node");
+    expect(signWithCertificate).toHaveBeenCalledWith("/out/runtime/node_modules/x.node", { kind: "sign", p12: "cDEy", password: "pw" });
+    expect(releaseMachOSigner({}, realSignApp)).toBeUndefined();
   });
 });

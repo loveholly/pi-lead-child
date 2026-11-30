@@ -399,6 +399,10 @@ export function buildProgram(deps: CliDeps): Command {
     .action(maintenance("upgrade"));
   daemonCmd.command("install").description("安装 launchd 常驻 Supervisor（开机自启+托管 daemon）").action(ops(["install"]));
   daemonCmd.command("uninstall").description("卸载 launchd 常驻").action(ops(["uninstall"]));
+  daemonCmd.command("identity")
+    .description("后台服务的身份自检：走 App 注册的服务还是旧 plist、launchd 的 label 和程序、App 和 lead-agent 的签名、上次安装的结果")
+    .option("--json", "输出 JSON")
+    .action((options: { json?: boolean }) => ops(["identity", ...(options.json ? ["--json"] : [])])());
   daemonCmd.command("ledger-guard <action>")
     .description("账本的写入守卫：status 查看；uninstall 卸掉（先停 daemon，只回滚代码之前用）")
     .action((action: string) => ops(["ledger-guard", action])());

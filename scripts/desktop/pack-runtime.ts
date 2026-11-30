@@ -13,7 +13,9 @@ import { DAEMON_EXTERNALS } from "../../apps/daemon/scripts/externals.js";
 import { packRuntime } from "./lib/pack.js";
 import { PACK_USAGE, parseNodeVersionFile, parsePackArgs, UsageError } from "./lib/release.js";
 import { sourceTreeOf } from "./lib/source.js";
-import { releaseAgentSigner } from "./lib/agent-signing.js";
+import { releaseAgentSigner, releaseMachOSigner } from "./lib/agent-signing.js";
+
+const signApp = createRequire(import.meta.url)("../../desktop/scripts/sign-app.cjs");
 
 try {
   const args = parsePackArgs(process.argv.slice(2));
@@ -30,7 +32,8 @@ try {
     nodeDistUrl: args.nodeDistUrl ?? undefined,
     log: (line) => console.log(`[pack-runtime] ${line}`),
     // 有发版证书时 bin/lead-agent 也用它签（工单 #541）；没有时 ad-hoc，并打印警告。
-    sign: releaseAgentSigner(process.env, createRequire(import.meta.url)("../../desktop/scripts/sign-app.cjs"), (line) => console.warn(`[pack-runtime] ${line}`)),
+    sign: releaseAgentSigner(process.env, signApp, (line) => console.warn(`[pack-runtime] ${line}`)),
+    signMachO: releaseMachOSigner(process.env, signApp),
   });
   console.log(JSON.stringify({
     ok: true, runtime: result.runtimeDir, archive: result.archive, manifest: result.manifestPath,

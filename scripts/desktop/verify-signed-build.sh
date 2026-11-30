@@ -76,8 +76,8 @@ if [ "$(grep '^CDHash=' "$WORK/1.sig")" = "$(grep '^CDHash=' "$WORK/2.sig")" ]; 
 
 step "Info.plist and the background service files"
 desc="$(plutil -extract NSLocalNetworkUsageDescription raw "$WORK/2.app/Contents/Info.plist" 2>&1)" && echo "  NSLocalNetworkUsageDescription: $desc" || { echo "  NSLocalNetworkUsageDescription is missing"; ok=0; }
-plist="$WORK/2.app/Contents/Library/LaunchAgents/com.bytezard.plc.supervisor.plist"
-[ -f "$plist" ] && echo "  $(plutil -extract BundleProgram raw "$plist") <- Contents/Library/LaunchAgents/com.bytezard.plc.supervisor.plist" || { echo "  the service plist is missing"; ok=0; }
+plist="$WORK/2.app/Contents/Library/LaunchAgents/com.bytezard.plc.service.plist"
+[ -f "$plist" ] && echo "  $(plutil -extract BundleProgram raw "$plist") <- Contents/Library/LaunchAgents/com.bytezard.plc.service.plist" || { echo "  the service plist is missing"; ok=0; }
 [ -f "$WORK/2.app/Contents/Resources/agent-boot.cjs" ] && echo "  Contents/Resources/agent-boot.cjs is there" || { echo "  agent-boot.cjs is missing"; ok=0; }
 
 rm -rf "$WORK"

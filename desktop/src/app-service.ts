@@ -7,10 +7,10 @@
 // App 在这里执行，把结果写回它的 stdin（packages/supervisor 的 app-service-link.ts 是另一头）。
 import { execFileSync } from "node:child_process";
 import type * as ElectronModule from "electron";
-import { SUPERVISOR_LABEL } from "./paths.js";
+import { APP_SERVICE_LABEL } from "./paths.js";
 
 /** App 包里 plist 的文件名（Contents/Library/LaunchAgents/ 下）。 */
-export const APP_SERVICE_PLIST = `${SUPERVISOR_LABEL}.plist`;
+export const APP_SERVICE_PLIST = `${APP_SERVICE_LABEL}.plist`;
 
 /** 和 packages/supervisor 的 AppServiceStatus 一样：Electron 的 status，连字符换成下划线。 */
 export type AppServiceStatus = "enabled" | "requires_approval" | "not_registered" | "not_found";
