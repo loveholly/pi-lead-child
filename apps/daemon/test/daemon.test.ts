@@ -1203,6 +1203,7 @@ describe("daemon ticket conversation turns", () => {
 
       // 恢复控制按执行续接暂停的 Run：同一行、它自己的 session，结束时走执行 Run 的收尾。
       // 对话 Run 在库里已是 finished 时，它的进程可能还在退出。这时恢复会被拒绝，所以等它离开 live 表。
+      // 离开 live 表以后 runItem 还在收尾，这段时间里恢复会等收尾结束再拉起（工单 #605），这里不用另等。
       // 用户的恢复走网关（plc 和 companion 都是这样发的）。
       await vi.waitFor(() => expect(liveChildren().has(itemId)).toBe(false), { timeout: 15_000 });
       const plc = await plcClient(chat.daemon);
