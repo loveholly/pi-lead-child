@@ -42,6 +42,7 @@ import {
 import {
   insertOutcomeSnapshot,
   normalizeOutcomePayload,
+  OUTCOME_LIMITS,
   type NormalizedOutcomePayload,
 } from "@pi-lead-child/store";
 import {
@@ -108,34 +109,49 @@ const checkpointArtifactSchema = objectSchema({
   relative_path: { type: ["string", "null"] },
 }, ["ref", "name", "kind", "media_type"]);
 
+// 长度上限来自 store 的 OUTCOME_LIMITS（normalizeOutcomePayload 按它校验），schema 跟着它（工单 #579）。
+const atMost = (max: number) => `At most ${max} characters.`;
+
 const outcomeChangeSchema = objectSchema({
   kind: { enum: ["file", "commit", "other"] },
-  ref: { type: "string" },
-  summary: { type: ["string", "null"] },
+  ref: { type: "string", maxLength: OUTCOME_LIMITS.refMaxLength },
+  summary: {
+    type: ["string", "null"], maxLength: OUTCOME_LIMITS.changeSummaryMaxLength,
+    description: atMost(OUTCOME_LIMITS.changeSummaryMaxLength),
+  },
 }, ["kind", "ref"]);
 
 const outcomeDeliverableSchema = objectSchema({
   kind: { enum: ["artifact", "path", "url", "other"] },
-  ref: { type: "string" },
-  label: { type: "string" },
+  ref: { type: "string", maxLength: OUTCOME_LIMITS.refMaxLength },
+  label: {
+    type: "string", maxLength: OUTCOME_LIMITS.deliverableLabelMaxLength,
+    description: atMost(OUTCOME_LIMITS.deliverableLabelMaxLength),
+  },
 }, ["kind", "ref", "label"]);
 
 const outcomeValidationSchema = objectSchema({
-  command: { type: "string" },
+  command: { type: "string", maxLength: OUTCOME_LIMITS.validationCommandMaxLength },
   outcome: { enum: ["passed", "failed", "not_run"] },
   exitCode: { type: ["integer", "null"] },
   exit_code: { type: ["integer", "null"] },
-  summary: { type: "string" },
-  evidenceRef: { type: ["string", "null"] },
-  evidence_ref: { type: ["string", "null"] },
+  summary: {
+    type: "string", maxLength: OUTCOME_LIMITS.validationSummaryMaxLength,
+    description: atMost(OUTCOME_LIMITS.validationSummaryMaxLength),
+  },
+  evidenceRef: { type: ["string", "null"], maxLength: OUTCOME_LIMITS.evidenceRefMaxLength },
+  evidence_ref: { type: ["string", "null"], maxLength: OUTCOME_LIMITS.evidenceRefMaxLength },
 }, ["command", "outcome", "summary"]);
 
 // 成果的 schema。修复回合（工单 09）的提示也引用它，所以提示和工具的 schema 不会漂移。
 export const OUTCOME_INPUT_SCHEMA = objectSchema({
-  summary: { type: "string" },
-  changes: { type: "array", maxItems: 50, items: outcomeChangeSchema },
-  deliverables: { type: "array", maxItems: 50, items: outcomeDeliverableSchema },
-  validations: { type: "array", maxItems: 50, items: outcomeValidationSchema },
+  summary: {
+    type: "string", maxLength: OUTCOME_LIMITS.summaryMaxLength,
+    description: `${atMost(OUTCOME_LIMITS.summaryMaxLength)} A longer text is refused: put the details in body_append.`,
+  },
+  changes: { type: "array", maxItems: OUTCOME_LIMITS.maxEntries, items: outcomeChangeSchema },
+  deliverables: { type: "array", maxItems: OUTCOME_LIMITS.maxEntries, items: outcomeDeliverableSchema },
+  validations: { type: "array", maxItems: OUTCOME_LIMITS.maxEntries, items: outcomeValidationSchema },
 }, ["summary", "changes", "deliverables", "validations"]);
 
 const checkpointInputSchema = objectSchema({
@@ -188,6 +204,19 @@ const acceptanceCriteriaSchema = {
     + "Write them in Chinese. The subticket's executor and reviewer check against them one by one.",
 };
 
+// 执行者调 ticket_update 常因格式错误反复重试（工单 #579，8 天 34 次）。说明里写清长度上限、blocked 时的 outcome、
+// 和最常见的 JSON 错误：Claude Code 在客户端解析参数，坏的 JSON 到不了这里，只能靠说明让它第一次就写对。
+const TICKET_UPDATE_DESCRIPTION = "Atomically append durable handoff context, transition the item, and record a checkpoint. "
+  + `Limits: checkpoint.outcome.summary has at most ${OUTCOME_LIMITS.summaryMaxLength} characters; `
+  + "a longer one is refused, so put long details in body_append, which has no limit. "
+  + "checkpoint.outcome belongs only to status='review' with a completed checkpoint; "
+  + "with status='blocked' it is ignored. "
+  + "Send checkpoint and outcome as JSON objects, not as strings. "
+  + "Valid JSON only: escape a double quote inside text as \\\" and write a single quote without a backslash (\\' is invalid). "
+  + "Close each object with exactly one }: most invalid calls had one } too many at the end. "
+  + "For example, a call that ends with the validations list of the outcome ends with }]}}} "
+  + "(entry, list, outcome, checkpoint, call).";
+
 export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   // 第三方账号（用户在设置里连接的 Jira、GitHub、Notion、Slack、远程 MCP）。经 daemon 的工具桥调用，
   // 令牌不进 child。评审只拿到只读工具；会写入的工具只在这个连接的写入策略是「直接执行」时出现。
@@ -222,10 +251,10 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   },
   {
     name: "ticket_update",
-    description: "Atomically append durable handoff context, transition the item, and record a checkpoint.",
+    description: TICKET_UPDATE_DESCRIPTION,
     inputSchema: objectSchema({
       invocation_id: { type: "string", description: "Stable identity reused when retrying a lost response." },
-      body_append: { type: "string" },
+      body_append: { type: "string", description: "No length limit. Put long details here, not in the summaries." },
       status: { enum: ["blocked", "review", "active"] },
       reason: { type: "string" },
       checkpoint: checkpointInputSchema,
@@ -498,6 +527,35 @@ function missingCriteriaNote(db: Db, ticketIds: number[]): { note?: string } {
   };
 }
 
+// blocked 时带的 outcome 被忽略，结果里用这句告诉执行者（工单 #579）。
+const BLOCKED_OUTCOME_IGNORED_NOTE = "checkpoint.outcome was ignored: an outcome is only recorded with status='review'. "
+  + "The ticket is blocked as requested.";
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function withoutOutcome(checkpoint: Record<string, unknown>): Record<string, unknown> {
+  const { outcome: _ignored, ...rest } = checkpoint;
+  return rest;
+}
+
+// 有的模型把嵌套的对象写成字符串化的 JSON（"{\"kind\":\"completed\",...}"），没加载工具 schema 时尤其常见。
+// 能解析成对象就当对象用，之后照常校验；不能时报错写明要的格式（工单 #579）。
+function jsonObjectArg(value: unknown, field: string): unknown {
+  if (typeof value !== "string") return value;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    parsed = undefined;
+  }
+  if (isPlainObject(parsed)) return parsed;
+  throw new Error(
+    `${field} must be a JSON object like {"summary": "..."}, not a string. Send the object itself, without quotes around it.`,
+  );
+}
+
 function assertKeys(args: Record<string, unknown>, allowed: string[]): void {
   for (const key of Object.keys(args)) {
     if (!allowed.includes(key)) throw new Error(`unknown property '${key}'; item identity is fixed by the run`);
@@ -681,7 +739,7 @@ function mapCheckpoint(raw: unknown): MappedCheckpoint {
     relatedItemIds,
     nextStep,
     artifactRegistrations,
-    outcomeRaw: raw.outcome,
+    outcomeRaw: raw.outcome === undefined ? undefined : jsonObjectArg(raw.outcome, "checkpoint.outcome"),
   };
 }
 
@@ -998,9 +1056,16 @@ export function createAgentToolHandlers(context: {
               + "Output the outcome as one PLC_OUTCOME_V1 line in your final message instead.",
             );
           }
-          const mappedCheckpoint = args.checkpoint === undefined
+          const rawCheckpoint = args.checkpoint === undefined
             ? undefined
-            : mapCheckpoint(args.checkpoint);
+            : jsonObjectArg(args.checkpoint, "checkpoint");
+          // blocked 时带的 outcome 不登记，也不再报错：忽略它，在结果里说一句（工单 #579）。
+          // 在规范化之前去掉，所以无效或超长的 outcome 也不会挡住 blocked。
+          const ignoreOutcome = status === "blocked"
+            && isPlainObject(rawCheckpoint) && rawCheckpoint.outcome !== undefined;
+          const mappedCheckpoint = rawCheckpoint === undefined
+            ? undefined
+            : mapCheckpoint(ignoreOutcome ? withoutOutcome(rawCheckpoint) : rawCheckpoint);
           if (mappedCheckpoint) assertActiveAgentRun(db, { itemId, runId });
           const checkpoint = mappedCheckpoint
             ? await prepareCheckpointArtifacts(db, {
@@ -1166,7 +1231,7 @@ export function createAgentToolHandlers(context: {
             }).immediate();
             // 交付被接受的那一刻，系统跑 git diff 存下交付快照（工单 04）。在工具返回之前跑完；出错不影响交付。
             if (status === "review") await recordDeliveryAtHandoff(db, { itemId, runId });
-            return updated;
+            return ignoreOutcome ? { ...updated, note: BLOCKED_OUTCOME_IGNORED_NOTE } : updated;
           } finally {
             cleanupStagedArtifacts(checkpoint?.stagedArtifacts ?? []);
           }
