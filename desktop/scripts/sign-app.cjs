@@ -13,6 +13,11 @@
 //
 // 做法：建一个临时 keychain（随机口令，放在系统临时目录），导入 .p12，用证书的 SHA-1 指纹签名（自签名证书不受系统
 // 信任，codesign 照样能用它签），再校验。不论成败都删掉临时 keychain 和 .p12。所有命令都用参数数组，不经 shell。
+//
+// 临时 keychain 要放进用户的 keychain 搜索列表（签完恢复原来的列表）。codesign(1) 的 --keychain：「filename will not be
+// searched to resolve the signing identity's certificate chain unless it is also on the user's search list」。
+// v1.16.3 的发版流程（2026-11-30，GitHub Actions 的 macos-15）没有这一步，codesign 报
+// 「The specified item could not be found in the keychain.」：--keychain 找到了身份，拼证书链时在搜索列表里找不到证书。
 "use strict";
 const { execFileSync } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
@@ -42,28 +47,58 @@ function run(file, args, options = {}) {
   return execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options });
 }
 
+/** `security list-keychains -d user` 的输出：每行一个带引号的路径。 */
+function parseKeychainList(output) {
+  return String(output).split("\n").map((line) => line.trim().replace(/^"(.*)"$/, "$1")).filter(Boolean);
+}
+
 /** 用证书重新签 appPath。返回签名要求（日志用，不含密钥）。 */
 function signWithCertificate(appPath, plan, exec = run) {
   const dir = mkdtempSync(join(tmpdir(), "bytezard-sign-"));
   const keychain = join(dir, "release.keychain-db");
   const p12 = join(dir, "release.p12");
   const keychainPassword = randomBytes(24).toString("hex");
+  const security = "/usr/bin/security";
+  let searchList = null;
   try {
     writeFileSync(p12, Buffer.from(plan.p12, "base64"), { mode: 0o600 });
-    exec("/usr/bin/security", ["create-keychain", "-p", keychainPassword, keychain]);
-    exec("/usr/bin/security", ["set-keychain-settings", keychain]);
-    exec("/usr/bin/security", ["unlock-keychain", "-p", keychainPassword, keychain]);
-    exec("/usr/bin/security", ["import", p12, "-k", keychain, "-P", plan.password, "-T", "/usr/bin/codesign"]);
-    exec("/usr/bin/security", ["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", keychainPassword, keychain]);
-    const hash = firstIdentityHash(exec("/usr/bin/security", ["find-identity", "-p", "codesigning", keychain]));
+    exec(security, ["create-keychain", "-p", keychainPassword, keychain]);
+    exec(security, ["set-keychain-settings", keychain]);
+    exec(security, ["unlock-keychain", "-p", keychainPassword, keychain]);
+    // 放进搜索列表的最前面：codesign 拼证书链时只看搜索列表（见文件头）。原来的列表留着，签完放回去。
+    searchList = parseKeychainList(exec(security, ["list-keychains", "-d", "user"]));
+    exec(security, ["list-keychains", "-d", "user", "-s", keychain, ...searchList.filter((path) => path !== keychain)]);
+    exec(security, ["import", p12, "-k", keychain, "-P", plan.password, "-T", "/usr/bin/codesign"]);
+    exec(security, ["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", keychainPassword, keychain]);
+    const identities = exec(security, ["find-identity", "-p", "codesigning", keychain]);
+    const hash = firstIdentityHash(identities);
     if (!hash) throw new Error("the release certificate has no code signing identity");
-    exec("/usr/bin/codesign", ["--force", "--deep", "--sign", hash, "--keychain", keychain, appPath]);
+    try {
+      exec("/usr/bin/codesign", ["--force", "--deep", "--sign", hash, "--keychain", keychain, appPath]);
+    } catch (error) {
+      // 说清楚当时 keychain 里有什么、搜索列表是什么（只有路径和证书名，没有密钥）。
+      const stderr = error && error.stderr ? String(error.stderr).trim() : String(error);
+      let list = "";
+      try {
+        list = parseKeychainList(exec(security, ["list-keychains", "-d", "user"])).join(", ");
+      } catch {
+        list = "(could not read)";
+      }
+      throw new Error(`codesign failed: ${stderr}\nidentities in the release keychain:\n${String(identities).trim()}\nkeychain search list: ${list}`);
+    }
     exec("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);
     const requirement = exec("/usr/bin/codesign", ["-d", "-r-", appPath], { stdio: ["ignore", "pipe", "pipe"] });
     return String(requirement).trim();
   } finally {
+    if (searchList) {
+      try {
+        exec(security, ["list-keychains", "-d", "user", "-s", ...searchList]);
+      } catch {
+        // 恢复不了也要接着删临时 keychain：删掉以后它在列表里只是一个找不到的路径。
+      }
+    }
     try {
-      exec("/usr/bin/security", ["delete-keychain", keychain]);
+      exec(security, ["delete-keychain", keychain]);
     } catch {
       // 建失败时没有 keychain 可删。
     }
@@ -91,5 +126,6 @@ module.exports = afterSign;
 module.exports.default = afterSign;
 module.exports.signingPlan = signingPlan;
 module.exports.firstIdentityHash = firstIdentityHash;
+module.exports.parseKeychainList = parseKeychainList;
 module.exports.signWithCertificate = signWithCertificate;
 module.exports.UNSIGNED_WARNING = UNSIGNED_WARNING;

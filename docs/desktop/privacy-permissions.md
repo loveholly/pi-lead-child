@@ -212,6 +212,21 @@ RESULT: the signing identity is the same in both builds.
 - TeamIdentifier 是 `not set`：自签名证书没有 Apple 的 Team ID，这是预期的，两次一样。
 - 同一天，在沙箱外跑了沙箱里跑不了的 3 个测试文件（supervisor.test.ts、single-owner.test.ts、hindsight-child.test.ts）：39 条过了 38 条。唯一失败的是 `hindsight-child.test.ts:70`，master 上本来就失败（/var 和 /private/var 路径比较）。
 
+### v1.16.3 发版时签名失败（2026-11-30）
+
+发版流程（GitHub Actions，macos-15）在打 dmg 那一步失败：
+
+```
+/usr/bin/codesign --force --deep --sign 81968BE2… --keychain …/bytezard-sign-*/release.keychain-db …
+error: The specified item could not be found in the keychain.
+```
+
+根因写在 codesign(1) 的 `--keychain` 一条里：「filename will not be searched to resolve the signing identity's certificate chain unless it is also on the user's search list」。`--keychain` 只决定在哪里找签名身份；拼证书链时，codesign 只看用户的 keychain 搜索列表。临时 keychain 不在这个列表里，干净的 CI 机器上就找不到证书。
+
+修法（`desktop/scripts/sign-app.cjs`）：签名期间把临时 keychain 放到搜索列表的最前面，签完（不论成败）恢复原来的列表，再删掉临时 keychain。codesign 失败时，错误里写出临时 keychain 里的身份和当时的搜索列表，只有路径和证书名，没有密钥。`desktop/test/sign-app.test.ts` 用一个照 codesign(1) 规则检查搜索列表的假 codesign 复现了这个失败：改以前的代码在这组测试上失败，改以后通过。
+
+本机两次构建能成功、CI 失败的原因没有查清；本机的搜索列表里可能有别的条目让证书链拼得起来，这是推测。
+
 ## 6. 交付说明（给用户）
 
 **升级到这一版时**
