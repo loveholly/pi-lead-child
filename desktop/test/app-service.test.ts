@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { AGENT_BOOT_EVAL } from "../src/agent-boot.js";
-import { answerAppServiceRequest, APP_SERVICE_PLIST, electronAppService, normalizeStatus, type AppService } from "../src/app-service.js";
-import { SUPERVISOR_LABEL } from "../src/paths.js";
+import { answerAppServiceRequest, APP_SERVICE_PLIST, electronAppService, normalizeStatus, smAppServiceLogReason, type AppService } from "../src/app-service.js";
+import { APP_SERVICE_LABEL, SUPERVISOR_LABEL } from "../src/paths.js";
 
 const DESKTOP = join(import.meta.dirname, "..");
 const plistXml = readFileSync(join(DESKTOP, "assets", "LaunchAgents", APP_SERVICE_PLIST), "utf8");
@@ -21,8 +21,12 @@ const builder = parse(readFileSync(join(DESKTOP, "desktop-builder.yml"), "utf8")
 const value = (key: string) => new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(plistXml)?.[1];
 
 describe("the plist inside the App", () => {
-  it("runs the App's own program as Node with the boot script, under the supervisor's label", () => {
-    expect(value("Label")).toBe(SUPERVISOR_LABEL);
+  // v1.16.3: the same label as the old ~/Library/LaunchAgents plist made macOS treat both as one background item, and the
+  // registration failed ("Job is not allowed to bootstrap"). The App's agent has a label of its own.
+  it("runs the App's own program as Node with the boot script, under a label of its own", () => {
+    expect(value("Label")).toBe(APP_SERVICE_LABEL);
+    expect(value("Label")).not.toBe(SUPERVISOR_LABEL);
+    expect(APP_SERVICE_PLIST).toBe(`${APP_SERVICE_LABEL}.plist`);
     expect(value("BundleProgram")).toBe(`Contents/MacOS/${builder.productName}`);
     const args = [...plistXml.slice(plistXml.indexOf("<array>"), plistXml.indexOf("</array>")).matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
     expect(args).toEqual([builder.productName, "-e", AGENT_BOOT_EVAL]);
@@ -62,6 +66,31 @@ describe("electronAppService", () => {
     expect(service.unregister()).toBe("not_registered");
     expect(app.setLoginItemSettings).toHaveBeenLastCalledWith({ type: "agentService", serviceName: APP_SERVICE_PLIST, openAtLogin: false });
     expect(app.getLoginItemSettings).toHaveBeenCalledWith({ type: "agentService", serviceName: APP_SERVICE_PLIST });
+  });
+
+  // v1.16.3 (2026-11-30): the registration did not take and the install only knew "not_registered".
+  it("says why when the registration does not take, with what the system log says", () => {
+    const app = { getLoginItemSettings: vi.fn(() => ({ status: "not-registered" })), setLoginItemSettings: vi.fn() };
+    const diagnose = vi.fn(() => "smd: com.bytezard.plc.supervisor: Service cannot load in requested session");
+    const service = electronAppService(app as never, true, "darwin", diagnose)!;
+    expect(() => service.register()).toThrow(
+      `SMAppService did not register ${APP_SERVICE_PLIST} (status: not_registered):\nsmd: com.bytezard.plc.supervisor: Service cannot load in requested session`,
+    );
+    expect(diagnose).toHaveBeenCalledTimes(1);
+    // The answer to desktop-install carries the reason.
+    expect(JSON.parse(answerAppServiceRequest('{"request":"app_service","id":4,"action":"register"}', service)!))
+      .toMatchObject({ ok: false, error: expect.stringContaining("Service cannot load") });
+  });
+
+  it("reads only the lines about Bytezard from the system log", () => {
+    const run = vi.fn(() => [
+      "2026-11-30 16:44:27.6 E  smd[512] something about com.example.other",
+      "2026-11-30 16:44:27.7 E  smd[512] Could not register com.bytezard.plc.supervisor: error 5",
+      "",
+    ].join("\n"));
+    expect(smAppServiceLogReason(run)).toBe("2026-11-30 16:44:27.7 E  smd[512] Could not register com.bytezard.plc.supervisor: error 5");
+    expect((run.mock.calls[0] as unknown as [string, string[]])[0]).toBe("/usr/bin/log");
+    expect(smAppServiceLogReason(() => { throw new Error("log: not permitted"); })).toBe("");
   });
 
   it("maps an unknown status to not_found", () => {

@@ -8,6 +8,11 @@ import { join } from "node:path";
 
 /** supervisor 的 launchd label（packages/supervisor 的 LAUNCHD_LABEL；desktop/test/paths.test.ts 核对两处一致）。 */
 export const SUPERVISOR_LABEL = "com.bytezard.plc.supervisor";
+/**
+ * App 用 SMAppService 注册的后台服务的 label（packages/supervisor 的 APP_SERVICE_LABEL；desktop/test/app-service.test.ts 核对）。
+ * 不能和 SUPERVISOR_LABEL 一样：系统按 label 认后台项目，同一个 label 时 v1.16.3 注册失败、退回旧 plist（工单 #541）。
+ */
+export const APP_SERVICE_LABEL = "com.bytezard.plc.service";
 
 export interface ShellPaths {
   /** 数据目录：plc.db、config.json、socket、logs。 */

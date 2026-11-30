@@ -6,7 +6,7 @@
 // <out>/bytezard-lead-sourcemaps-<版本>-arm64.tar.gz   dist 里的源码映射，不进运行包（设计第 7.5.7 节）
 // <out>/cache/                      下载的 Node，哈希对得上时下次复用
 import { execFile } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { RUNTIME_ASSETS } from "@pi-lead-child/core";
@@ -72,6 +72,41 @@ export interface PackOptions {
   log?: (line: string) => void;
   /** 给后台服务的程序（bin/lead-agent）重签。缺省是 codesign 的 ad-hoc 签名；测试里的假 Node 签不了，换成假的。 */
   sign?: SignFn;
+  /**
+   * 给运行包里其余的 Mach-O 文件（原生模块 .node 等）重签（工单 #541）。有发版证书时 pack-runtime 传进来；不传时不动它们。
+   * 在算 release.json 的哈希以前签，哈希对得上签好的文件。
+   */
+  signMachO?: (path: string) => Promise<void>;
+}
+
+/** Mach-O 文件的开头四个字节（64 位、32 位、通用二进制，大小端两种）。 */
+const MACHO_MAGICS = new Set(["feedfacf", "cffaedfe", "feedface", "cefaedfe", "cafebabe", "bebafeca"]);
+
+/**
+ * dir 下面所有的 Mach-O 文件（相对路径，排好序）。不跟软链接（bin/node、bin/Bytezard Lead 指向 lead-agent），跳过 except 里的。
+ */
+export function machOFiles(dir: string, except: readonly string[] = []): string[] {
+  const found: string[] = [];
+  const walk = (rel: string) => {
+    for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const path = rel ? join(rel, entry.name) : entry.name;
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        walk(path);
+        continue;
+      }
+      if (!entry.isFile() || except.includes(path)) continue;
+      const fd = openSync(join(dir, path), "r");
+      try {
+        const head = Buffer.alloc(4);
+        if (readSync(fd, head, 0, 4, 0) === 4 && MACHO_MAGICS.has(head.toString("hex"))) found.push(path);
+      } finally {
+        closeSync(fd);
+      }
+    }
+  };
+  walk("");
+  return found.sort();
 }
 
 export interface PackResult {
@@ -153,6 +188,13 @@ export async function packRuntime(o: PackOptions): Promise<PackResult> {
   const sqlite = join(runtimeDir, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node");
   if (!existsSync(sqlite)) throw new Error("运行包里没有 better-sqlite3 的原生模块 build/Release/better_sqlite3.node");
   assertMachOArch(sqlite, "better-sqlite3 的 .node 文件", arch);
+
+  // 其余的 Mach-O 文件也用发版证书签（工单 #541）：bin/lead-agent 上面签过了。
+  if (o.signMachO) {
+    const native = machOFiles(runtimeDir, [AGENT_BINARY]);
+    for (const file of native) await o.signMachO(join(runtimeDir, file));
+    log(`签名：${native.length} 个原生文件（${native.join("、") || "没有"}）`);
+  }
 
   const release = releaseManifest({
     version: o.version, node: o.nodeVersion, schemaVersion: o.schemaVersion, sourceTree: o.sourceTree,

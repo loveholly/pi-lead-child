@@ -80,6 +80,16 @@ export const APP_SERVICE_APPROVAL_WAIT_MS = 5 * 60_000;
 /** 从旧 plist 切到 App 注册时，旧 plist 的备份（<安装根>/ 下）。切换成功后删掉，失败时放回去。 */
 export const LEGACY_PLIST_BACKUP = "supervisor.legacy.plist";
 
+/**
+ * 注册以前等 launchd 卸载完旧的 com.bytezard.plc.supervisor（同一个 label）的上限。launchctl bootout 发出停止信号就返回，
+ * 任务要几秒才卸载完；卸载完以前用同一个 label 注册会失败（v1.16.3，2026-11-30：旧 supervisor 退出 0.3 秒后注册，
+ * 状态是 not_registered）。data-dir-migration.ts 的 waitUnloaded 是同一个原因。
+ */
+export const APP_SERVICE_UNLOAD_WAIT_MS = 30_000;
+const APP_SERVICE_UNLOAD_POLL_MS = 250;
+/** 第一次注册没成功时，再等多久重试一次。 */
+export const APP_SERVICE_RETRY_DELAY_MS = 2_000;
+
 /** SMAppService 的状态（Electron 的 getLoginItemSettings 的 status，连字符换成下划线）。 */
 export type AppServiceStatus = "enabled" | "requires_approval" | "not_registered" | "not_found";
 
@@ -117,7 +127,7 @@ export interface DesktopInstallDeps {
   emit(event: DesktopInstallEvent): void;
   captureLoginShellPath(): Promise<LoginShellPathResult>;
   launchd: {
-    /** supervisor 的 launchd 任务已加载。 */
+    /** ~/Library/LaunchAgents 里旧 plist 的 supervisor 任务（LAUNCHD_LABEL）已加载。不看 App 注册的服务。 */
     loaded(): Promise<boolean>;
     /** 停掉正在跑的 supervisor 和 daemon（launchd 管的、自己起的都算），等它们退出。 */
     stopRunning(): Promise<void>;
@@ -146,6 +156,8 @@ export interface DesktopInstallDeps {
   cleanupLegacyIdentity?(): Promise<void>;
   /** 测试注入：等用户在「登录项」里批准的时间（缺省 APP_SERVICE_APPROVAL_WAIT_MS）。 */
   appServiceApprovalWaitMs?: number;
+  /** 测试注入：等 launchd 卸载旧任务时每次等多久（缺省 setTimeout）。 */
+  sleep?(ms: number): Promise<void>;
   /** daemon 步骤等 plc.sock 回答的期限。缺省和 supervisor 等 daemon 就绪的期限一样（daemonReadyTimeoutMs，10 分钟）。 */
   daemonWaitMs?: number;
   /** 删旧版本前看哪些版本还有进程在用（runtime-versions.ts）。缺省读 ps。 */
@@ -538,7 +550,8 @@ async function switchToAppService(
   const step = "launchd" as const;
   const legacyExists = existsSync(deps.plistPath);
   const before = await service.status().catch(() => "not_found" as AppServiceStatus);
-  if (!legacyExists && before === "enabled" && await deps.launchd.loaded() && await deps.supervisor.waitUntilAvailable(1_000)) {
+  // App 注册的服务有自己的 label（APP_SERVICE_LABEL），状态可信：已注册、没有旧 plist、supervisor 在回答，就什么都不动。
+  if (!legacyExists && before === "enabled" && await deps.supervisor.waitUntilAvailable(1_000)) {
     emit({ step, state: "done", code: "launchd_unchanged", message: m.launchd.unchanged });
     return false;
   }
@@ -546,11 +559,32 @@ async function switchToAppService(
   mkdirSync(deps.installRoot, { recursive: true });
   if (legacyExists) writeFileSync(backup, readFileSync(deps.plistPath));
   emit({ step, state: "running", message: m.launchd.appService });
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  // 等 launchd 卸载完旧任务：print 找不到这个 label 为止。等不到也接着注册，注册失败时会说原因。
+  const waitUnloaded = async () => {
+    for (let waited = 0; waited < APP_SERVICE_UNLOAD_WAIT_MS; waited += APP_SERVICE_UNLOAD_POLL_MS) {
+      if (!(await deps.launchd.loaded())) return;
+      await sleep(APP_SERVICE_UNLOAD_POLL_MS);
+    }
+  };
+  const registered = (status: AppServiceStatus) => status === "enabled" || status === "requires_approval";
   try {
     await deps.launchd.stopRunning();
     rmSync(deps.plistPath, { force: true });
     if (before === "enabled" || before === "requires_approval") await service.unregister();
-    let status = await service.register();
+    await waitUnloaded();
+    // 第一次没注册上（App 回答出错，或者状态不是已注册）：launchd 可能还在收尾，等一下再试一次。第二次的错误原样往外抛。
+    let status: AppServiceStatus;
+    try {
+      status = await service.register();
+    } catch {
+      status = "not_registered";
+    }
+    if (!registered(status)) {
+      await waitUnloaded();
+      await sleep(APP_SERVICE_RETRY_DELAY_MS);
+      status = await service.register();
+    }
     let waitMs = SUPERVISOR_WAIT_MS;
     if (status === "requires_approval") {
       emit({ step, state: "running", code: "app_service_needs_approval", message: m.launchd.needsApproval });

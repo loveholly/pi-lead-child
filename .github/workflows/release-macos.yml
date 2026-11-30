@@ -4,8 +4,9 @@
 # - 只打 arm64：一个 macos-15 job，没有构建矩阵（第 9 节决定 1）。
 # - 上传前先对运行包跑冒烟测试。任何一步失败 job 就停下，所以冒烟失败时什么都不上传。
 # - 用 workflow_dispatch 填同一个 tag 能重跑；--clobber 覆盖已经传上去的附件。
-# - 只读两个 secret：App 的签名证书（BYTEZARD_CODESIGN_P12_BASE64、BYTEZARD_CODESIGN_PASSWORD，工单 #541），只在打 dmg 那一步
-#   传给 electron-builder 的签名钩子（desktop/scripts/sign-app.cjs），不打印。没有证书时这一步失败：ad-hoc 签名的 App 每次更新
+# - 只读两个 secret：App 的签名证书（BYTEZARD_CODESIGN_P12_BASE64、BYTEZARD_CODESIGN_PASSWORD，工单 #541），只在打运行包
+#   （签 bin/lead-agent，scripts/desktop/lib/agent-signing.ts）和打 dmg（electron-builder 的签名钩子 desktop/scripts/sign-app.cjs）
+#   这两步传进去，不打印。没有证书时这一步失败：ad-hoc 签名的 App 每次更新
 #   都会让 macOS 的隐私授权失效。证书用 scripts/desktop/make-signing-cert.sh 生成。
 #   只有这个 workflow 有 contents: write；第三方 action 固定到 commit SHA。
 # - 事件或输入里的 tag 先校验格式，再经 env 带引号传给 shell，不用 ${{ }} 拼进脚本。
@@ -64,6 +65,10 @@ jobs:
         run: npm run build && npm run build:web
 
       - name: Pack the runtime bundle
+        env:
+          BYTEZARD_CODESIGN_P12_BASE64: ${{ secrets.BYTEZARD_CODESIGN_P12_BASE64 }}
+          BYTEZARD_CODESIGN_PASSWORD: ${{ secrets.BYTEZARD_CODESIGN_PASSWORD }}
+          BYTEZARD_REQUIRE_CODESIGN: "1"
         run: node --import tsx scripts/desktop/pack-runtime.ts --arch arm64 --version "$VERSION" --repository "$GITHUB_REPOSITORY"
 
       - name: Smoke-test the runtime bundle

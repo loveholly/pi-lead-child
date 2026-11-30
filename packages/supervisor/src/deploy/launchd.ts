@@ -9,6 +9,13 @@ import {
 } from "@pi-lead-child/core";
 
 export const LAUNCHD_LABEL = "com.bytezard.plc.supervisor";
+/**
+ * App 用 SMAppService 注册的后台服务的 label（工单 #541，desktop/assets/LaunchAgents/com.bytezard.plc.service.plist）。
+ * 不能和 LAUNCHD_LABEL 一样：backgroundtaskmanagementd 按 label 认后台项目（「8.<label>」）。v1.16.3 用了同一个 label，
+ * 系统把 ~/Library/LaunchAgents 里旧 plist 的那一项当成 App 的服务（status: 1），desktop-install 注销它时把它设成 disabled，
+ * 再注册就是「Job is not allowed to bootstrap」，安装退回旧 plist（2026-11-30 的系统日志）。
+ */
+export const APP_SERVICE_LABEL = "com.bytezard.plc.service";
 export const LEGACY_LAUNCHD_LABEL = PRE_RENAME_COORDINATORD_LABEL;
 
 export interface PlistOpts {
@@ -135,6 +142,8 @@ export async function bootstrapAgent(plist: string): Promise<string> {
 export async function uninstallAgent(plist: string, label: string = LAUNCHD_LABEL): Promise<void> {
   const r = await launchctl(["bootout", `gui/${process.getuid!()}/${label}`]);
   await launchctl(["bootout", `gui/${process.getuid!()}/${LEGACY_LAUNCHD_LABEL}`]);
+  // App 注册的服务（工单 #541）：停服务时也停它，不然它的 KeepAlive 会马上再拉起 supervisor。注册还在，App 下次注册时再起来。
+  await launchctl(["bootout", `gui/${process.getuid!()}/${APP_SERVICE_LABEL}`]);
   // bootout 对"本来就没装"也会返回非零（"Could not find service"之类），这是正常路径，不应报错。
   // 但真实失败（权限、launchd 本身异常等）不该被静默吞掉——不 throw（卸载失败不该是 fatal，
   // 用户仍要能清理 plist 文件），但必须打到 stderr 让人看见。
@@ -144,7 +153,19 @@ export async function uninstallAgent(plist: string, label: string = LAUNCHD_LABE
   rmSync(plist, { force: true });
 }
 
-export async function agentStatus(label: string = activeLaunchdLabel()): Promise<string | null> {
-  const r = await launchctl(["print", `gui/${process.getuid!()}/${label}`]);
-  return r.ok ? r.out : null; // null = 未加载
+export async function agentStatus(label?: string): Promise<string | null> {
+  // 不指定 label 时：先看旧 plist 的任务，再看 App 注册的服务（工单 #541）。哪个加载着就是哪个。
+  for (const candidate of label ? [label] : [activeLaunchdLabel(), APP_SERVICE_LABEL]) {
+    const r = await launchctl(["print", `gui/${process.getuid!()}/${candidate}`]);
+    if (r.ok) return r.out;
+  }
+  return null; // null = 未加载
+}
+
+/** 正在加载的后台服务的 label：App 注册的服务优先，其次是旧 plist 的任务。都没有时为 null。 */
+export async function loadedServiceLabel(): Promise<string | null> {
+  for (const candidate of [APP_SERVICE_LABEL, activeLaunchdLabel()]) {
+    if ((await launchctl(["print", `gui/${process.getuid!()}/${candidate}`])).ok) return candidate;
+  }
+  return null;
 }

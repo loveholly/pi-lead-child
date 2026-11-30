@@ -153,8 +153,12 @@ export function hostPermissionAdvice(check: HostPermissionCheck, program: string
     + "或者换一种不读这个目录的做法，例如 chrome-devtools-mcp 用 --browserUrl 或 --wsEndpoint 直接连 Chrome，不读 DevToolsActivePort。";
 }
 
-/** 重启整个后台服务（launchd 的任务）。本地网络的授权要重启以后才对它生效。 */
-export const RESTART_SERVICE_COMMAND = "launchctl kickstart -k gui/$(id -u)/com.bytezard.plc.supervisor";
+/**
+ * 重启整个后台服务（launchd 的任务）。本地网络的授权要重启以后才对它生效。
+ * 先试 App 注册的服务（com.bytezard.plc.service），没有时是 ~/Library/LaunchAgents 里旧 plist 的任务（工单 #541）。
+ */
+export const RESTART_SERVICE_COMMAND =
+  "launchctl kickstart -k gui/$(id -u)/com.bytezard.plc.service 2>/dev/null || launchctl kickstart -k gui/$(id -u)/com.bytezard.plc.supervisor";
 
 function errnoOf(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;

@@ -227,6 +227,49 @@ error: The specified item could not be found in the keychain.
 
 本机两次构建能成功、CI 失败的原因没有查清；本机的搜索列表里可能有别的条目让证书链拼得起来，这是推测。
 
+### v1.16.3 升级时退回了旧 plist（2026-11-30）
+
+主人装好 v1.16.3 以后没有弹本地网络授权，ssh 内网主机照旧报 No route to host。后台服务还是由 `~/Library/LaunchAgents/com.bytezard.plc.supervisor.plist` 拉起，运行包里的 lead-agent 是 ad-hoc 签名。安装记录（`<数据目录>/runtime/install-state.json`）的 launchd 一步：
+
+```
+"code": "app_service_fallback",
+"message": "The background service could not move into the app, so it runs the earlier way: the background service was not registered (status: not_registered)"
+```
+
+系统日志（`log show`，smd、backgroundtaskmanagementd、launchd，16:44:25–16:44:27，摘录）：
+
+```
+16:44:25.958 smd  getEffectiveDisposition: disposition=[enabled, allowed, notified]
+16:44:25.958 smd  Found status: 1 for <private>
+16:44:25.991 launchd [gui/501/com.bytezard.plc.supervisor] bootout initiated by: launchctl<-lead-agent<-Bytezard Lead
+16:44:27.509 launchd removing service: com.bytezard.plc.supervisor
+16:44:27.519 smd  BTMManager.unregisterLaunchItemWithAuditToken
+16:44:27.626 launchd Could not find job with label com.bytezard.plc.supervisor
+16:44:27.626 smd  copyJobWithLabel for label com.bytezard.plc.supervisor failed with error 113: Could not find specified service
+16:44:27.657 smd  getEffectiveDisposition: disposition=[disabled, allowed, notified] … Found status: 0
+16:44:27.695 backgroundtaskmanagementd registerLaunchItem: found existing item: … name=Bytezard Lead, type=legacy agent,
+             disposition=[disabled, allowed, notified], identifier=8.com.bytezard.plc.supervisor, url=file://~/Library/LaunchAgents/com.bytezard.plc.supervisor.plist
+16:44:27.698 smd  Job is not allowed to bootstrap: <private>
+16:44:27.698 Bytezard Lead  Register (<private>) error: 1
+```
+
+根因：**App 注册的服务和旧 plist 用了同一个 label**（`com.bytezard.plc.supervisor`）。backgroundtaskmanagementd 按 label 认后台项目（`identifier=8.com.bytezard.plc.supervisor`），所以：
+
+1. 查 App 服务的状态时，查到的是旧 plist 那一项，它是 enabled（`Found status: 1`）；
+2. desktop-install 以为 App 服务已经注册过，先注销。注销把旧 plist 那一项改成 disabled（launchd 的 error 113 是因为旧任务刚被 bootout）；
+3. 再注册时，系统找到这一项（`type=legacy agent, disposition=[disabled …]`），不让启动：`Job is not allowed to bootstrap`，`Register error: 1`。安装按设计退回旧 plist。
+
+（9f59c81 里推测的「旧任务还没卸载完」不是原因：日志里旧任务 16:44:27.509 已经移除，注册在那以后。）
+
+修法（8d6fff2）：
+
+- App 注册的服务换成自己的 label：`com.bytezard.plc.service`（`desktop/assets/LaunchAgents/com.bytezard.plc.service.plist`）。停服务、查状态、重启提示、卸载都认两个 label。
+- 运行包里所有 Mach-O 文件都用发版证书签：`bin/lead-agent`（签名标识 `com.bytezard.plc.agent`）和原生模块 `.node`。运行包里没有别的可执行程序（`bin/node`、`bin/Bytezard Lead`、`bin/Bytezard Lead Memory` 是指向 lead-agent 的软链接）。
+- 注册以前等旧任务卸载完；第一次没注册上时再试一次；还是失败时，安装记录里带上系统日志给的原因（9f59c81）。
+- 自检命令 `plc daemon identity`（`ops.mjs identity`，加 `--json` 输出 JSON）：后台服务走哪条路（`app_service` / `legacy_plist`）、两个 label 是否加载、pid 和 launchd 拉起的程序、App 和 lead-agent 的签名身份、App 有没有本地网络用途说明、上次安装 launchd 一步的结果和原因。supervisor 启动时日志里也写一行 `launchd job <label>, program <路径>`。
+
+旧 plist 那一项在「登录项与扩展」里可能还留着（已经被改成 disabled）。旧 plist 文件删掉以后它应该会消失，这一点没有核实；留着时主人可以手动关掉或忽略。
+
 ## 6. 交付说明（给用户）
 
 **升级到这一版时**
@@ -241,6 +284,8 @@ error: The specified item could not be found in the keychain.
 签名身份不变（同一张证书、同一个 bundle id、同一个路径），隐私设置里不会再出现新条目，已经允许的不用再允许。运行包单独更新时更不会：后台服务拉起的程序是 App 本身，不在运行包的版本目录里。
 
 **升级时注册失败怎么办（自动处理）**
+
+先用 `plc daemon identity` 看现在走的是哪条路、上次安装为什么退回。
 
 安装时先把旧的 `~/Library/LaunchAgents/com.bytezard.plc.supervisor.plist` 备份到 `<数据目录>/runtime/supervisor.legacy.plist`，再停旧服务、注册新服务。下面任何一种情况，都会注销新服务、把旧 plist 放回去、按原来的方式启动，安装照常完成，安装记录里这一步写 `app_service_fallback` 和原因：
 

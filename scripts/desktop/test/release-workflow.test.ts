@@ -89,11 +89,12 @@ describe("release-macos workflow", () => {
   });
 
   // Ticket #541: the only secrets are the App's signing certificate, and only the dmg step gets them.
-  it("reads only the signing certificate, only in the dmg step, and pins every action to a commit SHA", () => {
-    expect([...SOURCE.matchAll(/secrets\.(\w+)/g)].map((match) => match[1])).toEqual(["BYTEZARD_CODESIGN_P12_BASE64", "BYTEZARD_CODESIGN_PASSWORD"]);
+  it("reads only the signing certificate, only where it signs, and pins every action to a commit SHA", () => {
+    expect([...new Set([...SOURCE.matchAll(/secrets\.(\w+)/g)].map((match) => match[1]))]).toEqual(["BYTEZARD_CODESIGN_P12_BASE64", "BYTEZARD_CODESIGN_PASSWORD"]);
     const withSecrets = job.steps.filter((step) => JSON.stringify(step).includes("secrets."));
-    expect(withSecrets.map((step) => step.name)).toEqual(["Build the dmg"]);
-    expect((withSecrets[0] as { env?: Record<string, string> }).env).toMatchObject({ BYTEZARD_REQUIRE_CODESIGN: "1" });
+    // The runtime's bin/lead-agent and the App are both signed with the release certificate.
+    expect(withSecrets.map((step) => step.name)).toEqual(["Pack the runtime bundle", "Build the dmg"]);
+    for (const step of withSecrets) expect((step as { env?: Record<string, string> }).env).toMatchObject({ BYTEZARD_REQUIRE_CODESIGN: "1" });
     const uses = job.steps.flatMap((step) => (step.uses ? [step.uses] : []));
     expect(uses.length).toBeGreaterThan(0);
     for (const action of uses) expect(action).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);

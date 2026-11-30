@@ -3,6 +3,7 @@ export * from "./auto-start.js";
 export * from "./client.js";
 export * from "./deploy/agent-binary.js";
 export * from "./deploy/app-service-link.js";
+export * from "./deploy/service-identity.js";
 export * from "./deploy/data-dir-migration.js";
 export * from "./deploy/desktop-install.js";
 export * from "./deploy/runtime-versions.js";

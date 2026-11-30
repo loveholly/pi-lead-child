@@ -705,6 +705,9 @@ async function runSupervisor(opts: SupervisorOptions, lock: InstanceLock): Promi
   // 所在目录先收紧成 0700，listen 之后再把 socket 改成 0600（见 listenOwnerOnly）。
   await listenOwnerOnly(server, sockPath, (err) => log(`supervisor socket error: ${err.message}`));
   log(`supervisor listening on ${sockPath}`);
+  // 后台服务是从哪里拉起的（工单 #541）：launchd 给任务设 XPC_SERVICE_NAME（它的 label）。com.bytezard.plc.service 是 App
+  // 用 SMAppService 注册的；com.bytezard.plc.supervisor 是 ~/Library/LaunchAgents 里的旧 plist。详情用 plc daemon identity 看。
+  log(`launchd job ${process.env.XPC_SERVICE_NAME || "(none: not started by launchd)"}, program ${process.execPath}`);
 
   const timer = setNodeInterval(() => {
     void maintenanceTick();
