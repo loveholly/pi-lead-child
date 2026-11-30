@@ -187,6 +187,40 @@ launchd ─ Bytezard Lead.app/Contents/MacOS/Bytezard Lead（ELECTRON_RUN_AS_NOD
 2. 删掉「隐私与安全性 → 本地网络」里旧的 lead-agent、Bytezard Lead Probe 条目：选中，点「−」。
 3. 读 Chrome 资料目录这次不改。两条路：在「完全磁盘访问权限」里加上 Bytezard Lead（App 签名固定以后不会每次更新都失效，但能不能越过这项保护还没实测）；或者 chrome-devtools-mcp 改用 `--browserUrl`、`--wsEndpoint` 直接连 Chrome。
 
-### 第三次实测（待跑）
+### 验证：发版以后由用户升级来验证
 
-`scripts/desktop/probe-app-service.sh` 从 /Applications 里的 App 复制两份测试 App（换了 bundle id），进程链和改好的版本一样，不碰正在跑的服务。结果写在下面。
+主人 2026-11-30 决定不再等第三次手动实测（`scripts/desktop/probe-app-service.sh` 留着，以后排查时用），直接发版。当天的复现：升级到 v1.16.1 以后，「本地网络」列表里又多了一个关着的 lead-agent，一共 6 个。这说明 ad-hoc 签名每发一版就换一个身份，和第 4 节的结论一致。
+
+发版以前在沙箱外跑 `sh scripts/desktop/verify-signed-build.sh <证书目录>`：它按发版流水线的步骤连续打两次 App，核对两次的 Authority、TeamIdentifier 和签名要求一样，Info.plist 有 NSLocalNetworkUsageDescription，App 包里有后台服务的 plist 和启动器。
+
+## 6. 交付说明（给用户）
+
+**升级到这一版时**
+
+1. 打开新版 App。它把后台服务放进 App：先停旧的后台服务，再用 App 注册新的。数据目录、config.json、plc.db 都不动。
+2. macOS 可能提示「已添加后台项目」，或者要你在「系统设置 → 通用 → 登录项与扩展」里允许 Bytezard Lead 在后台运行。安装页会写出这一步，最多等 5 分钟。
+3. Fairy 第一次连局域网时，macOS 会问「Bytezard Lead 想查找本地网络上的设备」。点一次「允许」。
+4. 如果以前在「本地网络」里打开过开关但还是连不上，重启一次后台服务或者重启 Mac：已经在跑的旧服务拿着以前的结果（第 1 节第 4 条）。
+
+**以后再升级**
+
+签名身份不变（同一张证书、同一个 bundle id、同一个路径），隐私设置里不会再出现新条目，已经允许的不用再允许。运行包单独更新时更不会：后台服务拉起的程序是 App 本身，不在运行包的版本目录里。
+
+**升级时注册失败怎么办（自动处理）**
+
+安装时先把旧的 `~/Library/LaunchAgents/com.bytezard.plc.supervisor.plist` 备份到 `<数据目录>/runtime/supervisor.legacy.plist`，再停旧服务、注册新服务。下面任何一种情况，都会注销新服务、把旧 plist 放回去、按原来的方式启动，安装照常完成，安装记录里这一步写 `app_service_fallback` 和原因：
+
+- 注册时出错；
+- 要在「登录项」里允许，5 分钟内没有允许；
+- 注册了，但后台服务 60 秒内没有起来。
+
+退回以后服务照旧能用，只是还是旧身份。下次 App 带着新的运行包更新时再试。
+
+**清理以前留下的 lead-agent 条目**
+
+- 自动：切换成功以后，安装程序运行 `tccutil reset All com.bytezard.plc.agent`（还有实验用的 `com.bytezard.plc.probe`、`com.bytezard.plc.probe.bare`），清掉旧身份按 bundle id 记的授权。
+- 手动：按路径记的条目（每个版本目录一条 lead-agent）tccutil 清不掉。在「系统设置 → 隐私与安全性 → 本地网络」里选中，点「−」删掉（macOS 27.2 起有这个按钮）。设置页「免沙箱 → 这台 Mac 的权限」也写着这一步。
+
+**发版以前**
+
+主人要先生成一次证书、设两个 secret（第 5 节「还要主人做的」第 1 条）。没设时发版流程打 dmg 那一步失败，不会发出 ad-hoc 签名的 App。
