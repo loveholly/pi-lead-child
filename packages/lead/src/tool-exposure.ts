@@ -23,7 +23,7 @@ export const LEAD_CODEMODE_TOOL_GROUPS: ReadonlyArray<{ label: string; tools: re
   {
     label: "项目和少用的工单操作",
     tools: [
-      "create_project", "merge_projects", "update_project_summary", "link_project_repository", "get_project", "set_display_title",
+      "create_project", "merge_projects", "update_project_summary", "link_project_repository", "unlink_project_repository", "get_project", "set_display_title",
       "get_ticket_tree", "list_items", "update_item", "steer_child",
       "authorize_retry", "record_handback",
       // 工单附件（工单 #231）：建单时挂用 create_task 的 attachments（常驻）；给已有工单挂、读附件少用。

@@ -1,5 +1,6 @@
 // PR 评审工单的模板（2026-10-19，.scratch/lead-credibility/spec.md D5）。以前 brief 由 Lead 自己写：用户的关注点被改写，
 // 交付方式每次不同，「PR 审查直接发行内评论」只在 Lead 的笔记里。模板固定这几样，派发出去的 brief 里原样有用户的原话。
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
@@ -87,6 +88,34 @@ describe("create_task with template=pr_review", () => {
       url: "https://github.com/Acme/agent-app/pull/101", focus: FOCUS, acceptance: ACCEPTANCE,
       deliver: "post", reviewEvents: ["COMMENT", "REQUEST_CHANGES"],
     });
+  });
+
+  // 工单 #580：同一个 PR 仓库登记了两个目录，先登记的那个没有 git 远端，执行起不来。先用有远端的那个。
+  it("picks the registered checkout that has a git remote when several match the PR", async () => {
+    const { db, repo: noRemote, createTask } = setup();
+    const withRemote = tempDir("plc-pr-review-remote-");
+    execFileSync("git", ["init", "-q", withRemote]);
+    execFileSync("git", ["-C", withRemote, "remote", "add", "origin", "https://github.com/acme/agent-app.git"]);
+    const project = createProject(db, { name: "aishx-2", createdBy: "user" });
+    linkProjectRepository(db, project, { repoRoot: withRemote, repoName: "agent-app", remoteUrl: "github.com/acme/agent-app" });
+    const result = await createTask.execute("c", {
+      title: "评审 PR #101", brief: "", template: "pr_review",
+      pr_review: { pr: "Acme/agent-app#101", focus: FOCUS, acceptance: ACCEPTANCE },
+    });
+    expect(getItem(db, Number(/#(\d+)/.exec(result.content[0].text)![1]))!.workdir).toBe(withRemote);
+    expect(noRemote).not.toBe(withRemote);
+  });
+
+  it("keeps the first registered checkout when none of them has a git remote", async () => {
+    const { db, repo: first, createTask } = setup();
+    const second = tempDir("plc-pr-review-second-");
+    const project = createProject(db, { name: "aishx-2", createdBy: "user" });
+    linkProjectRepository(db, project, { repoRoot: second, repoName: "agent-app", remoteUrl: "github.com/acme/agent-app" });
+    const result = await createTask.execute("c", {
+      title: "评审 PR #101", brief: "", template: "pr_review",
+      pr_review: { pr: "Acme/agent-app#101", focus: FOCUS, acceptance: ACCEPTANCE },
+    });
+    expect(getItem(db, Number(/#(\d+)/.exec(result.content[0].text)![1]))!.workdir).toBe(first);
   });
 
   it("hands the review back without posting when Lead asks for deliver=return", async () => {

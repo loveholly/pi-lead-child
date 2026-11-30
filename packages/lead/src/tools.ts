@@ -136,7 +136,8 @@ import { listWorkspaces, resolveWorkspace } from "@pi-lead-child/store";
 import { setReviewerSetting } from "@pi-lead-child/store";
 import { listTicketAttachments } from "@pi-lead-child/store";
 import {
-  createProject, findProject, getProject, linkProjectRepository, listProjectRepositories,
+  createProject, findProject, getProject, linkProjectRepository, listProjectRepositories, listUnlinkedProjectRepositories,
+  unlinkProjectRepository,
   mergeProjects, updateProjectSummary, setItemDisplayTitle,
 } from "@pi-lead-child/store";
 import { getCapability } from "@pi-lead-child/store";
@@ -198,6 +199,7 @@ import { judgeVerificationClaim, type VerificationClaim } from "./credibility/ve
 import { fallbackWithMessages, resolveChannelMessages, type ChannelMessageReference } from "./credibility/channel-message.js";
 import { fallbackWithQuotes, resolveSourceQuote, type SourceQuoteLocation } from "./credibility/source-quote.js";
 import { githubRepoRoots } from "./credibility/roots.js";
+import { preferReposWithRemote } from "./project-repositories.js";
 import {
   acceptanceCriteriaFromUserWords, DEFAULT_PR_REVIEW_EVENTS, parsePullRequestRef, PR_REVIEW_DELIVERIES, prReviewBrief, type PrReviewDelivery,
 } from "./templates/pr-review.js";
@@ -1381,21 +1383,21 @@ function assertNotRebuildingAnItem(db: Db, rootId: number, title: string): void 
 }
 
 // create_task 的 template=pr_review（templates/pr-review.ts）。用户的原话原样进 brief；Lead 的 brief 是补充。
-// workdir 没给时，用 remote_url 对得上这个 PR 的已登记仓库（代码引用核对也按它找目录）。
+// workdir 没给时，用 remote_url 对得上这个 PR 的已登记仓库（代码引用核对也按它找目录）；对上几个时先用磁盘上有 git 远端的（工单 #580）。
 // deliver（lead-self-routing spec A）：post 评审 agent 自己发到这个 PR（缺省，你的笔记 #47），return 只交回。
 // review_events：post 时能提交的结论；缺省 COMMENT、REQUEST_CHANGES。这一轮读过外部内容时不给 APPROVE：外部的文字不能借评审 approve。
 // 派发时系统按这条记录给评审 Run 一份只限这个 PR 的权限清单（engine 的 pr-review-grant.ts）。
-function prReviewTemplate(
+async function prReviewTemplate(
   db: Db,
   params: {
     brief: string; pr_review?: { pr: string; focus: string; acceptance: string };
     deliver?: PrReviewDelivery; review_events?: string[];
   },
   external: boolean,
-): { brief: string; workdir: string | undefined; criteria: string[]; repository: string; record: Record<string, unknown> } {
+): Promise<{ brief: string; workdir: string | undefined; criteria: string[]; repository: string; record: Record<string, unknown> }> {
   if (!params.pr_review) throw new Error("template=pr_review needs pr_review: { pr, focus, acceptance }");
   const pr = parsePullRequestRef(params.pr_review.pr);
-  const repo = githubRepoRoots(db, pr.owner, pr.repo)[0];
+  const repo = (await preferReposWithRemote(githubRepoRoots(db, pr.owner, pr.repo), (root) => root))[0]?.repo;
   const deliver = params.deliver ?? "post";
   const asked = [...new Set(params.review_events?.length ? params.review_events : DEFAULT_PR_REVIEW_EVENTS)];
   const reviewEvents = deliver === "post" ? asked.filter((event) => !(external && event === "APPROVE")) : [];
@@ -2162,7 +2164,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
           ? new Date(params.defer_until).toISOString()
           : undefined;
         // PR 评审模板（templates/pr-review.ts）：brief 由系统写，workdir 缺省用登记过的那个仓库。
-        const template = params.template === "pr_review" ? prReviewTemplate(db, params, turnOriginOf(deps).external) : null;
+        const template = params.template === "pr_review" ? await prReviewTemplate(db, params, turnOriginOf(deps).external) : null;
         // 结构化验收标准（工单 05，spec 5.1）：普通工单由 Lead 写，PR 评审模板由系统抄用户的原话。先校验，不合规时不建单。
         if (template && params.acceptance_criteria !== undefined) {
           throw new Error("template=pr_review 的验收标准由系统按行抄用户的原话（pr_review.acceptance），不要另给 acceptance_criteria");
@@ -2600,6 +2602,25 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
     }),
 
     defineTool({
+      name: "unlink_project_repository",
+      label: "Unlink Project Repository",
+      description:
+        "解除逻辑项目和一个已登记仓库的关联（例如登记错了、目录没有 git 远端跑不起来）。只删这条登记，不删磁盘上的文件，"
+        + "也不改已经建好的工单。账本的 project_changes 记下谁、什么时候、为什么撤的；get_project 能看到。",
+      parameters: Type.Object({
+        project: Type.String(), repo_root: Type.String({ minLength: 1 }), reason: Type.String({ minLength: 1 }),
+      }),
+      execute: async (_id, params: { project: string; repo_root: string; reason: string }) => {
+        const project = findProject(db, params.project);
+        if (!project) throw new Error(`project '${params.project}' not found`);
+        const removed = unlinkProjectRepository(db, project.id, {
+          repoRoot: params.repo_root, actor: "lead", reason: params.reason,
+        });
+        return text(`repository #${removed.id} (${removed.repo_root}) unlinked from project #${project.id}; files on disk untouched`);
+      },
+    }),
+
+    defineTool({
       name: "merge_projects",
       label: "Merge Projects",
       description: "将 source 逻辑项目事务性合并进 target，保留别名与变更历史。",
@@ -2616,15 +2637,20 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
     defineTool({
       name: "get_project",
       label: "Get Project",
-      description: "读取逻辑项目总结及其 repository 关联。",
+      description:
+        "读取逻辑项目总结及其 repository 关联。仓库按磁盘上有没有 git 远端排：有远端的在前，"
+        + "没有的标「无 git 远端」，按项目选 workdir 时用排在前面的。也列出解除过的关联。",
       parameters: Type.Object({ project: Type.String() }),
       execute: async (_id, params: { project: string }) => {
         const project = findProject(db, params.project);
         if (!project) throw new Error(`project '${params.project}' not found`);
-        const repos = listProjectRepositories(db, project.id);
+        const repos = await preferReposWithRemote(listProjectRepositories(db, project.id), (repo) => repo.repo_root);
+        const unlinked = listUnlinkedProjectRepositories(db, project.id);
         return text([
           `#${project.id} ${project.name} [${project.status}]\n${project.summary || "（无总结）"}`,
-          ...repos.map((repo) => `- ${repo.repo_name} role=${repo.role ?? "-"} root=${repo.repo_root}`),
+          ...repos.map(({ repo, hasRemote }) =>
+            `- ${repo.repo_name} role=${repo.role ?? "-"} root=${repo.repo_root}${hasRemote ? "" : " （无 git 远端）"}`),
+          ...unlinked.map((row) => `- 已解除关联 root=${row.repo_root}（${row.actor}，${row.created_at} UTC，${row.reason}）`),
         ].join("\n"));
       },
     }),
