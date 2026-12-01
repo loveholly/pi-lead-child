@@ -118,6 +118,7 @@ import {
   BUSINESS_MAP_NOTE_TITLE, channelIntakeRef, CHANNEL_INTAKE_QUESTION_VERSION, CHANNEL_INTAKE_TIMEOUT_MS, judgeChannelIntake, judgeHandlingVerb, type ChannelIntakeResult, type ChannelLookupCandidate,
 } from "./intake.js";
 import { lookupDto } from "./lookup-dto.js";
+import { workLinksOf } from "./work-links.js";
 import { ChannelOutbox, scrubCredential, type ChannelOutboundOutcome, type ChannelOutboundPurpose } from "./outbound.js";
 import type { ChannelRegistry } from "./registry.js";
 import { CHANNEL_REPLY_CHECK_TIMEOUT_MS, draftOnlyResult, judgeReplyCheck, type ChannelReplyCheckResult } from "./reply-check.js";
@@ -3408,6 +3409,7 @@ export class ChannelHub {
       sensitive: Object.keys(intake.sensitive).length ? intake.sensitive : null,
       sender: { trust: request.sender, bot: false }, externalShared: request.sender === "external",
       audience: "direct", capabilities: { reply: true, react: true }, reactable: true, ownMessageAgoMs: null,
+      workLink: workLinksOf(request.text).length > 0,
       ...(this.noReplyBelowOption !== undefined ? { noReplyBelow: this.noReplyBelowOption } : {}),
     });
     return {
@@ -4465,6 +4467,7 @@ export class ChannelHub {
       reactable: messageRefOf(event.payload) !== null,
       noReplyBelow: this.noReplyBelowOption ?? settings.confidence.noReplyBelow,
       ownMessageAgoMs: this.ownMessageAgoMs(adapter, event),
+      workLink: workLinksOf(typeof event.payload.text === "string" ? event.payload.text : "").length > 0,
     });
     return { intent: situationIntent(situation), action: decided.action, order: policy.order, handbook: decided };
   }

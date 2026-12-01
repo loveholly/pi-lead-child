@@ -77,10 +77,40 @@ describe("deciding by the handbook", () => {
     expect(decideByHandbook(input("notice", { needsReply: 0.26 }))).toMatchObject({ final: "tell", action: { kind: "remind" } });
     expect(decideByHandbook(input("closing", { closing: "they_thank_you", needsReply: 0.04 })))
       .toMatchObject({ final: "auto", action: { kind: "react", emoji: "pray" } });
-    expect(decideByHandbook(input("work_build", { needsReply: 0.1 }))).toMatchObject({ final: "tell", action: { kind: "skip" } });
+    // 兜底的一句没有派活的能力：要回的概率低时只记录，行为和以前一样。
+    expect(decideByHandbook(input("other", { needsReply: 0.1 }))).toMatchObject({ final: "tell", action: { kind: "skip" } });
     // 对方在接着回答你刚说的话。
-    expect(decideByHandbook(input("work_build", { needsReply: 0.1, ownMessageAgoMs: 60_000 }))).toMatchObject({ action: { kind: "tell" } });
+    expect(decideByHandbook(input("other", { needsReply: 0.1, ownMessageAgoMs: 60_000 }))).toMatchObject({ action: { kind: "tell" } });
     expect(decideByHandbook(input("work_fix", { sender: { trust: "colleague", bot: true } }))).toMatchObject({ action: { kind: "skip" } });
+  });
+
+  // 工单 #613：同事私信发来一个 PR 链接加一句陈述，收件判断选了「有人请我审核代码、方案或 PR」，要回只有 12%，以前直接跳过。
+  // 「要不要回一句话」和「要不要动手」是两件事：能派活的一句不再只凭要回的概率低就跳过。
+  it("does not skip a work sentence just because a reply is unlikely", () => {
+    const linked = decideByHandbook(input("work_review", { needsReply: 0.12, workLink: true }));
+    expect(linked).toMatchObject({ situation: { id: "work_review" }, final: "auto", action: { kind: "work", intent: "code_review" } });
+    expect(linked.action.reason).toContain("链接");
+    expect(linked.abilities).toEqual(["read_code", "review_comment"]);
+    // 没有链接时交给 Lead 判断要不要做，不跳过。
+    const unlinked = decideByHandbook(input("work_review", { needsReply: 0.12 }));
+    expect(unlinked).toMatchObject({ final: "auto", action: { kind: "ask" } });
+    expect(unlinked.action.reason).toContain("交给 Lead");
+    expect(decideByHandbook(input("work_build", { needsReply: 0.1, ownMessageAgoMs: 60_000 }))).toMatchObject({ action: { kind: "ask" } });
+    // 问答一组照旧（spec D3）：不用回的进度说明只记录，接着回答你的话告诉你。
+    expect(decideByHandbook(input("ask_progress", { needsReply: 0.16, workLink: true }))).toMatchObject({ final: "tell", action: { kind: "skip" } });
+    expect(decideByHandbook(input("ask_tech", { needsReply: 0.24, ownMessageAgoMs: 60_000 }))).toMatchObject({ action: { kind: "tell" } });
+    // 上限照旧压：外部的人发来的 PR 链接按「做好给你看」派活，客户的交给你。
+    expect(decideByHandbook(input("work_review", { needsReply: 0.12, workLink: true, sender: { trust: "external", bot: false } })))
+      .toMatchObject({ final: "review", by: "cap", action: { kind: "work" } });
+    expect(decideByHandbook(input("work_review", { needsReply: 0.12, workLink: true, sender: { trust: "customer", bot: false } })))
+      .toMatchObject({ final: "hand", action: { kind: "ask" } });
+  });
+
+  it("keeps chatter and closings that need no reply as before, even with a link", () => {
+    expect(decideByHandbook(input("chat", { needsReply: 0.05, workLink: true }))).toMatchObject({ final: "tell", action: { kind: "remind" } });
+    expect(decideByHandbook(input("other", { needsReply: 0.05, workLink: true }))).toMatchObject({ final: "tell", action: { kind: "skip" } });
+    expect(decideByHandbook(input("closing", { closing: "remark", needsReply: 0.02, workLink: true })))
+      .toMatchObject({ final: "auto", action: { kind: "react" } });
   });
 
   it("gives drafts only for review and hand, and leaves the catch-all to Lead's own judgment", () => {

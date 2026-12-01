@@ -55,7 +55,7 @@ describe("request A: intake", () => {
     // 第 6 版（2026-10-27，统一消息事件工单 08）：加 rule_change，对方是不是在要求改助手或系统的规则。
     // 第 7 版（2026-10-30，自动代你处理方案 B）：对方的意图换成交接说明里的一句（situation）。
     // 第 8 版（issue 05）：借权限另问一次（borrowed_access），不在这 16 个里。
-    expect(CHANNEL_INTAKE_QUESTION_VERSION).toBe(8);
+    expect(CHANNEL_INTAKE_QUESTION_VERSION).toBe(9);
     expect(Object.keys(questions).length).toBeLessThanOrEqual(SMART_MODEL_LIMITS.maxQuestions);
     expect(() => validateSmartInput("state", questions)).not.toThrow();
     expect(Object.keys(questions).sort()).toEqual([

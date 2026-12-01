@@ -27,4 +27,5 @@ export * from "./calibration.js";
 export * from "./disclosure.js";
 export * from "./self-reply.js";
 export * from "./lookup-dto.js";
+export * from "./work-links.js";
 export * from "./policy.js";
