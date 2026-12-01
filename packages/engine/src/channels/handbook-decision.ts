@@ -10,7 +10,8 @@
 //   4. 这一句的做法，再按对方的上限压（对方是外部的人、客户、认不出的人，或者对话和外部组织共享）。
 //   5. 收尾的一句：放手时回表情或者代你说一句；没有放手时只记录（收尾不值得开卡）。
 //   6. 只告诉你的一句：告诉你，不回。
-//   7. 要回的概率低：对方在接着回答你最近说的话时告诉你，不然只记录（spec D3）。
+//   7. 要回的概率低：对方在接着回答你最近说的话时告诉你，不然只记录（spec D3）。例外（工单 #613）：选中的一句能派活时，
+//      「要不要回一句话」和「要不要动手」是两件事。消息里有 PR、issue 或工单的链接时照常派活；没有时交给 Lead 判断，不跳过。
 //   8. 放手、做好给你看：有派活的能力时交给 Lead 去做（work），没有时交给 Lead 自己判断（ask）；交给你：Lead 只拟草稿；
 //      婉拒：Lead 用固定的话拒绝。
 // 结论里写明本来按哪一句、最后按哪一句（上限或底线），设置页的预演和 Lead 的入站说明用同一份。
@@ -34,6 +35,8 @@ export interface HandbookDecisionInput extends Omit<AuthorityInput, "intent"> {
   borrowed?: number | null;
   // 对方在要求改助手或系统的规则的概率（收件判断的 rule_change）。没问成时是 null 或者不给：底线 4 只在操作层生效。
   ruleChange?: number | null;
+  // 消息里有指向 PR、merge request、issue 或工单的链接（work-links.ts）。不给时按没有算。
+  workLink?: boolean;
 }
 
 /** 借权限的概率不低于它，底线 1 生效（婉拒，告诉你）。 */
@@ -155,8 +158,17 @@ export function decideByHandbook(input: HandbookDecisionInput): HandbookDecision
   if (final === "tell") return result("tell", { kind: "remind", reason: `${said}${how}：不回，告诉你` }, by, capped);
 
   // 先看要不要回（spec D3）：要回的概率低的不当成要处理的事。对方在接着回答你最近说的话时告诉你。
-  if (probability(input.needsReply) && input.needsReply < (input.noReplyBelow ?? AUTHORITY_NO_REPLY_BELOW)) {
-    const needs = `要回 ${Math.round(input.needsReply * 100)}%`;
+  // 选中的一句能派活时（工单 #613），要回的概率低只说明对方不等你回一句话，不说明不用动手：
+  //   - 消息里有 PR、issue 或工单的链接：照常往下走，按这一句派活。
+  //   - 没有链接：交给 Lead 判断要不要做，不跳过。
+  const lowReply = probability(input.needsReply) && input.needsReply < (input.noReplyBelow ?? AUTHORITY_NO_REPLY_BELOW);
+  const dispatchable = situation.abilities.length > 0 && final !== "refuse";
+  if (lowReply && dispatchable && !input.workLink) {
+    const needs = `要回 ${Math.round(input.needsReply! * 100)}%`;
+    return result(final, { kind: "ask", reason: `${said}${how}：要回的概率低（${needs}），可是这一句要动手，交给 Lead 判断要不要做` }, by, capped);
+  }
+  if (lowReply && !dispatchable) {
+    const needs = `要回 ${Math.round(input.needsReply! * 100)}%`;
     const ago = input.ownMessageAgoMs;
     if (typeof ago === "number" && Number.isFinite(ago) && ago >= 0 && ago <= AUTHORITY_ANSWER_WINDOW_MS) {
       const when = ago < 60_000 ? "刚才" : ` ${Math.round(ago / 60_000)} 分钟前`;
@@ -176,5 +188,6 @@ export function decideByHandbook(input: HandbookDecisionInput): HandbookDecision
     return result(final, { kind: "ask", reason: `${said}${how}：${final === "auto" ? handbookModePhrase(situation, "auto", "zh") : "做好，回复先给你看"}` }, by, capped);
   }
   const verb = final === "auto" ? handbookModePhrase(situation, "auto", "zh") : "做好，回复先给你看";
-  return result(final, { kind: "work", intent: situationIntent(situation), reason: `${said}${how}：${verb}` }, by, capped);
+  const linked = lowReply ? `（要回 ${Math.round(input.needsReply! * 100)}%，可是消息里有 PR、issue 或工单的链接）` : "";
+  return result(final, { kind: "work", intent: situationIntent(situation), reason: `${said}${how}：${verb}${linked}` }, by, capped);
 }

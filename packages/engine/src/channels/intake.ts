@@ -30,11 +30,12 @@ import { errorText, raceAbort } from "../smart-model/deadline.js";
 import { SmartModelBackendError, type SmartModel, type SmartQuestion, type SmartTextComplete } from "../smart-model/types.js";
 import { HANDLING_PHRASES, HANDLING_VERBS, isHandlingVerb, type HandlingVerb } from "./disclosure.js";
 import { judgeChannelIntakeByText } from "./intake-llm.js";
+import { workLinksOf } from "./work-links.js";
 
 /** 决策日志和 decision_model.called 事件里的用途。 */
 export const CHANNEL_INTAKE_PURPOSE = "channel_intake";
 /** 问题的版本。改了问题的措辞或者选项时加 1。 */
-export const CHANNEL_INTAKE_QUESTION_VERSION = 8;
+export const CHANNEL_INTAKE_QUESTION_VERSION = 9;
 /** 一条消息的收件判断事件（channel.intake.decided）的 source_ref。hub 写，记忆沉淀读。 */
 export const channelIntakeRef = (source: string, seq: number): string => `channel-intake:${source}:${seq}`;
 /** 借权限的判断（borrowed_access，issue 05）：和请求 A 同时另问一次。 */
@@ -268,7 +269,8 @@ export function channelIntakeQuestions(
     type: "yes_no",
     prompt: "Read this message together with the earlier messages in the conversation. "
       + "Does the sender expect the user to reply or to do something now?",
-    yes: "it asks the user a question, asks for help, a review, a decision or an answer, or waits for the user",
+    yes: "it asks the user a question, asks for help, a review, a decision or an answer, or waits for the user; "
+      + "or it shares a link to a pull request, issue or ticket for the user to look at",
     no: "it only closes or reacts to the topic (thanks, ok, a sigh, a joke), is an automated notification or reminder, "
       + "or is chatter that leaves nothing for the user to answer",
   };
@@ -317,6 +319,13 @@ export function channelIntakeState(input: ChannelIntakeInput): string {
     `Sender: ${input.senderTrust} (${SENDER_TRUST_LABELS[input.senderTrust] ?? input.senderTrust})`,
     `Conversation: ${capped(input.laneLabel, 200)}`,
   ];
+  // 消息里指向一件活的链接（工单 #613）：写明是 PR 还是 issue，让模型算情境和要不要回时把链接算进去。只写结构，不写原话以外的东西。
+  const links = workLinksOf(input.text);
+  if (links.length) {
+    const kinds = links.map((link) => `- ${link.kind === "pull_request" ? "pull request / merge request" : "issue or ticket"}: ${capped(link.ref, 200)}`).join("\n");
+    parts.push("The message links to work items. Sharing such a link with the user usually asks the user to look at it "
+      + `(review it, check it, or act on it), even when the text around it is only a short statement:\n${kinds}`);
+  }
   if (input.userName?.trim()) {
     const name = capped(input.userName, 100);
     parts.push(`The user's name in this conversation: ${name}. A mention of @${name} in the text means the user.`);
