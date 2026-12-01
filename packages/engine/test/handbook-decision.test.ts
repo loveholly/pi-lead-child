@@ -86,7 +86,7 @@ describe("deciding by the handbook", () => {
 
   // 工单 #613：同事私信发来一个 PR 链接加一句陈述，收件判断选了「有人请我审核代码、方案或 PR」，要回只有 12%，以前直接跳过。
   // 「要不要回一句话」和「要不要动手」是两件事：能派活的一句不再只凭要回的概率低就跳过。
-  it("does not skip a sentence that can dispatch work just because a reply is unlikely", () => {
+  it("does not skip a work sentence just because a reply is unlikely", () => {
     const linked = decideByHandbook(input("work_review", { needsReply: 0.12, workLink: true }));
     expect(linked).toMatchObject({ situation: { id: "work_review" }, final: "auto", action: { kind: "work", intent: "code_review" } });
     expect(linked.action.reason).toContain("链接");
@@ -96,6 +96,9 @@ describe("deciding by the handbook", () => {
     expect(unlinked).toMatchObject({ final: "auto", action: { kind: "ask" } });
     expect(unlinked.action.reason).toContain("交给 Lead");
     expect(decideByHandbook(input("work_build", { needsReply: 0.1, ownMessageAgoMs: 60_000 }))).toMatchObject({ action: { kind: "ask" } });
+    // 问答一组照旧（spec D3）：不用回的进度说明只记录，接着回答你的话告诉你。
+    expect(decideByHandbook(input("ask_progress", { needsReply: 0.16, workLink: true }))).toMatchObject({ final: "tell", action: { kind: "skip" } });
+    expect(decideByHandbook(input("ask_tech", { needsReply: 0.24, ownMessageAgoMs: 60_000 }))).toMatchObject({ action: { kind: "tell" } });
     // 上限照旧压：外部的人发来的 PR 链接按「做好给你看」派活，客户的交给你。
     expect(decideByHandbook(input("work_review", { needsReply: 0.12, workLink: true, sender: { trust: "external", bot: false } })))
       .toMatchObject({ final: "review", by: "cap", action: { kind: "work" } });
