@@ -147,10 +147,11 @@ describe("checking where a reply lands when one conversation has several unfinis
       code: "conflict", message: expect.stringContaining(`更像在回卡 #${pr.cardId}`),
     });
     expect(getChannelCard(db, remark.cardId)!.state).toBe("open");
-    // 过了两个小时，只回了表情的卡不再算没结束：只剩一张卡，不问。
+    // 过了两个小时，只回了表情的卡不再算没结束：只剩一张卡，只问它是不是在回这张卡（工单 #611），不拦。
     clock = new Date("2026-11-27T12:40:00.000Z");
     await channels.sendMessage(MAIN, { text: "#12 approve 了", words: "assistant", forUser: true, by });
-    expect(model.count(CHANNEL_REPLY_TARGET_PURPOSE)).toBe(1);
+    expect(model.count(CHANNEL_REPLY_TARGET_PURPOSE)).toBe(2);
+    expect(model.calls.filter((call) => call.purpose === CHANNEL_REPLY_TARGET_PURPOSE).at(-1)!.state).not.toContain("PR 按照意见调整了");
   });
 
   it("sends after the caller confirms the target, without asking again", async () => {
@@ -162,21 +163,40 @@ describe("checking where a reply lands when one conversation has several unfinis
     expect(model.count(CHANNEL_REPLY_TARGET_PURPOSE)).toBe(0);
   });
 
-  it("does not ask when the conversation has only one card", async () => {
+  // 工单 #611：只有一张卡也问，问的是「在回这张卡，还是一条无关的新消息」，不会因为没有别的卡而拦下。
+  it("asks whether the message answers the only card, and never refuses it", async () => {
     const model = judge();
     const channels = hub(model);
     const remark = await receive(channels, slack.dm("U0NINA", "团队自己的事也交给公共的大 agent 做，这个方案感觉有点怪"));
+    // 说不清（none）：照常发，卡不结束。
     const sent = await channels.sendMessage(MAIN, { text: "#12 approve 了", words: "assistant", forUser: true, by });
-    expect(sent).toMatchObject({ card: { id: remark.cardId, state: "replied" } });
-    expect(model.count(CHANNEL_REPLY_TARGET_PURPOSE)).toBe(0);
+    expect(sent).toMatchObject({ outcome: "sent", card: { id: remark.cardId, state: "open" } });
+    expect(model.count(CHANNEL_REPLY_TARGET_PURPOSE)).toBe(1);
+    const call = model.calls.find((entry) => entry.purpose === CHANNEL_REPLY_TARGET_PURPOSE)!;
+    expect(call.state).toMatch(/^message_1 \(Nina Hu, in the main conversation/);
   });
 
-  it("sends when the check cannot be answered", async () => {
+  // 工单 #611：几张卡时也能判定成新消息：照常发到调用方给的对话，哪张卡都不结束。
+  it("sends a new message that answers none of several cards, and ends none of them", async () => {
+    const model = scriptedSmartModel({ answers: { answered_message: { new_topic: 0.9, message_1: 0.05, message_2: 0.05 } } });
+    const channels = hub(model);
+    const { pr, remark } = await twoCards(channels);
+    const before = textsTo("D0NINA").length;
+    const sent = await channels.sendMessage(MAIN, { text: "下周一的分享会改到下午三点", words: "assistant", forUser: true, by });
+    expect(sent).toMatchObject({ outcome: "sent", card: { id: remark.cardId, state: "open" } });
+    expect(textsTo("D0NINA").slice(before)).toEqual([[expect.stringContaining("分享会改到下午三点"), undefined]]);
+    expect(getChannelCard(db, remark.cardId)!.state).toBe("open");
+    expect(getChannelCard(db, pr.cardId)!.state).toBe("open");
+  });
+
+  // 问不成时不拦，但也不结束卡（工单 #611 返工）：当新消息发到调用方给的对话。
+  it("sends when the check cannot be answered, and leaves the cards open", async () => {
     const model = judge({ fail: true });
     const channels = hub(model);
-    const { remark } = await twoCards(channels);
+    const { pr, remark } = await twoCards(channels);
     const sent = await channels.sendMessage(MAIN, { text: "#12 approve 了", words: "assistant", forUser: true, by });
-    expect(sent).toMatchObject({ card: { id: remark.cardId, state: "replied" } });
+    expect(sent).toMatchObject({ outcome: "sent", card: { id: remark.cardId, state: "open" } });
+    expect(getChannelCard(db, pr.cardId)!.state).toBe("open");
     expect(model.count(CHANNEL_REPLY_TARGET_PURPOSE)).toBe(1);
   });
 

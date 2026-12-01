@@ -2465,6 +2465,13 @@ export function createSlackChannelAdapter(options: SlackChannelOptions): Channel
       return match ? { group: `${SLACK_SOURCE}:${match[1]}`, thread: match[2] !== "main" } : null;
     },
 
+    // 回复的落点（工单 #611）：有 thread_ts 是那个 thread（slack:<对话>:<根的 ts>），没有是主对话（slack:<对话>:main）。
+    landingOf(target: Record<string, string>, remoteRef: Record<string, string> | null): { conversation: string; ref: string | null } | null {
+      const channel = target.channel ?? remoteRef?.channel;
+      if (!channel) return null;
+      return { conversation: `${SLACK_SOURCE}:${channel}:${target.thread_ts ?? "main"}`, ref: remoteRef?.ts ?? null };
+    },
+
     // 消息附带的文件（2026-11-02）：files.info 问下载地址，再带用户令牌下载。要 files:read（可选的权限，缺了只是看不到文件）。
     async readFile(ref: string, readOptions: { maxBytes: number }, context: ChannelAdapterContext): Promise<ChannelFile> {
       if (!SLACK_FILE_ID.test(ref)) throw new ChannelFileNotFoundError(`不是 Slack 的文件编号：${ref}`);

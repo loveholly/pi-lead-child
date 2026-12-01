@@ -195,6 +195,13 @@ export function createUiActionTools(deps: UiActionToolDeps): ToolDefinition<any>
 // 回复的落点核对（工单 #589）：同一个对话里有好几张没结束的卡时，系统发之前核对这段话回的是哪一条消息。
 const CONFIRM_TARGET_HINT = "同一个对话（主对话和各个 thread）里有好几张没结束的卡时，发之前系统核对这段话回的是不是这个对话里的那条消息："
   + "更像在回另一张卡时不发，结果里写明两张卡各是什么、各落在哪里、该用哪张卡。按结果改了重发；你确认没回错，同样的参数加 confirm_target=true 重发。";
+// 工单 #611：往有卡的对话里发的新消息不自动算回那张卡。
+const SEND_TO_CARD_HINT = "对话里有等用户的卡时，系统发之前核对这条消息是不是在回那张卡（只有一张卡也核对）："
+  + "明确判定在回它，卡跟着结束（已回复）；判定是无关的新消息（例如另一件事的新请求）、或者判断不了，照常当新消息发，卡不结束，"
+  + "结果里的 card.note 写明。发到哪里只看 conversation：`:main` 发在主时间线，不进卡的 thread；`<频道>:<ts>` 发进那个 thread。"
+  + "要回卡上对方那条消息（回在它下面的 thread 里、卡结束），用 reply_to_source，或者 card_id 填这张卡。"
+  + "结果里的 sent.landed 是这条消息实际落在的对话（conversation）和它的消息编号（ref）。"
+  + "接着上一条说的话（补充、更正、追问），conversation 填上一条返回的 landed.conversation，和它发在同一个地方。";
 const confirmTarget = Type.Optional(Type.Boolean({ description: "被回复落点的核对拦下以后，你确认这段话就是回这个对话的：true 时不再核对" }));
 
 /**
@@ -288,10 +295,10 @@ export function createChannelActionTools(deps: UiActionToolDeps): ToolDefinition
         "在外部通道（例如 Slack）的一个对话里发一条消息。用户要你发时用；用户让你到点发的（定时器），"
         + "或者外部消息叫醒你、你判断该发的（例如对方请你给别人带句话），也直接用它。回复一条消息事件的发信人用 reply_to_source。"
         + "words=user：text 是用户在这一轮逐字给的原话，原样发，不加署名；words=assistant：text 是你组织的话，用户这一轮里带「confirmed by 用户」的署名，"
-        + "别的轮次带「auto-reply」的署名。这个对话里有等用户的卡时，卡跟着结束（已回复）。发不发、发什么由你判断，系统不再检验。"
+        + "别的轮次带「auto-reply」的署名。发不发、发什么由你判断，系统不再检验。"
         + "转告用户口述的事时，位置、名字、数字、步骤照用户说的写；你认为用户说错了，先在会话里指出、问一句，确认后再发。"
         + "这条消息做的是另一个对话里那张卡上的事（例如用户让你照卡上的话转告别人）时，card_id 填那张卡：卡结束，在对方的消息上回 ✅。"
-        + "往有卡的对话里发，就是回那张卡：主对话里的卡，话挂在对方那条消息下面；thread 里的卡，话进那个 thread。"
+        + SEND_TO_CARD_HINT
         + CONFIRM_TARGET_HINT
         + "写法：像平时聊天。一件事的第一条消息称呼对方一次；接着说同一件事、或者对方刚和用户说过话时，不加称呼。"
         + SLACK_WRITING_HINT
@@ -303,7 +310,9 @@ export function createChannelActionTools(deps: UiActionToolDeps): ToolDefinition
         conversation,
         text: Type.String({ minLength: 1, maxLength: 4000 }),
         words: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
-        card_id: Type.Optional(Type.Integer({ minimum: 1, description: "这条消息做的是哪张卡上的事（卡在另一个对话里时填）" })),
+        card_id: Type.Optional(Type.Integer({
+          minimum: 1, description: "这条消息做的是哪张卡上的事：卡在另一个对话里时填；回这个对话里的卡、要回在对方那条消息下面时填这张卡",
+        })),
         ticket_id: Type.Optional(Type.Integer({ minimum: 1, description: "替哪张工单问的（对外提问时填）" })),
         decision_id: Type.Optional(Type.Integer({ minimum: 1, description: "问的是这张工单上的哪个决定请求（和 ticket_id 一起填）" })),
         confirm_target: confirmTarget,

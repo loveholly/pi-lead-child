@@ -5,7 +5,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { listEvents, openDb, type Db } from "@pi-lead-child/store";
+import { getOpenChannelCard, listEvents, openDb, type Db } from "@pi-lead-child/store";
 import { ChannelHub, ChannelRegistry, createSlackChannelAdapter } from "../src/index.js";
 import { FakeSlack } from "../testing/index.js";
 
@@ -51,12 +51,14 @@ describe("sending a message without a card", () => {
     const dm = await hub.sendMessage("slack:@U0OLIVER", { text: "就是之前给你演示的 demo", words: "user", forUser: true, by });
     expect(dm).toEqual({
       conversation: "slack:@U0OLIVER", label: "oliver.z的私信", objectKey: "slack:D0OLIVER:main", text: "就是之前给你演示的 demo", card: null,
-      outcome: "sent",
+      outcome: "sent", landed: { conversation: "slack:D0OLIVER:main", ref: slack.sent("D0OLIVER")[0]!.ts },
     });
     expect(slack.sent("D0OLIVER").map((message) => [message.text, message.thread_ts])).toEqual([["就是之前给你演示的 demo", undefined]]);
 
-    await hub.sendMessage("slack:C0PROJ:main", { text: "下午三点发版", words: "user", forUser: true, by });
-    await hub.sendMessage("slack:C0PROJ:1760000123.000100", { text: "收到", words: "user", forUser: true, by });
+    const main = await hub.sendMessage("slack:C0PROJ:main", { text: "下午三点发版", words: "user", forUser: true, by });
+    const inThread = await hub.sendMessage("slack:C0PROJ:1760000123.000100", { text: "收到", words: "user", forUser: true, by });
+    // 实际落点（工单 #611）：主对话和那个 thread。
+    expect([main.landed?.conversation, inThread.landed?.conversation]).toEqual(["slack:C0PROJ:main", "slack:C0PROJ:1760000123.000100"]);
     expect(slack.sent("C0PROJ").map((message) => [message.text, message.thread_ts])).toEqual([
       ["下午三点发版", undefined], ["收到", "1760000123.000100"],
     ]);
@@ -97,7 +99,9 @@ describe("reading a conversation", () => {
     const delivery = slack.dm("U0OLIVER", "demo 的地址是哪个？");
     const received = (await hub.receive("slack", delivery)).items[0]!;
     await hub.idle();
-    await hub.sendMessage("slack:@U0OLIVER", { text: "晚点发你", words: "user", forUser: true, by });
+    // 回在这条消息下面：card_id 指明卡（工单 #611：不指明时往 `:main` 发的消息落在主时间线）。
+    const cardId = getOpenChannelCard(db, "slack:D0OLIVER:main")!.id;
+    await hub.sendMessage("slack:@U0OLIVER", { text: "晚点发你", words: "user", forUser: true, by, cardId });
     const read = await hub.readConversation("slack:@U0OLIVER", 10);
     expect(read).toMatchObject({ conversation: "slack:@U0OLIVER", label: "oliver.z的私信", objectKey: "slack:D0OLIVER:main" });
     // 回复进了这条消息下面的 thread（2026-11-02）：整段私信里只有根消息，它指向 thread。

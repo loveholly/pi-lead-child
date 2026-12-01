@@ -146,7 +146,7 @@ describe("Lead's message in a conversation ends the card that waits there", () =
     await dispatcher.finish(card.runId, { result: agentTaskResult({ replyDraft: "上限是 5 次。" }) });
     await channels.idle();
     const sent = await channels.sendMessage("slack:@U0ETHAN", {
-      text: "上限 5 次，下周改成可配置", words: "user", forUser: true, by, seenBefore: clock.getTime() + 1,
+      text: "上限 5 次，下周改成可配置", words: "user", forUser: true, by, seenBefore: clock.getTime() + 1, cardId: card.cardId,
     });
     expect(sent.card).toEqual({ id: card.cardId, state: "replied" });
     expect(slack.sent("D0ETHAN").map((message) => [message.text, message.edits])).toEqual([["上限 5 次，下周改成可配置", 1]]);

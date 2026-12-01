@@ -250,6 +250,9 @@ export interface ChannelSentMessage {
   // 没有发出去（自动代你处理方案 B，用户 2026-10-30 定 D2）。
   outcome: "sent" | "auto_sent" | "drafted";
   reasons?: string[];
+  // 消息实际落在哪里（工单 #611）：conversation 是那个对话的编号（主对话或某个 thread，可以直接再发），ref 是这条消息在来源里的编号。
+  // 接着这条说的话发到 conversation，就和它在一起。没发出去（drafted、这一次失败了）或者来源说不出时没有。
+  landed?: { conversation: string; ref: string | null };
 }
 
 /** Lead 代你回的一个表情（ChannelHub.react）：回在哪条消息上（事件编号），卡跟着怎样了（同 ChannelSentMessage.card）。 */
@@ -589,6 +592,11 @@ export interface ChannelAdapter {
    * 认不出的对象键是 null。不支持时没有（hub 不做这项核对）。
    */
   conversationPlace?(objectKey: string): ChannelConversationPlace | null;
+  /**
+   * 一条回复实际落在哪里（工单 #611）：发送用的 target 和适配器返回的 remoteRef 换成对话编号（resolveConversation 认得的）
+   * 和消息编号。说不出时是 null。不支持时没有（发消息的结果里不写落点）。
+   */
+  landingOf?(target: Record<string, string>, remoteRef: Record<string, string> | null): { conversation: string; ref: string | null } | null;
   /** 来源里的文档（例如 Slack 的 canvas 和 Markdown 文件）。不支持时没有。建和改是写，writesBlocked 时 hub 不调。 */
   readonly documents?: ChannelDocuments;
   /** 只读：按人名、对话名找可以发消息的对话（Lead 代用户直接发消息，2026-10-23）。不支持时没有。 */

@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { openDb, type Db } from "@pi-lead-child/store";
+import { getOpenChannelCard, openDb, type Db } from "@pi-lead-child/store";
 import { ChannelHub, ChannelRegistry, createSlackChannelAdapter } from "../src/index.js";
 import { FakeSlack } from "../testing/index.js";
 
@@ -32,8 +32,9 @@ describe("editing a message in a conversation", () => {
   it("shows the ref of every message that Lead reads", async () => {
     await hub.receive("slack", slack.dm("U0NINA", "demo 在哪"));
     await hub.idle();
-    await hub.sendMessage("slack:@U0NINA", { text: "晚点发你", words: "user", forUser: true, by });
-    // 回复在那条消息下面的 thread 里（2026-11-02）：整段私信里是根消息，thread 里有回复。
+    // 回复在那条消息下面的 thread 里（2026-11-02）：card_id 指明卡（工单 #611）。整段私信里是根消息，thread 里有回复。
+    const cardId = getOpenChannelCard(db, "slack:D0NINA:main")!.id;
+    await hub.sendMessage("slack:@U0NINA", { text: "晚点发你", words: "user", forUser: true, by, cardId });
     const read = await hub.readConversation("slack:@U0NINA", 10);
     expect(read.messages.map((message) => [message.role, message.ref])).toEqual([["them", slack.messages[0]!.ts]]);
     const thread = await hub.readConversation(read.messages[0]!.thread!.objectKey, 10);
