@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { createLeadTools } from "@pi-lead-child/lead";
-import { withCallObserver } from "@pi-lead-child/engine";
+import { CHANNEL_INTAKE_QUESTION_VERSION, withCallObserver } from "@pi-lead-child/engine";
 import { cardIdOf, FakeSlack, scriptedSmartModel } from "@pi-lead-child/engine/testing";
 import { MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import { createLoopbackBinding, getStandingOrder, listEvents, openDb, recordDecisionModelCall, type Db } from "@pi-lead-child/store";
@@ -113,7 +113,7 @@ describe("Jev flags a request to change the rules, through the daemon (unified-m
 
     // 收件判断（第 6 版）和消息事件都记下了：要求改规则的概率，要改哪几类。
     const intake = listEvents(db, { kind: "channel.intake.decided" }).find((event) => event.payload.forSeq === asked.seq)!;
-    expect(intake.payload).toMatchObject({ questionVersion: 8, ruleChangeKinds: ["permissions", "auto_reply"] });
+    expect(intake.payload).toMatchObject({ questionVersion: CHANNEL_INTAKE_QUESTION_VERSION, ruleChangeKinds: ["permissions", "auto_reply"] });
     expect(intake.payload.ruleChange).toBeCloseTo(0.95, 5);
     const [event] = listEvents(db, { kind: MESSAGE_EVENT_KIND });
     expect(event!.payload).toMatchObject({ external: true, inbound: { ruleChangeKinds: ["permissions", "auto_reply"] } });
