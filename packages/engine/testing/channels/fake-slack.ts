@@ -1263,9 +1263,17 @@ function validTextObject(value: unknown): boolean {
 
 function validBlocks(blocks: unknown): boolean {
   if (!Array.isArray(blocks) || blocks.length < 1 || blocks.length > 50) return false;
+  // markdown block（https://docs.slack.dev/reference/block-kit/blocks/markdown-block）：text 是字符串，
+  // 一条消息里所有 markdown block 加起来最多 12,000 个字。
+  const markdownLength = blocks.reduce((sum: number, block: unknown) => {
+    const { type, text } = (block ?? {}) as { type?: unknown; text?: unknown };
+    return type === "markdown" && typeof text === "string" ? sum + text.length : sum;
+  }, 0);
+  if (markdownLength > 12_000) return false;
   return blocks.every((block: unknown) => {
     if (!block || typeof block !== "object") return false;
     const { type, text, elements } = block as { type?: unknown; text?: unknown; elements?: unknown };
+    if (type === "markdown") return typeof text === "string" && text.length > 0;
     if (type === "section") return validTextObject(text);
     if (type === "context") return Array.isArray(elements) && elements.length >= 1 && elements.length <= 10 && elements.every(validTextObject);
     return false;

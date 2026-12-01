@@ -62,7 +62,7 @@ describe("the user's own Slack DM to themself in the daemon", () => {
 
     // 回复换成 mrkdwn，署上 Lead 的名字，发回那条私信。
     await vi.waitFor(() => expect(slack.sent("D0SELF")).toHaveLength(1), { timeout: 10_000 });
-    expect(slack.sent("D0SELF")[0]!.text).toMatch(/^.+ \(Assistant\)\n\*结论\*\n\*今天不发布\*，见 <https:\/\/cal\.test\/x\|日历>。$/u);
+    expect(slack.sent("D0SELF")[0]!.text).toMatch(/^.+ \(Assistant\)\n\*结论\*\n\*今天不发布\*\u200B，见 <https:\/\/cal\.test\/x\|日历>。$/u);
 
     // 这一轮是用户本人的一轮：凭证是这个 Slack 账号的，权限和 Companion 一样，Lead 在这一轮里有用户本人的权限。
     const [turn] = turnsFromSlack();

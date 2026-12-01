@@ -84,7 +84,8 @@ describe("the user's own Slack DM to themself", () => {
     expect(sent).toEqual({ objectKey: `slack:${SELF_DM}:main`, status: "sent" });
     const posted = slack.messages.filter((message) => message.channel === SELF_DM);
     expect(posted).toHaveLength(1);
-    expect(posted[0]!.text).toBe(":robot_face: Fairy (Assistant)\n*结论*\n*今天不发布*，见 <https://cal.test/x|日历>。");
+    expect(posted[0]!.text).toBe(":robot_face: Fairy (Assistant)\n*结论*\n*今天不发布*\u200B，见 <https://cal.test/x|日历>。");
+    // 粗体后面紧跟全角标点时，标记外侧加一个零宽空格，Slack 才认得出粗体（工单 #609）。
     // 同一个键再发一次（例如 daemon 重试）：不发第二条。
     expect(await hub.replyToOwner(`slack:${SELF_DM}:main`, "别的", "turn_1")).toMatchObject({ status: "already_sent" });
     expect(slack.messages.filter((message) => message.channel === SELF_DM)).toHaveLength(1);
@@ -114,7 +115,7 @@ describe("Markdown to Slack mrkdwn", () => {
     ].join("\n");
     expect(slackMrkdwnFromMarkdown(markdown)).toBe([
       "*标题*",
-      "*粗体* 和 _斜体_ 和 ~删掉~，见 <https://doc.test/a|文档>",
+      "*粗体* 和 _斜体_ 和 ~删掉~\u200B，见 <https://doc.test/a|文档>",
       "• 第一项 *重点*",
       "• 第二项",
       "",
