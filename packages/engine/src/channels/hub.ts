@@ -1337,6 +1337,9 @@ export class ChannelHub {
     options: {
       revokeWindowMs: number; resume?: boolean; outgoing?: OutgoingReply; resolution?: { by: string; action: string };
       holdSince?: { seq: number } | { at: number };
+      // 发到这里，不用卡的 replyTarget（工单 #611：往 `:main` 发的消息落在主时间线，不进卡所在的 thread）。
+      // 和卡的 replyTarget 不一样时，也不改写卡上的「正在处理」（它在别处）。
+      target?: Record<string, string>;
     },
   ): Promise<ChannelOutboundOutcome | null> {
     if (this.sending.has(card.id)) return null;
@@ -1362,7 +1365,8 @@ export class ChannelHub {
       } : null);
       if (!outgoing) return null;
       // 用回复改写这张卡上还没被改写过的「正在处理」，不另发一条（用户 2026-10-22）。来源不能改写时照常另发。
-      const replaces = adapter.capabilities.edit ? this.openStatusMessage(card.id) : null;
+      const target = options.target && !sameTarget(options.target, card.replyTarget) ? options.target : null;
+      const replaces = adapter.capabilities.edit && !target ? this.openStatusMessage(card.id) : null;
       // 助手写的正文（代你发的、你照草稿发的）发出去以前把邮箱脱敏（落地计划 A7）。你自己改过的文字原样发。
       const masked = outgoing.by === "auto" || outgoing.fromDraft ? maskOutgoing(outgoing) : { ...outgoing, masked: 0 };
       if (masked.masked) this.log(`[channels] ${adapter.id}: masked ${masked.masked} email address(es) in the reply on card #${card.id}`);
@@ -1370,6 +1374,7 @@ export class ChannelHub {
         by: outgoing.by, key: outgoing.key, text: clipEventText(masked.text, CHANNEL_CARD_TEXT_MAX + 200),
         ...(masked.parts ? { parts: clipParts(masked.parts) } : {}),
         ...(replaces ? { replaces } : {}),
+        ...(target ? { target } : {}),
         fromDraft: outgoing.fromDraft, status: "pending", remoteRef: {}, at: this.now().toISOString(),
         failures: 0, nextAttemptAt: null, error: null,
       };
@@ -1384,7 +1389,7 @@ export class ChannelHub {
       const perform = (replaces: Record<string, string> | null | undefined) => this.outbox.perform(adapter, context!, {
         key: sent.key, purpose, cardId: claimed.id,
         request: {
-          action: replaces ? "edit" : "reply", objectKey: claimed.objectKey, target: replaces ?? claimed.replyTarget, text: sent.text,
+          action: replaces ? "edit" : "reply", objectKey: claimed.objectKey, target: replaces ?? sent.target ?? claimed.replyTarget, text: sent.text,
           ...(sent.parts ? { parts: sent.parts } : {}),
         },
       });
@@ -2018,7 +2023,7 @@ export class ChannelHub {
    * since：这条回复排上的位置（ownReplySince）。用户本人在这以后在这个对话里亲手回过时不发：回复只放到卡上，held 是 true。
    */
   private async leadReply(
-    adapter: ChannelAdapter, card: ChannelCard, text: string, since: { seq: number } | { at: number },
+    adapter: ChannelAdapter, card: ChannelCard, text: string, since: { seq: number } | { at: number }, target?: Record<string, string>,
   ): Promise<{ card: ChannelCard; reasons: string[]; held: boolean }> {
     // 派了活还没交回：子 agent 的结果交回以后由出站检验定代你回还是交给你，「正在处理」已经告诉了对方。现在回会让卡提前结束。
     const task = this.awaitingTask(card.id);
@@ -2028,7 +2033,7 @@ export class ChannelHub {
     const latest = getChannelCard(this.db, card.id)!;
     const draft = latest.draft!;
     const outcome = await this.sendReply(adapter, latest, "auto_reply", {
-      revokeWindowMs: AUTHORITY_REVOKE_WINDOW_MS, holdSince: since,
+      revokeWindowMs: AUTHORITY_REVOKE_WINDOW_MS, holdSince: since, ...(target ? { target } : {}),
       outgoing: {
         key: `answer:card:${latest.id}:seq:${draft.forSeq}`, by: "auto", fromDraft: true,
         ...autoReplyDisclosure(this.assistantFor(adapter), this.ownerNameFor(adapter), draft.text),
@@ -2155,9 +2160,12 @@ export class ChannelHub {
    * 带「confirmed by <主人名>」的署名。不是（定时器、外部消息叫醒的一轮）：是 Lead 自己的话，带「auto-reply」的署名，
    * 不冒充你确认过（统一消息事件 spec D9，工单 05）。邮箱先脱敏。
    * 每次一个新的幂等键（一次请求只发一条）。发不出去时抛 outbound_failed；对话编号不对、找不到时抛 not_found。
-   * 卡跟着结束（2026-10-26）：这个对话里有等你的卡时，这条消息就是你的回复（卡「已回复」，「正在处理」改写成它）；
+   * 卡只在这条消息确实在回它时结束（工单 #611）：这个对话里有等你的卡，并且这条消息回复它的消息事件（event）、cardId 就是它、
+   * 调用方核对过（targetChecked），或者落点核对没判定成无关的新消息时，这条消息就是你的回复（卡「已回复」）；
    * 不在你这一轮里时是 Lead 自己的回复（leadReply）：Lead 判断，代你发，留撤回窗口，outcome 是 auto_sent。event 是 Lead 回复的消息事件。
-   * cardId 是另一个对话里的卡时，这条消息做的是那张卡上的事（卡「已处理」，在对方的消息上回 ✅）。
+   * 落点核对判定是无关的新消息时，照常发，卡不动，card.note 写明。
+   * 落点：event、cardId 指明这张卡时回到卡的那条消息（卡的 replyTarget）；其余按对话编号发，`:main` 是主时间线，不进卡的 thread。
+   * cardId 是另一个对话里的卡时，这条消息做的是那张卡上的事（卡「已处理」，在对方的消息上回 ✅），这个对话上的卡不动。
    * seenBefore：你这一轮开始的时间（毫秒）。卡上最新的消息不早于它时，你说话时还没见过，卡不结束，card.note 写明。
    * refusal：Lead 用固定的话拒绝（回复到来源的固定拒绝，refuseForLead），不走上面这些。
    */
@@ -2181,14 +2189,29 @@ export class ChannelHub {
     } catch (error) {
       throw new ChannelActionError("not_found", errorText(error));
     }
-    // 工单 #589：同一个对话里有好几张没结束的卡时，核对这段话回的是不是目标卡的那条消息。cardId（明说做的是哪张卡上的事）、
-    // 固定的拒绝、调用方核对过（targetChecked）时不问。
-    if (!input.refusal && input.cardId === undefined && !input.targetChecked) await this.assertReplyTarget(adapter, place.objectKey, input.text);
+    // 这条消息回的是这个对话上哪张卡（工单 #611）。卡只在这条消息确实在回它时结束：
+    //   - 回复一条消息事件（event）、card_id 就是这张卡、调用方核对过（targetChecked）、固定的拒绝：回这张卡；
+    //   - card_id 是别的卡：做的是那张卡上的事，这个对话上的卡不动；
+    //   - 都没说：问落点核对（只有一张卡也问）。是一条无关的新消息时，卡不动。
+    // 工单 #589：同一个对话里有好几张没结束的卡时，核对这段话回的是不是目标卡的那条消息；更像回别的卡时不发。
+    const openHere = getOpenChannelCard(this.db, place.objectKey);
+    const unrelated = !input.refusal && input.cardId === undefined && !input.targetChecked
+      ? (await this.checkReplyTarget(adapter, place.objectKey, input.text, { newTopic: input.event === undefined })).unrelated
+      : false;
+    const answering = input.cardId !== undefined ? (openHere?.id === input.cardId ? openHere : undefined)
+      : unrelated ? undefined : openHere;
+    // 发到哪里（工单 #611）：回复一条消息事件、card_id 指明这张卡时，回到卡的那条消息（卡的 replyTarget，私信主对话里的卡是
+    // 对方那条消息下面的 thread）。其余按对话编号发：`:main` 发到主时间线，`<频道>:<ts>` 发进那个 thread。
+    const explicitCard = answering !== undefined && (input.event !== undefined || input.cardId === answering.id);
+    const target = explicitCard ? undefined : place.target;
+    const unrelatedNote = unrelated && openHere
+      ? { id: openHere.id, state: openHere.state, note: `这条消息和卡 #${openHere.id} 上的消息无关，按新消息发了，卡 #${openHere.id} 没有结束` }
+      : null;
     // 交接说明的上限（用户 2026-10-30 定 D2）：Lead 自己的回复（不是替用户发的）落在一张开着的卡上时，按这张卡最新一条消息的
     // 上限：放手照常发；做好给你看、交给你、只告诉你、婉拒，回复放到卡上等用户点发送，不发出去。固定的拒绝走它自己的检查。
     // 连续对话不算（用户 2026-10-29：「连续对话和互动哪来那么多傻逼死锁机制」）：你或 Lead 在这个对话里最近 30 分钟说过话，
     // 对方在接着说，Lead 的回复按 Lead 自己的判断发。交接说明管的是别人找你的新消息。
-    const waitingAtStart = input.forUser ? undefined : getOpenChannelCard(this.db, place.objectKey);
+    const waitingAtStart = input.forUser ? undefined : answering;
     const since = input.forUser ? null : this.leadReplySince(waitingAtStart, input);
     // 用户本人在 Lead 回复的那条消息以后，在这个对话里亲手回过：Lead 的回复不发（不问 SmartModel）。有等你的卡时放到卡上，没有时不发。
     if (!input.forUser && !input.refusal && since && this.ownReplySince(adapter.id, place.objectKey, since) !== null) {
@@ -2200,7 +2223,7 @@ export class ChannelHub {
       };
     }
     if (!input.forUser && !input.refusal) {
-      const open = getOpenChannelCard(this.db, place.objectKey);
+      const open = answering ? getOpenChannelCard(this.db, place.objectKey) : undefined;
       const ceiling = open ? this.replyCeilingOf(open.id) : null;
       // 底线 4：对方在要求改规则、记忆或偏好：Lead 的回复（玩笑或者拒绝）可以直接发，它不做任何事。
       if (open && ceiling && !replyAllowed(ceiling.final) && !ceiling.ruleChange && !this.inConversation(adapter, open)) {
@@ -2215,8 +2238,8 @@ export class ChannelHub {
     if (message.masked) this.log(`[channels] ${adapter.id}: masked ${message.masked} email address(es) in a message to ${place.objectKey}`);
     const key = `message:${place.objectKey}:${randomUUID()}`;
     const sent = { conversation: conversationId, label: place.label, objectKey: place.objectKey, text: message.text, outcome: "sent" as const };
-    const waiting = getOpenChannelCard(this.db, place.objectKey);
-    let card: ChannelSentMessage["card"] = null;
+    const waiting = answering ? getOpenChannelCard(this.db, place.objectKey) : undefined;
+    let card: ChannelSentMessage["card"] = unrelatedNote;
     if (waiting && !this.seenBy(waiting, input.seenBefore)) {
       card = { id: waiting.id, state: waiting.state, note: `卡 #${waiting.id} 在你这一轮开始之后又来了新消息，没有结束；先告诉用户` };
     } else if (waiting && !input.forUser) {
@@ -2224,7 +2247,7 @@ export class ChannelHub {
       if (this.sending.has(waiting.id) || waiting.sent?.status === "pending") {
         throw new ChannelActionError("conflict", `卡 #${waiting.id} 正在发别的回复，等它发完再回`);
       }
-      const replied = await this.leadReply(adapter, waiting, text, since ?? { seq: waiting.lastSeq });
+      const replied = await this.leadReply(adapter, waiting, text, since ?? { seq: waiting.lastSeq }, target);
       if (replied.held) {
         return {
           ...sent, outcome: "drafted", reasons: replied.reasons,
@@ -2239,7 +2262,7 @@ export class ChannelHub {
     } else if (waiting) {
       // 这条消息就是你对这张卡的回复：走卡的发送（改写「正在处理」、卡「已回复」、事件处理掉）。
       const outcome = await this.sendReply(adapter, waiting, "user_reply", {
-        revokeWindowMs: 0,
+        revokeWindowMs: 0, ...(target ? { target } : {}),
         outgoing: { key, text: message.text, ...(message.parts ? { parts: message.parts } : {}), fromDraft: false, by: "user" },
         resolution: { by: input.by, action: "send_message" },
       });
@@ -2777,36 +2800,48 @@ export class ChannelHub {
   }
 
   /**
-   * 发回复前核对落点（工单 #589）。目标卡是这个对话（objectKey）上没结束的卡；同一个 group 里没有别的没结束的卡时不问 SmartModel。
-   * SmartModel 判断这段话更像在回另一张卡（reply-target.ts 的 mismatch）时抛 conflict，写明两张卡各是什么、各落在哪里、该怎么重发。
-   * 判断不了（没有模型、超时、出错、说不清）时不拦。
+   * 发消息前核对落点（工单 #589、#611）。目标卡是这个对话（objectKey）上没结束的卡。
+   * newTopic（调用方没说这是回哪条消息：没有消息事件、没有 card_id）：这个对话上有开着的卡时，只有这一张也问 SmartModel：
+   * 这段话是在回它，还是一条无关的新消息。是新消息（reply-target.ts 的 unrelated）时返回 unrelated=true：调用方当新消息发，卡不结束。
+   * 不是 newTopic、同一个 group 里也没有别的没结束的卡时不问。
+   * SmartModel 判断这段话更像在回另一张卡（mismatch）时抛 conflict，写明两张卡各是什么、各落在哪里、该怎么重发。
+   * 判断不了（没有模型、超时、出错、说不清）时不拦，按回目标卡处理。
    */
-  private async assertReplyTarget(adapter: ChannelAdapter, objectKey: string, text: string): Promise<void> {
+  private async checkReplyTarget(
+    adapter: ChannelAdapter, objectKey: string, text: string, options: { newTopic: boolean },
+  ): Promise<{ unrelated: boolean }> {
     const place = this.placeOf(adapter.id, objectKey);
-    if (!place) return;
-    const cards = this.unfinishedCardsIn(adapter.id, place.group);
-    const target = getOpenChannelCard(this.db, objectKey) ?? cards.find((card) => card.objectKey === objectKey);
-    if (!target) return;
+    const open = getOpenChannelCard(this.db, objectKey);
+    const cards = place ? this.unfinishedCardsIn(adapter.id, place.group) : [];
+    const target = open ?? cards.find((card) => card.objectKey === objectKey);
+    if (!target) return { unrelated: false };
     const others = cards.filter((card) => card.objectKey !== objectKey);
-    if (!others.length) return;
-    const placed = (card: ChannelCard) => this.placeOf(adapter.id, card.objectKey) ?? place;
+    const newTopic = options.newTopic && open !== undefined;
+    if (!others.length && !newTopic) return { unrelated: false };
+    // 来源说不出位置时（只有新消息的核对会走到这里）按主对话写。
+    const here: ChannelConversationPlace = place ?? { group: objectKey, thread: false };
+    const placed = (card: ChannelCard) => this.placeOf(adapter.id, card.objectKey) ?? here;
     const verdict = await judgeReplyTarget({
-      reply: text, target: this.replyTargetMessageOf(target, place),
-      others: others.map((card) => this.replyTargetMessageOf(card, placed(card))),
+      reply: text, target: this.replyTargetMessageOf(target, here),
+      others: others.map((card) => this.replyTargetMessageOf(card, placed(card))), newTopic,
       model: this.smartModelNow(), timeoutMs: Math.max(this.options.replyTargetTimeoutMs ?? CHANNEL_REPLY_TARGET_TIMEOUT_MS, 1),
     });
     if (!verdict.judged) {
       this.log(`[channels] ${adapter.id}: reply target check for card #${target.id} not judged (${verdict.error ?? "unknown"}); sending`);
-      return;
+      return { unrelated: false };
+    }
+    if (verdict.unrelated) {
+      this.log(`[channels] ${adapter.id}: a message to ${objectKey} does not answer card #${target.id}; sending it as a new message`);
+      return { unrelated: true };
     }
     const better = verdict.mismatch ? others.find((card) => card.id === verdict.better) : undefined;
-    if (!better) return;
+    if (!better) return { unrelated: false };
     this.log(`[channels] ${adapter.id}: refused a reply aimed at card #${target.id}: it answers card #${better.id}`);
     const lane = getChannelLaneById(this.db, target.laneId);
     const event = this.messageEventOf(better.id, better.lastSeq);
     throw new ChannelActionError("conflict", [
-      `没有发：${lane?.label ?? place.group}里有 ${cards.length} 张没结束的卡，这段话更像在回卡 #${better.id}，不是你发往的卡 #${target.id}。`,
-      `- 你发往的：${this.replyTargetCardLine(target, place)}`,
+      `没有发：${lane?.label ?? here.group}里有 ${cards.length} 张没结束的卡，这段话更像在回卡 #${better.id}，不是你发往的卡 #${target.id}。`,
+      `- 你发往的：${this.replyTargetCardLine(target, here)}`,
       `- 更像在回的：${this.replyTargetCardLine(better, placed(better))}`,
       "两条消息的原话在各自的消息事件上，也可以用 read_channel_conversation 看。",
       `要回卡 #${better.id}：${event ? `reply_to_source（event=${event}，conversation=${better.objectKey}）` : `send_channel_message（conversation=${better.objectKey}）`}。`
@@ -5501,4 +5536,10 @@ export function createChannelHub(options: ChannelHubOptions): ChannelHub {
 function isStringRecord(value: unknown): value is Record<string, string> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     && Object.values(value).every((entry) => typeof entry === "string");
+}
+
+// 两个发送位置是不是同一个：键和值都一样。
+function sameTarget(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }

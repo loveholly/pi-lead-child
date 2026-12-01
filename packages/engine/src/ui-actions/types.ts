@@ -388,7 +388,7 @@ export interface ChannelMessageService {
   // 不能往这个来源里写的原因（例如用户关掉了「代你发消息」，ChannelAdapter.writesBlocked）。能写、或者说不出原因时是 null。
   blockedReason?(source: string): string | null;
   // 发一条。出错时抛带 code 的 ChannelActionError（not_found：对话找不到；outbound_failed；unavailable）。
-  // 这个对话里等你的卡跟着结束；cardId 是这条消息做的那张卡；seenBefore 是你这一轮开始的时间（engine 的 ChannelHub.sendMessage）。
+  // 这个对话里等你的卡，只在这条消息回它时结束（工单 #611）；cardId 是这条消息做的那张卡；seenBefore 是你这一轮开始的时间（engine 的 ChannelHub.sendMessage）。
   // forUser：你本人或者 Lead 在你这一轮里代你发。false 是 Lead 自己发的：Lead 判断，署名写 auto-reply，回复等你的卡时留撤回窗口；
   // event 是回复的那条消息事件。refusal：用固定的话拒绝（不是固定的话、授权表不让、外部客户或外部共享的对话时抛 invalid_action）。
   send(conversationId: string, input: {

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import { getChannelCard, listEvents, openDb, type Db } from "@pi-lead-child/store";
-import { ChannelHub, ChannelRegistry, createSlackChannelAdapter, type ChannelHubOptions } from "../src/index.js";
+import { CHANNEL_REPLY_TARGET_PURPOSE, ChannelHub, ChannelRegistry, createSlackChannelAdapter, type ChannelHubOptions } from "../src/index.js";
 import { agentTaskResult, cardIdOf, FakeAgentTaskDispatcher, FakeSlack, scriptedSmartModel, type ScriptedSmartModel } from "../testing/index.js";
 
 let db: Db;
@@ -131,6 +131,131 @@ describe("the external channel's outbound extension for Lead's replies", () => {
     const [text] = sentTexts("D0NINA");
     expect(text!.startsWith(AUTO)).toBe(true);
     expect(text).not.toContain(CONFIRMED);
+  });
+});
+
+// 工单 #611（重放 2026-12-01 的事，人名、文字和编号都换成了假的）：私信主对话里有一张没结束的卡（Nina 说的另一件事），
+// Lead 往这个私信的 `:main` 发一条新请求。以前系统把它当成回那张卡：消息进了那张卡的 thread，主对话里看不到，卡也被记成「已回复」。
+// 现在：往 `:main` 发的消息落在主时间线；只有这条消息确实在回那张卡（落点核对判定相关、card_id、消息事件）时卡才结束；
+// 只有一张卡也核对；card_id 指明这张卡、回复消息事件时照旧回在对方那条消息下面的 thread 里。
+describe("where a message to a conversation with one open card lands, and whether it ends the card (ticket #611)", () => {
+  const MAIN = "slack:D0NINA:main";
+  const REQUEST = "麻烦帮忙 review 一下 acme/x#137，周三前要合";
+  const threadOf = (channel: string) => slack.sent(channel).map((message) => message.thread_ts);
+  // 假的 SmartModel：要发的话里有 review 时是一条新消息，否则说不清（按回卡处理）。
+  const judged = (options: { fail?: boolean } = {}) => scriptedSmartModel({
+    answers: {
+      ask_kind: (state) => (messageOf(state).includes("上线") ? "progress" : "other"), target_repo: "acme/orders",
+      answered_message: (state) => ((state.split("The reply the assistant is about to send:\n")[1] ?? "").includes("review")
+        ? { new_topic: 0.9, message_1: 0.05, none: 0.05 } : { message_1: 0.85, new_topic: 0.05, none: 0.1 }),
+    },
+    ...(options.fail ? { failPurposes: [CHANNEL_REPLY_TARGET_PURPOSE] } : {}),
+  });
+  const ninaAsks = (channels: ChannelHub) => receive(channels, slack.dm("U0NINA", "orders#225 去掉旧的代理配置了，帮忙看下能不能合"));
+
+  it("sends a new, unrelated request to `:main` on the main timeline and leaves the card open", async () => {
+    const model = judged();
+    const channels = hub(model);
+    const nina = await ninaAsks(channels);
+    expect(getChannelCard(db, nina.cardId)!.replyTarget.thread_ts).toBeTruthy();
+    const sent = await channels.sendMessage(MAIN, { text: REQUEST, words: "assistant", by: "lead for user via turn:t1", forUser: true });
+    expect(sent).toMatchObject({
+      outcome: "sent", card: { id: nina.cardId, state: "open", note: expect.stringContaining(`卡 #${nina.cardId} 没有结束`) },
+    });
+    expect(sentTexts("D0NINA")).toEqual([expect.stringContaining(REQUEST)]);
+    expect(threadOf("D0NINA")).toEqual([undefined]);
+    expect(getChannelCard(db, nina.cardId)).toMatchObject({ state: "open", sent: null });
+    // 只有这一张卡也核对了一次。
+    expect(model.count(CHANNEL_REPLY_TARGET_PURPOSE)).toBe(1);
+    const state = model.calls.find((call) => call.purpose === CHANNEL_REPLY_TARGET_PURPOSE)!;
+    expect(state.state).toContain("orders#225 去掉旧的代理配置");
+  });
+
+  it("does the same for Lead's own message outside the user's turn", async () => {
+    const channels = hub(judged());
+    const nina = await ninaAsks(channels);
+    const sent = await channels.sendMessage(MAIN, { text: REQUEST, words: "assistant", by: "lead", forUser: false });
+    expect(sent).toMatchObject({ outcome: "sent", card: { id: nina.cardId, state: "open" } });
+    expect(sentTexts("D0NINA")).toEqual([expect.stringContaining(AUTO)]);
+    expect(threadOf("D0NINA")).toEqual([undefined]);
+    expect(getChannelCard(db, nina.cardId)!.state).toBe("open");
+  });
+
+  it("ends the card when the message answers it, and still sends it to the main timeline of `:main`", async () => {
+    const channels = hub(judged());
+    const nina = await ninaAsks(channels);
+    const sent = await channels.sendMessage(MAIN, { text: "看了，可以合", words: "assistant", by: "lead for user via turn:t1", forUser: true });
+    expect(sent).toMatchObject({ outcome: "sent", card: { id: nina.cardId, state: "replied" } });
+    expect(threadOf("D0NINA")).toEqual([undefined]);
+  });
+
+  it("replies under the person's message and ends the card when card_id names this card, without asking", async () => {
+    const model = judged();
+    const channels = hub(model);
+    const nina = await ninaAsks(channels);
+    const thread = getChannelCard(db, nina.cardId)!.replyTarget.thread_ts;
+    const sent = await channels.sendMessage(MAIN, {
+      text: REQUEST, words: "assistant", by: "lead for user via turn:t1", forUser: true, cardId: nina.cardId,
+    });
+    expect(sent).toMatchObject({ outcome: "sent", card: { id: nina.cardId, state: "replied" } });
+    expect(threadOf("D0NINA")).toEqual([thread]);
+    expect(model.count(CHANNEL_REPLY_TARGET_PURPOSE)).toBe(0);
+  });
+
+  it("replies to a message event back in the thread of that message, without the new-message check", async () => {
+    const model = judged();
+    const channels = hub(model);
+    const nina = await ninaAsks(channels);
+    const thread = getChannelCard(db, nina.cardId)!.replyTarget.thread_ts;
+    const sent = await channels.sendMessage(MAIN, {
+      text: "review 过了，可以合", words: "assistant", by: "lead", forUser: false, event: messageEventOf(nina.cardId),
+    });
+    expect(sent).toMatchObject({ outcome: "auto_sent", card: { id: nina.cardId, state: "auto_replied" } });
+    expect(threadOf("D0NINA")).toEqual([thread]);
+    expect(model.count(CHANNEL_REPLY_TARGET_PURPOSE)).toBe(0);
+  });
+
+  it("sends a message to `<channel>:<ts>` into that thread, as before", async () => {
+    const channels = hub(judged());
+    const root = slack.dm("U0NINA", "看一下这个");
+    const nina = await receive(channels, root);
+    const thread = getChannelCard(db, nina.cardId)!.replyTarget.thread_ts!;
+    await channels.sendMessage(`slack:D0NINA:${thread}`, { text: "在 thread 里回。", words: "assistant", by: "lead for user via turn:t1", forUser: true });
+    expect(threadOf("D0NINA")).toEqual([thread]);
+  });
+
+  it("treats the message as the answer when the check cannot be answered", async () => {
+    const channels = hub(judged({ fail: true }));
+    const nina = await ninaAsks(channels);
+    const sent = await channels.sendMessage(MAIN, { text: REQUEST, words: "assistant", by: "lead for user via turn:t1", forUser: true });
+    expect(sent).toMatchObject({ card: { id: nina.cardId, state: "replied" } });
+    expect(threadOf("D0NINA")).toEqual([undefined]);
+  });
+
+  it("keeps the main-timeline target when the first send fails and the system retries it", async () => {
+    const channels = hub(judged());
+    const nina = await ninaAsks(channels);
+    slack.failNext("chat.postMessage", "connection reset");
+    await expect(channels.sendMessage(MAIN, { text: "看了，可以合", words: "assistant", by: "lead for user via turn:t1", forUser: true }))
+      .rejects.toMatchObject({ code: "outbound_failed" });
+    clock = new Date(clock.getTime() + 60_000);
+    await channels.tick();
+    await channels.idle();
+    expect(getChannelCard(db, nina.cardId)).toMatchObject({ state: "replied" });
+    expect(threadOf("D0NINA")).toEqual([undefined]);
+  });
+
+  it("removes 「正在处理」 from the thread when a message to `:main` ends the card", async () => {
+    const channels = hub(judged());
+    const ethan = await receive(channels, slack.dm("U0ETHAN", "orders 今天上线了吗？"));
+    await channels.leadDispatch(messageEventOf(ethan.cardId), { summary: "查 orders 今天有没有上线", intent: "progress" });
+    await channels.idle();
+    expect(sentTexts("D0ETHAN")).toHaveLength(1);
+    await channels.sendMessage("slack:D0ETHAN:main", { text: "已经上线了。", words: "assistant", by: "lead for user via turn:t1", forUser: true });
+    await channels.idle();
+    expect(sentTexts("D0ETHAN")).toEqual([expect.stringMatching(/已经上线了。$/u)]);
+    expect(threadOf("D0ETHAN")).toEqual([undefined]);
+    expect(getChannelCard(db, ethan.cardId)!.state).toBe("replied");
   });
 });
 

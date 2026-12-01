@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
-import { getChannelLane, listEvents, openDb, saveNote, type Db, type EventRecord } from "@pi-lead-child/store";
+import { getChannelLane, getOpenChannelCard, listEvents, openDb, saveNote, type Db, type EventRecord } from "@pi-lead-child/store";
 import { ChannelHub, ChannelRegistry, createSlackChannelAdapter, type ChannelHubOptions, type SmartModel } from "../src/index.js";
 import { cardIdOf, FakeAgentTaskDispatcher, FakeSlack, scriptedSmartModel } from "../testing/index.js";
 
@@ -397,7 +397,10 @@ describe("a DM where the replies are in threads (2026-11-02)", () => {
     const root = slack.dm("U0ETHAN", "Is the staging deploy done?");
     await deliver(channels, root);
     pass(MINUTE);
-    await channels.sendMessage("slack:D0ETHAN:main", { text: "Not yet, which branch do you need?", words: "user", by: "user", forUser: true });
+    // 回在那条消息下面的 thread 里：card_id 指明卡（工单 #611：不指明时往 `:main` 发的消息落在主时间线）。
+    await channels.sendMessage("slack:D0ETHAN:main", {
+      text: "Not yet, which branch do you need?", words: "user", by: "user", forUser: true, cardId: getOpenChannelCard(db, "slack:D0ETHAN:main")!.id,
+    });
     await deliver(channels, slack.echoOf(slack.sent("D0ETHAN").at(-1)!));
     pass(MINUTE);
     await deliver(channels, slack.dm("U0ETHAN", "release/2.4", { thread: tsOf(root) }));
@@ -419,7 +422,9 @@ describe("a DM where the replies are in threads (2026-11-02)", () => {
     const channels = hub();
     await deliver(channels, slack.dm("U0ETHAN", "Is the staging deploy done?"));
     pass(MINUTE);
-    await channels.sendMessage("slack:D0ETHAN:main", { text: "**Not yet.** Which branch?", words: "assistant", by: "lead", forUser: false });
+    await channels.sendMessage("slack:D0ETHAN:main", {
+      text: "**Not yet.** Which branch?", words: "assistant", by: "lead", forUser: false, cardId: getOpenChannelCard(db, "slack:D0ETHAN:main")!.id,
+    });
     const sent = slack.sent("D0ETHAN").at(-1)!;
     expect(sent.text).toContain("*Not yet.* Which branch?");
     await deliver(channels, slack.echoOf(sent));

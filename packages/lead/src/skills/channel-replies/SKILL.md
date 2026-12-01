@@ -61,7 +61,7 @@ description: 处理外部通道（例如 Slack）的消息之前读：交给你�
   - 找对话：回复卡上的人用 reply_to_source（event 填那条消息事件）；别的用 find_channel_conversations 按人名或频道名找。同名的人有好几个时先问用户。
   - 发：send_channel_message。words=user：text 是用户逐字给的原话，原样发，不加署名；words=assistant：text 是你组织的话，系统加「confirmed by 用户」的署名。
   - 转告用户口述的事（「告诉 Rikki 去 X 里加 Y」）：位置、名字、数字、步骤照用户说的写，用户没说的不加。你认为用户说错了（例如那个设置不在他说的页面），先在会话里指出、问一句，用户确认后再发。不要改了再发，也不要发了再说。
-  - 这个对话里有等用户的卡时，卡跟着结束，不用再处理它。
+  - 这个对话里有等用户的卡时，系统核对这条消息是不是在回那张卡：是回它，卡跟着结束；是另一件事的新消息，照常发在主时间线，卡不结束（结果里的 card.note 写明），那张卡照常处理。
   - 对话还有没结束的卡、用户要你照卡上的草稿回时，也可以用 perform_action 的 channel_card send_draft。
   - 发完告诉用户发了什么、发给了谁。
 - 用户让你回表情（「给李雷最后一条加个 ✅」）：react_channel_message，表情写来源里的名字（✅ 是 white_check_mark，👍 是 +1）。

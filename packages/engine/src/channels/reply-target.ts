@@ -1,9 +1,11 @@
-// 回复的落点核对（工单 #589）：同一个对话（同一个私信或频道，含主对话和各个 thread）里有不止一张没结束的卡时，
-// 发回复前问一次 SmartModel（purpose channel_reply_target）：这段回复回答的是哪一条消息？
+// 回复的落点核对（工单 #589、#611）：往有没结束的卡的对话里发消息以前，问一次 SmartModel（purpose channel_reply_target）：
+// 这段话回答的是哪一条消息，还是一条和它们都无关的新消息？
 //   - 选中的是另一张卡的消息，而且明显比目标卡的那条更像（mismatch）：hub 不发，告诉调用方该用哪张卡；
-//   - 选中的是目标卡、说不清（none）、SmartModel 不可用、超时或出错：照常发（判断不了时不拦）。
-// 只有一张卡时 hub 不问。送出去的文字先脱敏再截断。这里不出现任何具体来源的名字。
+//   - 选中的是「新消息」（new_topic），而且明显比目标卡的那条更像（unrelated）：hub 当新消息发，目标卡不结束；
+//   - 选中的是目标卡、说不清（none）、SmartModel 不可用、超时或出错：照常当作回目标卡（判断不了时不拦）。
+// 只有一张卡时也问（工单 #611），这时只比较「回这条」和「新消息」。送出去的文字先脱敏再截断。这里不出现任何具体来源的名字。
 // 起因：2026-11-27 同一个私信里主对话一张卡、thread 一张卡，回 thread 里 PR 的话发进了主对话那条消息下面的 thread。
+// 2026-12-01 往私信主对话发的一条新请求，被当成回那里唯一一张卡，进了那张卡的 thread，卡也被误关。
 import { redactAndCap } from "@pi-lead-child/protocol";
 import { errorText, raceAbort } from "../smart-model/deadline.js";
 import { SmartModelBackendError, type ChoiceQuestion, type SmartModel } from "../smart-model/types.js";
@@ -18,6 +20,8 @@ export const CHANNEL_REPLY_TARGET_MAX_MESSAGES = 5;
 const TEXT_MAX = 800;
 const REPLY_MAX = 1_500;
 export const REPLY_TARGET_NONE = "none";
+/** 和这些消息都无关的新消息（只在调用方允许时出现）。 */
+export const REPLY_TARGET_NEW_TOPIC = "new_topic";
 
 /** 一张卡上对方最新的一条消息：在哪里（主对话还是 thread）、谁、什么时候、原话。 */
 export interface ReplyTargetMessage {
@@ -33,6 +37,8 @@ export interface ReplyTargetVerdict {
   judged: boolean;
   // true：回复更像在回 better 那张卡，不像在回目标卡。
   mismatch: boolean;
+  // true：这段话是一条新消息，和这些消息都无关（只在 newTopic 时可能是 true）。
+  unrelated: boolean;
   // SmartModel 选中的卡；选 none 或者没问成时是 null。
   chosen: number | null;
   better: number | null;
@@ -54,18 +60,34 @@ export function replyTargetMessages(target: ReplyTargetMessage, others: readonly
   return [target, ...kept].sort((a, b) => (a.at ?? "").localeCompare(b.at ?? "") || a.cardId - b.cardId);
 }
 
-export function channelReplyTargetQuestion(messages: readonly ReplyTargetMessage[]): { answered_message: ChoiceQuestion } {
-  const options = [...messages.map((_message, index) => optionOf(index)), REPLY_TARGET_NONE];
+/**
+ * newTopic：多一个选项「新消息」（和这些消息都无关）。放在最前面：没有脚本的假模型、只给选中项的后端缺省落在 none 上，按回复处理。
+ */
+export function channelReplyTargetQuestion(
+  messages: readonly ReplyTargetMessage[], options: { newTopic?: boolean } = {},
+): { answered_message: ChoiceQuestion } {
+  const choices = [
+    ...(options.newTopic ? [REPLY_TARGET_NEW_TOPIC] : []), ...messages.map((_message, index) => optionOf(index)), REPLY_TARGET_NONE,
+  ];
   const descriptions: Record<string, string> = Object.fromEntries(messages.map((message, index) => [
     optionOf(index), `the message in ${message.where}${message.at ? ` at ${message.at}` : ""}`,
   ]));
-  descriptions[REPLY_TARGET_NONE] = "the reply does not answer any one of them in particular, or fits more than one about equally";
+  descriptions[REPLY_TARGET_NONE] = messages.length > 1
+    ? "the reply does not answer any one of them in particular, or fits more than one about equally"
+    : "it is not clear whether the reply answers this message";
+  if (options.newTopic) {
+    descriptions[REPLY_TARGET_NEW_TOPIC] = "the text is a new message about a different subject (a new request, question or notice); "
+      + "it does not answer or respond to any of these messages";
+  }
+  const several = messages.length > 1;
   return {
     answered_message: {
       type: "choice",
-      prompt: "The user's assistant is about to send the reply below to a person who left several separate messages in the same "
-        + "conversation (the main conversation and its threads). Which one of those messages does the reply answer or respond to?",
-      options,
+      prompt: `The user's assistant is about to send the text below to a person who left ${several ? "several separate messages" : "a message"} `
+        + `in the same conversation${several ? " (the main conversation and its threads)" : ""} that ${several ? "are" : "is"} still waiting for an answer. `
+        + (several ? "Which one of those messages does the text answer or respond to?" : "Does the text answer or respond to that message?")
+        + (options.newTopic ? " Or is it a new message about something else?" : ""),
+      options: choices,
       descriptions,
     },
   };
@@ -80,25 +102,28 @@ export function channelReplyTargetState(messages: readonly ReplyTargetMessage[],
 }
 
 function notJudged(backend: string | null, error: string): ReplyTargetVerdict {
-  return { judged: false, mismatch: false, chosen: null, better: null, probabilities: null, backend, error };
+  return { judged: false, mismatch: false, unrelated: false, chosen: null, better: null, probabilities: null, backend, error };
 }
 
 /**
- * 问一次：这段回复回答的是哪一条消息。不抛错：问不成时 judged=false、mismatch=false（不拦）。
+ * 问一次：这段回复回答的是哪一条消息。不抛错：问不成时 judged=false、mismatch=false、unrelated=false（不拦，按回目标卡处理）。
  * mismatch 的规矩：最像的是另一张卡，它的概率至少 BLOCK，并且比目标卡的高出 MARGIN。后端只给选中项和置信度时，按置信度算选中项，别的算 0。
+ * newTopic：也问「是不是一条无关的新消息」。unrelated 的规矩一样：选中的是 new_topic，概率至少 BLOCK，并且比目标卡的高出 MARGIN。
+ * 只有目标卡一条消息时，只在 newTopic 时问。
  */
 export async function judgeReplyTarget(input: {
   reply: string; target: ReplyTargetMessage; others: readonly ReplyTargetMessage[]; model: SmartModel | null; timeoutMs?: number;
+  newTopic?: boolean;
 }): Promise<ReplyTargetVerdict> {
   const model = input.model;
   if (!model || model.backend === "none") return notJudged(null, "no smart model");
   const messages = replyTargetMessages(input.target, input.others);
-  if (messages.length < 2) return notJudged(model.backend, "only one message");
+  if (messages.length < 2 && !input.newTopic) return notJudged(model.backend, "only one message");
   const timeoutMs = Math.max(input.timeoutMs ?? CHANNEL_REPLY_TARGET_TIMEOUT_MS, 1);
   const signal = AbortSignal.timeout(timeoutMs);
   try {
     const decision = await raceAbort(
-      model.decide(channelReplyTargetState(messages, input.reply), channelReplyTargetQuestion(messages), {
+      model.decide(channelReplyTargetState(messages, input.reply), channelReplyTargetQuestion(messages, { newTopic: input.newTopic }), {
         purpose: CHANNEL_REPLY_TARGET_PURPOSE, timeoutMs, signal,
       }),
       signal,
@@ -119,10 +144,14 @@ export async function judgeReplyTarget(input: {
       .reduce<string | null>((top, option) => (top === null || probability(option) > probability(top) ? option : top), null);
     const mismatch = chosen !== null && chosen !== input.target.cardId && best !== null && best === answer.choice
       && probability(best) >= CHANNEL_REPLY_TARGET_BLOCK && probability(best) - probability(targetOption) >= CHANNEL_REPLY_TARGET_MARGIN;
+    const unrelated = Boolean(input.newTopic) && answer.choice === REPLY_TARGET_NEW_TOPIC
+      && probability(REPLY_TARGET_NEW_TOPIC) >= CHANNEL_REPLY_TARGET_BLOCK
+      && probability(REPLY_TARGET_NEW_TOPIC) - probability(targetOption) >= CHANNEL_REPLY_TARGET_MARGIN;
     const probabilities = Object.fromEntries([...messages.map((message, index) => [String(message.cardId), probability(optionOf(index))]),
-      [REPLY_TARGET_NONE, probability(REPLY_TARGET_NONE)]]);
+      [REPLY_TARGET_NONE, probability(REPLY_TARGET_NONE)],
+      ...(input.newTopic ? [[REPLY_TARGET_NEW_TOPIC, probability(REPLY_TARGET_NEW_TOPIC)]] : [])]);
     return {
-      judged: true, mismatch, chosen, better: mismatch ? chosen : null, probabilities, backend: decision.backend, error: null,
+      judged: true, mismatch, unrelated, chosen, better: mismatch ? chosen : null, probabilities, backend: decision.backend, error: null,
     };
   } catch (error) {
     const timedOut = signal.aborted || (error instanceof SmartModelBackendError && error.kind === "timeout");
