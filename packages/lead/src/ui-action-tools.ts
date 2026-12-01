@@ -197,9 +197,11 @@ const CONFIRM_TARGET_HINT = "同一个对话（主对话和各个 thread）里�
   + "更像在回另一张卡时不发，结果里写明两张卡各是什么、各落在哪里、该用哪张卡。按结果改了重发；你确认没回错，同样的参数加 confirm_target=true 重发。";
 // 工单 #611：往有卡的对话里发的新消息不自动算回那张卡。
 const SEND_TO_CARD_HINT = "对话里有等用户的卡时，系统发之前核对这条消息是不是在回那张卡（只有一张卡也核对）："
-  + "是回它，卡跟着结束（已回复）；是一条无关的新消息（例如另一件事的新请求），照常发，卡不结束，结果里的 card.note 写明。"
-  + "发到哪里只看 conversation：`:main` 发在主时间线，不进卡的 thread；`<频道>:<ts>` 发进那个 thread。"
-  + "要回卡上对方那条消息（回在它下面的 thread 里），用 reply_to_source，或者 card_id 填这张卡。";
+  + "明确判定在回它，卡跟着结束（已回复）；判定是无关的新消息（例如另一件事的新请求）、或者判断不了，照常当新消息发，卡不结束，"
+  + "结果里的 card.note 写明。发到哪里只看 conversation：`:main` 发在主时间线，不进卡的 thread；`<频道>:<ts>` 发进那个 thread。"
+  + "要回卡上对方那条消息（回在它下面的 thread 里、卡结束），用 reply_to_source，或者 card_id 填这张卡。"
+  + "结果里的 sent.landed 是这条消息实际落在的对话（conversation）和它的消息编号（ref）。"
+  + "接着上一条说的话（补充、更正、追问），conversation 填上一条返回的 landed.conversation，和它发在同一个地方。";
 const confirmTarget = Type.Optional(Type.Boolean({ description: "被回复落点的核对拦下以后，你确认这段话就是回这个对话的：true 时不再核对" }));
 
 /**

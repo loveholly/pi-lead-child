@@ -1,8 +1,9 @@
 // 回复的落点核对（工单 #589、#611）：往有没结束的卡的对话里发消息以前，问一次 SmartModel（purpose channel_reply_target）：
 // 这段话回答的是哪一条消息，还是一条和它们都无关的新消息？
 //   - 选中的是另一张卡的消息，而且明显比目标卡的那条更像（mismatch）：hub 不发，告诉调用方该用哪张卡；
-//   - 选中的是「新消息」（new_topic），而且明显比目标卡的那条更像（unrelated）：hub 当新消息发，目标卡不结束；
-//   - 选中的是目标卡、说不清（none）、SmartModel 不可用、超时或出错：照常当作回目标卡（判断不了时不拦）。
+//   - 调用方没说回哪张卡时（newTopic）：只有明确选中目标卡（answers：概率至少 BLOCK）时，hub 才当作回它、结束它。
+//     选中「新消息」（new_topic）、说不清（none）、SmartModel 不可用、超时或出错时，hub 当新消息发，目标卡不结束（工单 #611 返工）；
+//   - 调用方指明了回哪条消息（消息事件）时：选中的是目标卡、说不清、问不成，都照常发（判断不了时不拦）。
 // 只有一张卡时也问（工单 #611），这时只比较「回这条」和「新消息」。送出去的文字先脱敏再截断。这里不出现任何具体来源的名字。
 // 起因：2026-11-27 同一个私信里主对话一张卡、thread 一张卡，回 thread 里 PR 的话发进了主对话那条消息下面的 thread。
 // 2026-12-01 往私信主对话发的一条新请求，被当成回那里唯一一张卡，进了那张卡的 thread，卡也被误关。
@@ -39,6 +40,8 @@ export interface ReplyTargetVerdict {
   mismatch: boolean;
   // true：这段话是一条新消息，和这些消息都无关（只在 newTopic 时可能是 true）。
   unrelated: boolean;
+  // true：明确在回目标卡的那条消息：选中它，概率至少 BLOCK。
+  answers: boolean;
   // SmartModel 选中的卡；选 none 或者没问成时是 null。
   chosen: number | null;
   better: number | null;
@@ -102,7 +105,7 @@ export function channelReplyTargetState(messages: readonly ReplyTargetMessage[],
 }
 
 function notJudged(backend: string | null, error: string): ReplyTargetVerdict {
-  return { judged: false, mismatch: false, unrelated: false, chosen: null, better: null, probabilities: null, backend, error };
+  return { judged: false, mismatch: false, unrelated: false, answers: false, chosen: null, better: null, probabilities: null, backend, error };
 }
 
 /**
@@ -144,6 +147,7 @@ export async function judgeReplyTarget(input: {
       .reduce<string | null>((top, option) => (top === null || probability(option) > probability(top) ? option : top), null);
     const mismatch = chosen !== null && chosen !== input.target.cardId && best !== null && best === answer.choice
       && probability(best) >= CHANNEL_REPLY_TARGET_BLOCK && probability(best) - probability(targetOption) >= CHANNEL_REPLY_TARGET_MARGIN;
+    const answers = answer.choice === targetOption && probability(targetOption) >= CHANNEL_REPLY_TARGET_BLOCK;
     const unrelated = Boolean(input.newTopic) && answer.choice === REPLY_TARGET_NEW_TOPIC
       && probability(REPLY_TARGET_NEW_TOPIC) >= CHANNEL_REPLY_TARGET_BLOCK
       && probability(REPLY_TARGET_NEW_TOPIC) - probability(targetOption) >= CHANNEL_REPLY_TARGET_MARGIN;
@@ -151,7 +155,7 @@ export async function judgeReplyTarget(input: {
       [REPLY_TARGET_NONE, probability(REPLY_TARGET_NONE)],
       ...(input.newTopic ? [[REPLY_TARGET_NEW_TOPIC, probability(REPLY_TARGET_NEW_TOPIC)]] : [])]);
     return {
-      judged: true, mismatch, unrelated, chosen, better: mismatch ? chosen : null, probabilities, backend: decision.backend, error: null,
+      judged: true, mismatch, unrelated, answers, chosen, better: mismatch ? chosen : null, probabilities, backend: decision.backend, error: null,
     };
   } catch (error) {
     const timedOut = signal.aborted || (error instanceof SmartModelBackendError && error.kind === "timeout");

@@ -224,12 +224,67 @@ describe("where a message to a conversation with one open card lands, and whethe
     expect(threadOf("D0NINA")).toEqual([thread]);
   });
 
-  it("treats the message as the answer when the check cannot be answered", async () => {
+  // 返工（核查第 2 条）：判断不了时不结束卡。消息照常发到指定的对话，卡开着，card.note 写明原因和下一步。
+  it("sends to the main timeline and leaves the card open when the check cannot be answered", async () => {
     const channels = hub(judged({ fail: true }));
     const nina = await ninaAsks(channels);
-    const sent = await channels.sendMessage(MAIN, { text: REQUEST, words: "assistant", by: "lead for user via turn:t1", forUser: true });
-    expect(sent).toMatchObject({ card: { id: nina.cardId, state: "replied" } });
+    const sent = await channels.sendMessage(MAIN, { text: "看了，可以合", words: "assistant", by: "lead for user via turn:t1", forUser: true });
+    expect(sent).toMatchObject({
+      outcome: "sent",
+      card: { id: nina.cardId, state: "open", note: expect.stringContaining("落点核对没有结果") },
+    });
+    expect(sent.card!.note).toContain(`card_id 填 ${nina.cardId}`);
     expect(threadOf("D0NINA")).toEqual([undefined]);
+    expect(getChannelCard(db, nina.cardId)).toMatchObject({ state: "open", sent: null });
+  });
+
+  it("leaves the card open when the check says it cannot tell (none)", async () => {
+    const model = scriptedSmartModel({ answers: { answered_message: { none: 0.7, message_1: 0.2, new_topic: 0.1 } } });
+    const channels = hub(model);
+    const nina = await ninaAsks(channels);
+    const sent = await channels.sendMessage(MAIN, { text: "看了，可以合", words: "assistant", by: "lead", forUser: false });
+    expect(sent).toMatchObject({ outcome: "sent", card: { id: nina.cardId, state: "open", note: expect.stringContaining("没有明确判定") } });
+    expect(threadOf("D0NINA")).toEqual([undefined]);
+    expect(getChannelCard(db, nina.cardId)!.state).toBe("open");
+  });
+
+  it("leaves the card open when the answer to the card is too weak, and when new_topic misses the threshold", async () => {
+    for (const answer of [{ message_1: 0.5, none: 0.3, new_topic: 0.2 }, { new_topic: 0.5, message_1: 0.4, none: 0.1 }]) {
+      const channels = hub(scriptedSmartModel({ answers: { answered_message: answer } }));
+      const nina = await ninaAsks(channels);
+      await channels.sendMessage(MAIN, { text: "看了，可以合", words: "assistant", by: "lead for user via turn:t1", forUser: true });
+      expect(getChannelCard(db, nina.cardId)!.state).toBe("open");
+      await channels.act(nina.cardId, "dismiss", { by: "user" });
+    }
+    expect(threadOf("D0NINA")).toEqual([undefined, undefined]);
+  });
+
+  // 15:08–15:10 的现象：总结落进了卡的 thread，结果里没写落在哪里，更正又发到了主时间线。结果里写明实际落点，接着发到那里就在一起。
+  it("says where each message landed, so a follow-up sent there stays with it", async () => {
+    const channels = hub(judged());
+    const nina = await ninaAsks(channels);
+    const thread = getChannelCard(db, nina.cardId)!.replyTarget.thread_ts!;
+    const request = await channels.sendMessage(MAIN, { text: REQUEST, words: "assistant", by: "lead for user via turn:t1", forUser: true });
+    expect(request.landed).toEqual({ conversation: MAIN, ref: slack.sent("D0NINA")[0]!.ts });
+    const summary = await channels.sendMessage(MAIN, {
+      text: "总结：可以合", words: "assistant", by: "lead for user via turn:t1", forUser: true, cardId: nina.cardId,
+    });
+    expect(summary.landed).toEqual({ conversation: `slack:D0NINA:${thread}`, ref: slack.sent("D0NINA")[1]!.ts });
+    const correction = await channels.sendMessage(summary.landed!.conversation, {
+      text: "更正：周四再合", words: "assistant", by: "lead for user via turn:t1", forUser: true,
+    });
+    expect(correction.landed).toEqual({ conversation: `slack:D0NINA:${thread}`, ref: slack.sent("D0NINA")[2]!.ts });
+    expect(threadOf("D0NINA")).toEqual([undefined, thread, thread]);
+  });
+
+  it("says where Lead's own reply to a message event landed", async () => {
+    const channels = hub(judged());
+    const nina = await ninaAsks(channels);
+    const thread = getChannelCard(db, nina.cardId)!.replyTarget.thread_ts!;
+    const sent = await channels.sendMessage(MAIN, {
+      text: "review 过了，可以合", words: "assistant", by: "lead", forUser: false, event: messageEventOf(nina.cardId),
+    });
+    expect(sent.landed).toEqual({ conversation: `slack:D0NINA:${thread}`, ref: slack.sent("D0NINA")[0]!.ts });
   });
 
   it("keeps the main-timeline target when the first send fails and the system retries it", async () => {

@@ -51,12 +51,14 @@ describe("sending a message without a card", () => {
     const dm = await hub.sendMessage("slack:@U0OLIVER", { text: "就是之前给你演示的 demo", words: "user", forUser: true, by });
     expect(dm).toEqual({
       conversation: "slack:@U0OLIVER", label: "oliver.z的私信", objectKey: "slack:D0OLIVER:main", text: "就是之前给你演示的 demo", card: null,
-      outcome: "sent",
+      outcome: "sent", landed: { conversation: "slack:D0OLIVER:main", ref: slack.sent("D0OLIVER")[0]!.ts },
     });
     expect(slack.sent("D0OLIVER").map((message) => [message.text, message.thread_ts])).toEqual([["就是之前给你演示的 demo", undefined]]);
 
-    await hub.sendMessage("slack:C0PROJ:main", { text: "下午三点发版", words: "user", forUser: true, by });
-    await hub.sendMessage("slack:C0PROJ:1760000123.000100", { text: "收到", words: "user", forUser: true, by });
+    const main = await hub.sendMessage("slack:C0PROJ:main", { text: "下午三点发版", words: "user", forUser: true, by });
+    const inThread = await hub.sendMessage("slack:C0PROJ:1760000123.000100", { text: "收到", words: "user", forUser: true, by });
+    // 实际落点（工单 #611）：主对话和那个 thread。
+    expect([main.landed?.conversation, inThread.landed?.conversation]).toEqual(["slack:C0PROJ:main", "slack:C0PROJ:1760000123.000100"]);
     expect(slack.sent("C0PROJ").map((message) => [message.text, message.thread_ts])).toEqual([
       ["下午三点发版", undefined], ["收到", "1760000123.000100"],
     ]);

@@ -45,6 +45,8 @@ const DEFAULTS: Record<string, Scripted> = {
   rule_change: "none",
   // 第 8 版（issue 05）：对方没有要借你的权限。
   borrowed_access: 0.02,
+  // 回复的落点（reply-target.ts，工单 #589、#611）：只有一张卡时，这段话就是在回它；好几张时说不清。
+  answered_message: (state) => (state.includes("\n\nmessage_2 (") || state.startsWith("message_2 (") ? "none" : "message_1"),
 };
 
 export interface ScriptedSmartModel extends SmartModel {

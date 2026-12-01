@@ -2161,9 +2161,10 @@ export class ChannelHub {
    * 不冒充你确认过（统一消息事件 spec D9，工单 05）。邮箱先脱敏。
    * 每次一个新的幂等键（一次请求只发一条）。发不出去时抛 outbound_failed；对话编号不对、找不到时抛 not_found。
    * 卡只在这条消息确实在回它时结束（工单 #611）：这个对话里有等你的卡，并且这条消息回复它的消息事件（event）、cardId 就是它、
-   * 调用方核对过（targetChecked），或者落点核对没判定成无关的新消息时，这条消息就是你的回复（卡「已回复」）；
+   * 调用方核对过（targetChecked），或者落点核对明确判定在回它时，这条消息就是你的回复（卡「已回复」）；
    * 不在你这一轮里时是 Lead 自己的回复（leadReply）：Lead 判断，代你发，留撤回窗口，outcome 是 auto_sent。event 是 Lead 回复的消息事件。
-   * 落点核对判定是无关的新消息时，照常发，卡不动，card.note 写明。
+   * 落点核对判定是无关的新消息、说不清或问不成时，照常当新消息发，卡不动，card.note 写明（工单 #611 返工）。
+   * landed：消息实际落在的对话编号和消息编号，接着这条说的话发到那里。
    * 落点：event、cardId 指明这张卡时回到卡的那条消息（卡的 replyTarget）；其余按对话编号发，`:main` 是主时间线，不进卡的 thread。
    * cardId 是另一个对话里的卡时，这条消息做的是那张卡上的事（卡「已处理」，在对方的消息上回 ✅），这个对话上的卡不动。
    * seenBefore：你这一轮开始的时间（毫秒）。卡上最新的消息不早于它时，你说话时还没见过，卡不结束，card.note 写明。
@@ -2195,17 +2196,21 @@ export class ChannelHub {
     //   - 都没说：问落点核对（只有一张卡也问）。是一条无关的新消息时，卡不动。
     // 工单 #589：同一个对话里有好几张没结束的卡时，核对这段话回的是不是目标卡的那条消息；更像回别的卡时不发。
     const openHere = getOpenChannelCard(this.db, place.objectKey);
-    const unrelated = !input.refusal && input.cardId === undefined && !input.targetChecked
-      ? (await this.checkReplyTarget(adapter, place.objectKey, input.text, { newTopic: input.event === undefined })).unrelated
-      : false;
+    const checked = !input.refusal && input.cardId === undefined && !input.targetChecked
+      ? await this.checkReplyTarget(adapter, place.objectKey, input.text, { newTopic: input.event === undefined })
+      : { answers: true, why: null };
     const answering = input.cardId !== undefined ? (openHere?.id === input.cardId ? openHere : undefined)
-      : unrelated ? undefined : openHere;
+      : checked.answers ? openHere : undefined;
     // 发到哪里（工单 #611）：回复一条消息事件、card_id 指明这张卡时，回到卡的那条消息（卡的 replyTarget，私信主对话里的卡是
     // 对方那条消息下面的 thread）。其余按对话编号发：`:main` 发到主时间线，`<频道>:<ts>` 发进那个 thread。
     const explicitCard = answering !== undefined && (input.event !== undefined || input.cardId === answering.id);
     const target = explicitCard ? undefined : place.target;
-    const unrelatedNote = unrelated && openHere
-      ? { id: openHere.id, state: openHere.state, note: `这条消息和卡 #${openHere.id} 上的消息无关，按新消息发了，卡 #${openHere.id} 没有结束` }
+    const unrelatedNote = !checked.answers && checked.why && openHere
+      ? {
+        id: openHere.id, state: openHere.state,
+        note: `${checked.why}：按新消息发了，卡 #${openHere.id} 没有结束。这条就是回它的，用 mark_channel_card_handled 结束它；`
+          + `以后回它用 reply_to_source，或者 card_id 填 ${openHere.id}`,
+      }
       : null;
     // 交接说明的上限（用户 2026-10-30 定 D2）：Lead 自己的回复（不是替用户发的）落在一张开着的卡上时，按这张卡最新一条消息的
     // 上限：放手照常发；做好给你看、交给你、只告诉你、婉拒，回复放到卡上等用户点发送，不发出去。固定的拒绝走它自己的检查。
@@ -2255,8 +2260,9 @@ export class ChannelHub {
         };
       }
       this.log(`[channels] ${adapter.id}: Lead's own reply on card #${waiting.id}: auto_sent`);
+      const landed = this.landedOfCard(adapter, replied.card);
       return {
-        ...sent, text: replied.card.sent?.text ?? message.text, outcome: "auto_sent",
+        ...sent, text: replied.card.sent?.text ?? message.text, outcome: "auto_sent", ...(landed ? { landed } : {}),
         ...(replied.reasons.length ? { reasons: replied.reasons } : {}), card: { id: replied.card.id, state: replied.card.state },
       };
     } else if (waiting) {
@@ -2282,10 +2288,11 @@ export class ChannelHub {
         const after = getChannelCard(this.db, waiting.id)!;
         this.closePendingRequest(after, input.by);
         card = { id: after.id, state: after.state };
+        const landed = this.landedOfCard(adapter, after);
         if (input.cardId !== undefined && input.cardId !== waiting.id) {
-          return { ...sent, card: await this.handledBy(input.cardId, place.label, input) };
+          return { ...sent, ...(landed ? { landed } : {}), card: await this.handledBy(input.cardId, place.label, input) };
         }
-        return { ...sent, card };
+        return { ...sent, ...(landed ? { landed } : {}), card };
       }
       // 卡正在发别的回复：照常另发一条，卡不动。
     }
@@ -2299,7 +2306,25 @@ export class ChannelHub {
     if (outcome.status === "failed") throw new ChannelActionError("outbound_failed", `没有发出去：${outcome.error ?? "未知原因"}`);
     this.log(`[channels] ${adapter.id}: sent a message to ${place.objectKey} for the user (${input.by})`);
     if (input.cardId !== undefined && input.cardId !== waiting?.id) card = await this.handledBy(input.cardId, place.label, input);
-    return { ...sent, card };
+    const landed = this.landedOf(adapter, place.target, outcome.remoteRef);
+    return { ...sent, ...(landed ? { landed } : {}), card };
+  }
+
+  // 一条发出去的消息实际落在哪里（工单 #611）：来源说不出时没有。
+  private landedOf(
+    adapter: ChannelAdapter, target: Record<string, string>, remoteRef: Record<string, string> | null,
+  ): ChannelSentMessage["landed"] | undefined {
+    try {
+      return adapter.landingOf?.(target, remoteRef) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // 卡上那条回复实际落在哪里：这一次发出去了才有。改写的「正在处理」和卡的 replyTarget 在同一个地方。
+  private landedOfCard(adapter: ChannelAdapter, card: ChannelCard): ChannelSentMessage["landed"] | undefined {
+    if (card.sent?.status !== "sent") return undefined;
+    return this.landedOf(adapter, card.sent.target ?? card.replyTarget, card.sent.remoteRef);
   }
 
   /**
@@ -2801,23 +2826,24 @@ export class ChannelHub {
 
   /**
    * 发消息前核对落点（工单 #589、#611）。目标卡是这个对话（objectKey）上没结束的卡。
-   * newTopic（调用方没说这是回哪条消息：没有消息事件、没有 card_id）：这个对话上有开着的卡时，只有这一张也问 SmartModel：
-   * 这段话是在回它，还是一条无关的新消息。是新消息（reply-target.ts 的 unrelated）时返回 unrelated=true：调用方当新消息发，卡不结束。
-   * 不是 newTopic、同一个 group 里也没有别的没结束的卡时不问。
+   * newTopic（调用方没说这是回哪条消息：没有消息事件、没有 card_id）：这个对话上有开着的卡时，只有这一张也问 SmartModel。
+   * 只有明确判定在回这张卡（reply-target.ts 的 answers）时 answers 是 true；判定是无关的新消息、说不清、问不成（没有模型、超时、
+   * 出错）时都是 false，why 写明原因：调用方当新消息发，卡不结束（工单 #611 返工：判断不了时不结束卡）。
+   * 不是 newTopic（调用方指明了回哪条消息）时 answers 总是 true；同一个 group 里也没有别的没结束的卡时不问。
    * SmartModel 判断这段话更像在回另一张卡（mismatch）时抛 conflict，写明两张卡各是什么、各落在哪里、该怎么重发。
-   * 判断不了（没有模型、超时、出错、说不清）时不拦，按回目标卡处理。
+   * 问不成时不拦。
    */
   private async checkReplyTarget(
     adapter: ChannelAdapter, objectKey: string, text: string, options: { newTopic: boolean },
-  ): Promise<{ unrelated: boolean }> {
+  ): Promise<{ answers: boolean; why: string | null }> {
     const place = this.placeOf(adapter.id, objectKey);
     const open = getOpenChannelCard(this.db, objectKey);
     const cards = place ? this.unfinishedCardsIn(adapter.id, place.group) : [];
     const target = open ?? cards.find((card) => card.objectKey === objectKey);
-    if (!target) return { unrelated: false };
+    if (!target) return { answers: false, why: null };
     const others = cards.filter((card) => card.objectKey !== objectKey);
     const newTopic = options.newTopic && open !== undefined;
-    if (!others.length && !newTopic) return { unrelated: false };
+    if (!others.length && !newTopic) return { answers: true, why: null };
     // 来源说不出位置时（只有新消息的核对会走到这里）按主对话写。
     const here: ChannelConversationPlace = place ?? { group: objectKey, thread: false };
     const placed = (card: ChannelCard) => this.placeOf(adapter.id, card.objectKey) ?? here;
@@ -2828,14 +2854,18 @@ export class ChannelHub {
     });
     if (!verdict.judged) {
       this.log(`[channels] ${adapter.id}: reply target check for card #${target.id} not judged (${verdict.error ?? "unknown"}); sending`);
-      return { unrelated: false };
+      return newTopic ? { answers: false, why: `落点核对没有结果（${verdict.error ?? "原因不明"}）` } : { answers: true, why: null };
     }
     if (verdict.unrelated) {
       this.log(`[channels] ${adapter.id}: a message to ${objectKey} does not answer card #${target.id}; sending it as a new message`);
-      return { unrelated: true };
+      return { answers: false, why: "落点核对判定这是一条和它无关的新消息" };
     }
     const better = verdict.mismatch ? others.find((card) => card.id === verdict.better) : undefined;
-    if (!better) return { unrelated: false };
+    if (!better) {
+      if (!newTopic || verdict.answers) return { answers: true, why: null };
+      this.log(`[channels] ${adapter.id}: the check did not say a message to ${objectKey} answers card #${target.id}; sending it as a new message`);
+      return { answers: false, why: "落点核对没有明确判定这条消息在回它" };
+    }
     this.log(`[channels] ${adapter.id}: refused a reply aimed at card #${target.id}: it answers card #${better.id}`);
     const lane = getChannelLaneById(this.db, target.laneId);
     const event = this.messageEventOf(better.id, better.lastSeq);
