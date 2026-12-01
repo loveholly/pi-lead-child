@@ -149,13 +149,21 @@ function slackChunks(text: string, max: number): string[] {
   return chunks;
 }
 
+/** 带署名的消息的几部分：body 是 mrkdwn 的正文；markdown 有值时，正文用 Slack 的 markdown block 显示（见 slackMarkdownBody）。 */
+export type SlackDisclosureParts = { byline: string; body: string | null; markdown?: string | null };
+
 /**
- * 带署名的消息的 Block Kit（spec D8；用户 2026-10-21：署名像 Slack 的小号灰字）：署名放在 context block 里，
- * 正文按 3000 个字一段放在 section 里，照旧当 mrkdwn（和只发 text 时一样）。text 照样发，是通知和不显示 block 的客户端的退路。
+ * 带署名的消息的 Block Kit（spec D8；用户 2026-10-21：署名像 Slack 的小号灰字）：署名放在 context block 里。
+ * 正文有 markdown 时放进一个 markdown block，由 Slack 自己画表格这类 mrkdwn 画不了的结构；
+ * 否则按 3000 个字一段放在 section 里，照旧当 mrkdwn（和只发 text 时一样）。text 照样发，是通知和不显示 block 的客户端的退路。
  */
-export function slackDisclosureBlocks(parts: { byline: string; body: string | null }): Array<Record<string, unknown>> {
+export function slackDisclosureBlocks(parts: SlackDisclosureParts): Array<Record<string, unknown>> {
   const byline = escapeMrkdwn(parts.byline.replace(/\s+/g, " ").trim().slice(0, 300));
   const blocks: Array<Record<string, unknown>> = [{ type: "context", elements: [{ type: "mrkdwn", text: byline }] }];
+  if (parts.markdown?.trim()) {
+    blocks.push({ type: "markdown", text: parts.markdown });
+    return blocks;
+  }
   const body = parts.body?.trim() ? parts.body : null;
   if (body) {
     for (const chunk of slackChunks(body, SLACK_TEXT_OBJECT_MAX).slice(0, SLACK_MESSAGE_BLOCKS_MAX - 1)) {
@@ -165,6 +173,60 @@ export function slackDisclosureBlocks(parts: { byline: string; body: string | nu
   return blocks;
 }
 
+// markdown block 的上限（https://docs.slack.dev/reference/block-kit/blocks/markdown-block）：
+// "The cumulative limit for all `markdown` blocks in a single payload is 12,000 characters."
+export const SLACK_MARKDOWN_BLOCK_MAX = 12_000;
+
+// mrkdwn 表达不了、只有 markdown block 能画出来的块级结构（https://docs.slack.dev/messaging/formatting-message-text 里没有它们；
+// markdown block 的文档里有）。标题、引用、列表、代码块 mrkdwn 能近似地表达，不在这里。
+const MRKDWN_UNSUPPORTED_BLOCKS: ReadonlyArray<{ name: string; test: (line: string, next: string | undefined) => boolean }> = [
+  // 表格：表头一行加一行分隔线（| --- | :-: |）。
+  { name: "table", test: (line, next) => /^\s*\|.*\|\s*$/u.test(line) && next !== undefined && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/u.test(next) && next.includes("|") },
+  // 任务列表：- [ ] 和 - [x]，markdown block 画成勾选框。
+  { name: "task list", test: (line) => /^\s*[-*+]\s+\[[ xX]\]\s/u.test(line) },
+];
+
+/** 正文里有没有 mrkdwn 表达不了的结构（代码块里的不算）。有时返回第一种结构的名字。 */
+export function markdownNeedsSlackMarkdownBlock(markdown: string): string | null {
+  const lines = markdown.replace(/\r\n?/gu, "\n").split("\n");
+  let fenced = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (/^\s*```/u.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    const found = MRKDWN_UNSUPPORTED_BLOCKS.find((kind) => kind.test(line, lines[index + 1]));
+    if (found) return found.name;
+  }
+  return null;
+}
+
+/**
+ * 正文要不要用 markdown block，要的话给出它的文字（Slack 自己把标准 Markdown 换成能显示的样子）。
+ * 只有正文里有 mrkdwn 表达不了的结构时才用：普通的消息照旧走 mrkdwn，发出去的结果不变。
+ * 超过 markdown block 的上限（12,000 个字）时不用：降级成 mrkdwn，表格放进代码块，按 3000 个字一段分开发。
+ */
+export function slackMarkdownBody(markdown: string): string | null {
+  if (!markdownNeedsSlackMarkdownBlock(markdown)) return null;
+  const text = plainObjectLinks(markdown.replace(/\r\n?/gu, "\n")).trim();
+  return text && text.length <= SLACK_MARKDOWN_BLOCK_MAX ? text : null;
+}
+
+// 零宽空格：放在 *粗体* 这类标记的外侧。Slack 认标记时要求外侧是 ASCII 的空格、标点或者行首行尾；
+// 紧挨着汉字、全角标点、全角空格或 emoji（例如「*📊 过去 24 小时*（P75）」）时，标记会显示成字面的 *。外侧是 ASCII 时不加，结果和以前一样。
+const ZERO_WIDTH_SPACE = "\u200B";
+
+function paddedMarker(whole: string, offset: number, length: number, replacement: string): string {
+  // 只看码点：ASCII 以外的字（包括全角空格）都要加。
+  const needsPad = (char: string | undefined) => char !== undefined && char !== ZERO_WIDTH_SPACE && char.codePointAt(0)! > 0x7f;
+  // 一个 emoji 可能占两个 UTF-16 单位：按完整的字符看两边。
+  const before = Array.from(whole.slice(Math.max(0, offset - 2), offset)).at(-1);
+  const after = Array.from(whole.slice(offset + length, offset + length + 2))[0];
+  return `${needsPad(before) ? ZERO_WIDTH_SPACE : ""}${replacement}${needsPad(after) ? ZERO_WIDTH_SPACE : ""}`;
+}
+
 // 一行里不在行内代码中的部分换成 mrkdwn。顺序要紧：列表的「* 」先换成「• 」，单星号的斜体先换成 _x_，再换双星号的粗体。
 // 指向 App 里对象的链接（plc:card/N，P14.7）在 Slack 里打不开，先换成链接的文字。
 function slackInlineMrkdwn(text: string): string {
@@ -172,9 +234,12 @@ function slackInlineMrkdwn(text: string): string {
     if (index % 2 === 1) return part;
     return plainObjectLinks(part)
       .replace(/!?\[([^\]\n]+)\]\((\S+?)\)/gu, "<$2|$1>")
-      .replace(/(?<![*\w])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![*\w])/gu, "_$1_")
-      .replace(/(\*\*|__)(?!\s)(.+?)(?<!\s)\1/gu, "*$2*")
-      .replace(/~~(?!\s)(.+?)(?<!\s)~~/gu, "~$1~");
+      .replace(/(?<![*\w])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![*\w])/gu,
+        (match, inner: string, offset: number, whole: string) => paddedMarker(whole, offset, match.length, `_${inner}_`))
+      .replace(/(\*\*|__)(?!\s)(.+?)(?<!\s)\1/gu,
+        (match, _marker: string, inner: string, offset: number, whole: string) => paddedMarker(whole, offset, match.length, `*${inner}*`))
+      .replace(/~~(?!\s)(.+?)(?<!\s)~~/gu,
+        (match, inner: string, offset: number, whole: string) => paddedMarker(whole, offset, match.length, `~${inner}~`));
   }).join("");
 }
 
@@ -225,12 +290,19 @@ export function slackMrkdwnFromMarkdown(markdown: string): string {
 
 /**
  * 发到 Slack 的文字。带署名的是助手写的话（Lead 按 Markdown 写）：正文换成 mrkdwn，text 照署名和正文重拼。
+ * 正文里有表格这类 mrkdwn 表达不了的结构时，还带上原来的 Markdown，用 markdown block 显示（text 仍是 mrkdwn，做通知和退路）。
  * 不带署名的是用户的原话或者系统的固定的话，原样发（用户 2026-11-02）。卡和事件里留的还是 Markdown，界面照常显示。
+ * 发消息、回复（带 thread_ts 的发消息）和改写都用这里的结果。
  */
-function slackOutgoing(text: string, parts: ChannelOutboundRequest["parts"]): { text: string; parts?: { byline: string; body: string | null } } {
+export function slackOutgoing(text: string, parts: ChannelOutboundRequest["parts"]): { text: string; parts?: SlackDisclosureParts } {
   if (!parts) return { text };
-  const body = parts.body?.trim() ? slackMrkdwnFromMarkdown(parts.body) : null;
-  return { text: body ? `${parts.byline}\n${body}` : parts.byline, parts: { byline: parts.byline, body } };
+  const source = parts.body?.trim() ? parts.body : null;
+  const body = source ? slackMrkdwnFromMarkdown(source) : null;
+  const markdown = source ? slackMarkdownBody(source) : null;
+  return {
+    text: body ? `${parts.byline}\n${body}` : parts.byline,
+    parts: { byline: parts.byline, body, ...(markdown ? { markdown } : {}) },
+  };
 }
 
 /** 工作区里的一个人（users.list），把「@名字」换回提及时用。 */
@@ -1409,7 +1481,8 @@ export function createSlackChannelAdapter(options: SlackChannelOptions): Channel
     outgoing: ReturnType<typeof slackOutgoing>, context: ChannelAdapterContext,
   ): Promise<ReturnType<typeof slackOutgoing>> {
     const body = outgoing.parts?.body;
-    if (!outgoing.parts || !body?.includes("@")) return outgoing;
+    const markdown = outgoing.parts?.markdown ?? null;
+    if (!outgoing.parts || !(body?.includes("@") || markdown?.includes("@"))) return outgoing;
     let list: SlackPerson[];
     try {
       list = await directory(context);
@@ -1417,9 +1490,13 @@ export function createSlackChannelAdapter(options: SlackChannelOptions): Channel
       context.log(`users.list failed, @names stay plain text: ${errorText(error)}`);
       return outgoing;
     }
-    const linked = slackMentionsFromNames(body, list);
-    if (linked === body) return outgoing;
-    return { text: `${outgoing.parts.byline}\n${linked}`, parts: { byline: outgoing.parts.byline, body: linked } };
+    const linked = body ? slackMentionsFromNames(body, list) : body;
+    const linkedMarkdown = markdown ? slackMentionsFromNames(markdown, list) : markdown;
+    if (linked === body && linkedMarkdown === markdown) return outgoing;
+    return {
+      text: linked ? `${outgoing.parts.byline}\n${linked}` : outgoing.parts.byline,
+      parts: { byline: outgoing.parts.byline, body: linked ?? null, ...(linkedMarkdown ? { markdown: linkedMarkdown } : {}) },
+    };
   }
 
   async function membership(context: ChannelAdapterContext): Promise<SlackJoined[]> {
