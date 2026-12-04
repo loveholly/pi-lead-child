@@ -2525,9 +2525,10 @@ export class ChannelHub {
     // Lead 自己回的（不是用户这一轮）、这张卡派了活还没交回：表情回上了，卡等结果交回再结束（awaitingTask）。
     const task = input.by === "lead" ? this.awaitingTask(waiting.id) : null;
     if (task) return { ...reacted, card: { id: waiting.id, state: waiting.state, note: awaitingTaskNote(waiting.id, task) } };
-    // 要干活的卡（工单 #619）：Lead 回的表情（例如同事请 review 时先回 :eyes:）只是「收到」，不是「做完」。卡不结束，请求也不记成
+    // 要干活的卡（工单 #619）：Lead 自己回的表情（例如同事请 review 时先回 :eyes:）只是「收到」，不是「做完」。卡不结束，请求也不记成
     // 「回了表情」：留着等 Lead 派活、回复对方，或者用 record_disposition 写明理由。只记一笔「已知会」，当前局面照实写。
-    if (input.by.startsWith("lead") && this.pendingWork(waiting.id)) {
+    // 用户这一轮里明确让 Lead 回的（by 是 lead for user via turn:…）照旧结束卡：那是用户自己的决定，和用户亲手回一样。
+    if (input.by === "lead" && this.pendingWork(waiting.id)) {
       this.recordAcknowledged(adapter, waiting, input.by, input.emoji);
       return { ...reacted, card: { id: waiting.id, state: waiting.state, note: acknowledgedNote(waiting.id, input.emoji) } };
     }
