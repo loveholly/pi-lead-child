@@ -101,6 +101,16 @@ export function activeRuns(db: Db, workspaceId: number): number {
   ).get(workspaceId) as { n: number }).n;
 }
 
+// 这个工作区上还在跑、可能往分支上提交的 Run：核查员以外的（执行者、工单对话）。核查员只读分支、不提交，
+// 推送分支、开 PR、更新 PR 不用等它（#620：核查员在跑时交付后的 PR 更新被拒，PR 停在旧提交上）。
+// 合并和放弃要改 worktree，仍然看 activeRuns。
+export function activeWriterRuns(db: Db, workspaceId: number): number {
+  return (db.prepare(
+    `SELECT COUNT(*) AS n FROM runs WHERE workspace_id=? AND state IN ('starting','running','paused')
+       AND COALESCE(role, '') <> 'reviewer'`,
+  ).get(workspaceId) as { n: number }).n;
+}
+
 // worktree 还在（没有清理、目录也在）。
 export function worktreePresent(workspace: Workspace): boolean {
   return !["cleaned", "archived"].includes(workspace.state) && existsSync(workspace.path);

@@ -5761,6 +5761,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
           for (const id of sweep.opened) log(`auto PR: opened a draft PR for item #${id}`);
           for (const id of sweep.updated) log(`auto PR: updated the PR of item #${id}`);
           for (const id of sweep.failed) log(`auto PR: failed for item #${id}`);
+          for (const id of sweep.deferred) log(`auto PR: branch of item #${id} is busy, will retry`);
         })
         .catch((error: unknown) => log(`[poller] auto-pull-request failed: ${error instanceof Error ? error.message : String(error)}`))
         .finally(() => { autoPrSweepRunning = false; });
