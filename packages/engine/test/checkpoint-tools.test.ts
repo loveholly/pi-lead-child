@@ -12,7 +12,7 @@ import {
   createAgentToolHandlers,
 } from "../src/agent-tools/definitions.js";
 import type { CheckpointPolicyConfig } from "@pi-lead-child/core";
-import { createRun, updateRun } from "@pi-lead-child/store";
+import { createRun, OUTCOME_LIMITS, updateRun } from "@pi-lead-child/store";
 import { openDb, type Db } from "@pi-lead-child/store";
 import { getDecisionRequest } from "@pi-lead-child/store";
 import { getItem, transition } from "@pi-lead-child/store";
@@ -750,5 +750,107 @@ describe("approval and decision tools", () => {
       allowCustom: true,
       options: [{ id: "canary", label: "Canary", description: "Start with 10%" }],
     });
+  });
+});
+
+// 工单 #579：执行者调 ticket_update 常因格式错误反复重试。上限写进说明和 schema，报错写清怎么改，
+// blocked 时的 outcome 被忽略，字符串化的 JSON 对象照样能用。
+describe("ticket_update format errors", () => {
+  function completedOutcome(summary = "Implemented the change.") {
+    return {
+      summary,
+      changes: [],
+      deliverables: [],
+      validations: [{ command: "npm test", outcome: "passed", exitCode: 0, summary: "passed", evidenceRef: null }],
+    };
+  }
+
+  it("states the summary limit in the description and as maxLength in the schema", () => {
+    const tool = AGENT_TOOL_DEFINITIONS.find((definition) => definition.name === "ticket_update")!;
+    const outcomeSchema = (tool.inputSchema as any).properties.checkpoint.properties.outcome;
+
+    expect(OUTCOME_LIMITS.summaryMaxLength).toBe(2_000);
+    expect(tool.description).toContain("at most 2000 characters");
+    expect(outcomeSchema.properties.summary).toMatchObject({ type: "string", maxLength: 2_000 });
+    expect(outcomeSchema.properties.summary.description).toContain("At most 2000 characters");
+    expect(outcomeSchema.properties.changes.items.properties.summary.maxLength)
+      .toBe(OUTCOME_LIMITS.changeSummaryMaxLength);
+    expect(outcomeSchema.properties.validations.items.properties.summary.maxLength)
+      .toBe(OUTCOME_LIMITS.validationSummaryMaxLength);
+    expect(outcomeSchema.properties.deliverables.items.properties.label.maxLength)
+      .toBe(OUTCOME_LIMITS.deliverableLabelMaxLength);
+  });
+
+  it("tells the executor about blocked outcomes and the JSON mistakes seen most often", () => {
+    const tool = AGENT_TOOL_DEFINITIONS.find((definition) => definition.name === "ticket_update")!;
+
+    expect(tool.description).toContain("with status='blocked' it is ignored");
+    expect(tool.description).toContain("not as strings");
+    expect(tool.description).toContain("one } too many");
+    expect(tool.description).toContain("\\' is invalid");
+  });
+
+  it("refuses a too long outcome summary with the limit and the actual length", async () => {
+    await expect(handlers().call("ticket_update", {
+      status: "review",
+      checkpoint: { ...checkpoint("Done", "completed"), outcome: completedOutcome("长".repeat(2_263)) },
+    })).rejects.toThrow("outcome.summary is too long: 2263 characters, the limit is 2000.");
+    expect(getItem(db, itemId)?.stage).toBe("active");
+  });
+
+  it("ignores an outcome sent with status='blocked' and says so in the result", async () => {
+    const result = await handlers().call("ticket_update", {
+      status: "blocked",
+      checkpoint: { ...checkpoint("Waiting for dependency", "blocked"), outcome: completedOutcome() },
+    }) as any;
+
+    expect(result).toMatchObject({ status: "blocked", note: expect.stringContaining("checkpoint.outcome was ignored") });
+    expect(getItem(db, itemId)?.stage).toBe("blocked");
+    expect((db.prepare("SELECT COUNT(*) AS n FROM outcome_snapshots").get() as any).n).toBe(0);
+  });
+
+  it("ignores even an invalid outcome sent with status='blocked'", async () => {
+    const result = await handlers().call("ticket_update", {
+      status: "blocked",
+      checkpoint: { ...checkpoint("Waiting for dependency", "blocked"), outcome: { summary: "x".repeat(5_000) } },
+    }) as any;
+
+    expect(result.note).toContain("checkpoint.outcome was ignored");
+    expect(getItem(db, itemId)?.stage).toBe("blocked");
+  });
+
+  it("adds no note to a blocked update without an outcome", async () => {
+    const result = await handlers().call("ticket_update", {
+      status: "blocked",
+      checkpoint: checkpoint("Waiting for dependency", "blocked"),
+    }) as any;
+
+    expect(result.note).toBeUndefined();
+  });
+
+  it("accepts a checkpoint and an outcome sent as stringified JSON objects", async () => {
+    const result = await handlers().call("ticket_update", {
+      status: "review",
+      checkpoint: JSON.stringify({
+        ...checkpoint("Done", "completed"),
+        outcome: JSON.stringify(completedOutcome("Implemented the change.")),
+      }),
+    }) as any;
+
+    expect(result.status).toBe("review");
+    expect((db.prepare("SELECT summary, completeness FROM outcome_snapshots WHERE id=?")
+      .get(result.outcome_snapshot_id))).toEqual({ summary: "Implemented the change.", completeness: "complete" });
+  });
+
+  it("says which format it wants when a checkpoint or outcome string is not a JSON object", async () => {
+    await expect(handlers().call("ticket_update", {
+      status: "review",
+      checkpoint: "done, all tests passed",
+    })).rejects.toThrow("checkpoint must be a JSON object like {\"summary\": \"...\"}, not a string.");
+    await expect(handlers().call("ticket_update", {
+      status: "review",
+      checkpoint: { ...checkpoint("Done", "completed"), outcome: "[1, 2]" },
+    })).rejects.toThrow("checkpoint.outcome must be a JSON object");
+    expect(getItem(db, itemId)?.stage).toBe("active");
   });
 });
