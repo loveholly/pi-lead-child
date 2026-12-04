@@ -28,7 +28,7 @@ import { abandonIsolatedWorkspace, contentMergedInto, integrateIsolatedWorkspace
 import { worktreeBaseBranch } from "./workspace-remote.js";
 import { checkPushAgainstOrigin } from "./push-guard.js";
 import {
-  activeRuns, deliveryFileHiddenReason, deliveryWorkspace, execFileAsync, firstLine, git, gitRun, hasGitSegment, latestDecision,
+  activeRuns, activeWriterRuns, deliveryFileHiddenReason, deliveryWorkspace, execFileAsync, firstLine, git, gitRun, hasGitSegment, latestDecision,
   NETWORK_TIMEOUT_MS, normalizeDeliveryPath, redact, uncommittedFileCount, workspaceHead, worktreePresent,
   type DeliveryFileStatus,
 } from "./delivery-source.js";
@@ -113,6 +113,15 @@ export class DeliveryError extends Error {
   constructor(readonly code: "not_found" | "invalid_request" | "unavailable" | "failed" | "stale", message: string) {
     super(message);
     this.name = "DeliveryError";
+  }
+}
+
+// 推送分支时，还有执行者或工单对话在这条分支上跑（#620）。不是失败：它结束以后再推就行。
+// 自动更新 PR 的轮询认它，记成「等分支空出来再推」，不记成失败（auto-pull-request.ts）。
+export class BranchBusyError extends DeliveryError {
+  constructor(message = "还有 agent 在这个分支上改代码，等它结束再推送。") {
+    super("unavailable", message);
+    this.name = "BranchBusyError";
   }
 }
 
@@ -645,15 +654,18 @@ function assertAsSeen(delivery: TicketDelivery, expected: DeliveryExpectation | 
 // 读交付要等 git。这段时间里 Lead 的 integrate_workspace、release_workspace 可能已经合并或放弃了它，返工可能已经开始。
 // 拿到这个工作区的锁（workspace.ts 的 withWorkspaceLock）以后、动手之前再查一次，不在过时的检查上验收或合并：
 // 合并、放弃自己也要等 git，锁保证查过的状态在动手时还是那样。
+// push：只推送分支（开 PR、更新 PR）。推送不改 worktree，只等会提交的 Run（执行者、工单对话），不等只读的核查员（#620）。
 function recheckBeforeActing(
-  db: Db, itemId: number, workspaceId: number, stages: readonly ItemStage[], stageReason: string,
+  db: Db, itemId: number, workspaceId: number, stages: readonly ItemStage[], stageReason: string, push = false,
 ): Item {
   const workspace = getWorkspace(db, workspaceId);
   if (!workspace || workspace.merge_status === "merged") throw new DeliveryError("unavailable", "改动已经合并。");
   if (abandonFinished(workspace)) throw new DeliveryError("unavailable", "改动已经放弃。");
   const item = getItem(db, itemId)!;
   if (!stages.includes(item.stage)) throw new DeliveryError("unavailable", stageReason);
-  if (activeRuns(db, workspaceId) > 0) {
+  if (push) {
+    if (activeWriterRuns(db, workspaceId) > 0) throw new BranchBusyError();
+  } else if (activeRuns(db, workspaceId) > 0) {
     throw new DeliveryError("unavailable", "还有 agent 在这个分支上工作，等它结束再操作。");
   }
   return item;
@@ -837,7 +849,7 @@ export async function openDeliveryPullRequest(
     const repo = workspace.repo_root!;
     const branch = workspace.branch!;
     const base = await pullRequestBase(repo, worktreeBaseBranch(db, workspace));
-    const item = recheckBeforeActing(db, itemId, workspace.id, ["review", "done"], "交付以后才能开 PR。");
+    const item = recheckBeforeActing(db, itemId, workspace.id, ["review", "done"], "交付以后才能开 PR。", true);
     await guardPush(db, itemId, workspace.id, repo, branch, delivery.workspace?.head ?? null, "open", input.actor);
     const push = await gitRun(["push", "origin", `refs/heads/${branch}:refs/heads/${branch}`], repo, {
       timeout: NETWORK_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
@@ -926,6 +938,20 @@ function lastPushedHead(db: Db, itemId: number, workspaceId: number): string | n
   return row?.head ?? null;
 }
 
+/**
+ * 已经开着的 PR 落后于分支：分支现在的提交不是系统最后一次推到 PR 上的那个（#620）。
+ * open_pr 看到它时推送更新，不再只报「已经开过 PR」。合并或放弃以后、分支上有没提交的文件时不算。
+ */
+export function pullRequestBehind(db: Db, itemId: number, delivery: TicketDelivery): boolean {
+  const view = delivery.workspace;
+  if (!view?.pullRequestUrl || !view.head) return false;
+  if (view.integration === "merged" || view.integration === "abandoned") return false;
+  if (view.uncommittedFiles > 0) return false;
+  const workspace = deliveryWorkspace(db, itemId);
+  if (!workspace) return false;
+  return lastPushedHead(db, itemId, workspace.id) !== view.head;
+}
+
 // git push 的报错里有用的那一行（第一行常常只是「To <远端地址>」）。
 function pushFailureLine(stderr: string): string {
   const line = stderr.split("\n").map((text) => text.trim()).find((text) => /^(!|error:|fatal:|remote:)/.test(text));
@@ -980,12 +1006,21 @@ async function pushReworkBranch(
 /**
  * 返工以后更新已经开着的 PR（用户 2026-10-26）：把分支上新的提交推到同一条远程分支，刷新 PR 描述。
  * 怎么推见 pushReworkBranch：快进，或者返工改写了历史时 --force-with-lease；远端被别人改过时不推，报错。
- * 只由系统调用（auto-pull-request.ts）。
+ * 系统在返工交付以后调用（auto-pull-request.ts）；open_pr 在已有 PR 落后于分支时也调用（#620），by 写是谁要推的。
  * 描述只在还是系统写的那份时刷新；维护者手改过就不动，bodyUpdated 是 false（2026-11-24）。
  */
 export async function updateDeliveryPullRequest(
-  db: Db, itemId: number, input: { reason: string; runner?: PullRequestRunner },
+  db: Db, itemId: number, input: { reason: string; runner?: PullRequestRunner; by?: PullRequestActor },
 ): Promise<TicketDelivery & { pullRequestUrl: string; bodyUpdated: boolean }> {
+  const by = input.by ?? { actor: "system" as const };
+  let turn: ReturnType<typeof activePairedUserTurn> | null = null;
+  if (by.actor === "lead" && by.sourceTurnId) {
+    try {
+      turn = activePairedUserTurn(db, by.sourceTurnId, "open_pr", "tickets:create");
+    } catch {
+      turn = null;
+    }
+  }
   return oneAtATime(itemId, async () => {
     const workspace = requireIsolated(db, itemId);
     const delivery = await ticketDelivery(db, itemId);
@@ -996,10 +1031,10 @@ export async function updateDeliveryPullRequest(
     }
     const repo = workspace.repo_root!;
     const branch = workspace.branch!;
-    recheckBeforeActing(db, itemId, workspace.id, ["review", "done"], "交付以后才能更新 PR。");
+    recheckBeforeActing(db, itemId, workspace.id, ["review", "done"], "交付以后才能更新 PR。", true);
     const head = delivery.workspace!.head;
     if (!head) throw new DeliveryError("unavailable", "找不到分支现在的提交。");
-    await guardPush(db, itemId, workspace.id, repo, branch, head, "update", "system");
+    await guardPush(db, itemId, workspace.id, repo, branch, head, "update", by.actor);
     const pushed = await pushReworkBranch(db, itemId, workspace.id, repo, branch, head);
     const runner = input.runner ?? defaultRunner;
     const viewed = await runner.gh(["pr", "view", url, "--json", "body", "--jq", ".body"], repo);
@@ -1017,11 +1052,13 @@ export async function updateDeliveryPullRequest(
       }
     }
     addActivity(db, {
-      itemId, actor: "system", kind: "decision",
+      itemId, actor: by.actor, kind: "decision",
+      ...(turn ? { sessionCursor: turn.id } : {}),
       payload: {
         decision: "workspace_pr_updated", workspaceId: workspace.id, branch, url, head, reason: input.reason,
         previousHead: pushed.previousHead, forced: pushed.forced, ...(pushed.alreadyThere ? { alreadyThere: true } : {}),
         ...(body !== null ? { bodySha256: bodyFingerprint(body) } : { bodyKept: true }),
+        ...(turn ? { onBehalfOf: "user", sourceTurnId: turn.id } : {}),
       },
     });
     return { ...(await ticketDelivery(db, itemId)), pullRequestUrl: url, bodyUpdated: body !== null };

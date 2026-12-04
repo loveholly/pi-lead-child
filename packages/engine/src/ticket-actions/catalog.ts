@@ -18,7 +18,9 @@ import { leadBudgetRaiseBlocker, reportLeadBudgetRaise } from "./budget-raise.js
 import { changeReviewer, reviewerInfo, suspendedReviewRuntime } from "../coordinator/change-reviewer.js";
 import { applyReviewAutomation } from "../coordinator/delegated-review.js";
 import { deliveryFileOpenBlocker, openDeliveryFile } from "../coordinator/delivery-open.js";
-import { abandonDelivery, mergeDelivery, openDeliveryPullRequest, type DeliveryExpectation } from "../coordinator/delivery.js";
+import {
+  abandonDelivery, mergeDelivery, openDeliveryPullRequest, pullRequestBehind, updateDeliveryPullRequest, type DeliveryExpectation,
+} from "../coordinator/delivery.js";
 import { autoPullRequestEnabled, setAutoPullRequest } from "../coordinator/auto-pull-request.js";
 import { createDispatcher } from "../coordinator/dispatch.js";
 import { warmRunWorkspaceFacts } from "../coordinator/workspace-policy.js";
@@ -798,21 +800,31 @@ export const TICKET_ACTIONS: TicketActionCatalog = {
   open_pr: {
     id: "open_pr", label: "开草稿 PR", area: "delivery", scope: "tickets:create",
     permission: "user_only", external: true, irreversible: false, ownerAction: null,
-    hint: "把隔离分支推到 origin，用 gh 开一个草稿 PR。在哪一轮都能开；读过外部内容的一轮（用户本人这一轮除外）会被拒绝，改发确认卡。工单要已经交付（review 或 done），分支上要有提交。",
+    hint: "把隔离分支推到 origin，用 gh 开一个草稿 PR；已经开过 PR、PR 落后于分支时，把分支新的提交推到这个 PR。"
+      + "在哪一轮都能做；读过外部内容的一轮（用户本人这一轮除外）会被拒绝，改发确认卡。工单要已经交付（review 或 done），分支上要有提交。",
     defaultReason: "用户在工单详情里点了「开 PR」",
-    available: async (_item, env) => {
-      const { openPullRequest } = (await env.delivery()).actions;
-      return openPullRequest.available ? AVAILABLE : unavailable(openPullRequest.reason ?? "现在不能开 PR。");
+    available: async (item, env) => {
+      const delivery = await env.delivery();
+      const { openPullRequest } = delivery.actions;
+      if (openPullRequest.available) return AVAILABLE;
+      // 已经开过 PR：PR 落后于分支时推送更新（#620），不只报「已经开过 PR」。
+      if (pullRequestBehind(env.db, item.id, delivery)) return AVAILABLE;
+      if (delivery.workspace?.pullRequestUrl) return unavailable(`已经开过 PR，PR 已经是分支最新的提交：${delivery.workspace.pullRequestUrl}`);
+      return unavailable(openPullRequest.reason ?? "现在不能开 PR。");
     },
     run: async ({ db, env, item, input, by, reason }) => {
       const expected = expectation(input);
+      const actor = by.actor === "lead"
+        ? { actor: "lead" as const, sourceTurnId: by.onBehalfOf?.sourceTurnId ?? null }
+        : { actor: "user" as const };
+      const runner = env.pullRequestRunner ? { runner: env.pullRequestRunner } : {};
+      const current = await env.delivery();
+      if (current.workspace?.pullRequestUrl && pullRequestBehind(db, item.id, current)) {
+        const { pullRequestUrl, bodyUpdated, ...delivery } = await updateDeliveryPullRequest(db, item.id, { reason, by: actor, ...runner });
+        return { delivery, pullRequestUrl, updated: true, bodyUpdated };
+      }
       const { pullRequestUrl, ...delivery } = await openDeliveryPullRequest(db, item.id, {
-        ...(by.actor === "lead"
-          ? { actor: "lead" as const, sourceTurnId: by.onBehalfOf?.sourceTurnId ?? null }
-          : { actor: "user" as const }),
-        reason,
-        ...(env.pullRequestRunner ? { runner: env.pullRequestRunner } : {}),
-        ...(expected ? { expected } : {}),
+        ...actor, reason, ...runner, ...(expected ? { expected } : {}),
       });
       return { delivery, pullRequestUrl };
     },

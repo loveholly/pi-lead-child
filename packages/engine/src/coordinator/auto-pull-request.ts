@@ -10,12 +10,15 @@
 // - 用户没有说先别提 PR（setAutoPullRequest）；
 // - 这次交付晚于这个功能上线的时间：以前交付的工单不会一下子都开出 PR（核心不变量：启动修复要有界）。
 // 开 PR 只做快进推送。更新 PR 时返工 rebase 改写了历史，用 --force-with-lease 推，期望值是上一次推上去的提交；
-// 远端被别人改过就不推（delivery.ts pushReworkBranch）。同一个提交失败一次就不再试，在工单上记一笔，告诉 Lead。
+// 远端被别人改过就不推（delivery.ts pushReworkBranch）。同一个提交失败一次就不再试，在工单上记一笔，告诉 Lead：要人处理。
+// 例外是分支被占（#620）：动手时还有执行者或工单对话在这条分支上跑。这不是失败，记一笔「等分支空出来再推」，
+// 轮询下一次再试，直到 PR 是分支最新的提交。同一个提交最多等 MAX_BUSY_RETRIES 次；到了上限按 blocker 交给 Lead。
+// 只读的核查员不挡推送（delivery-source.ts activeWriterRuns）。
 import type { Db } from "@pi-lead-child/store";
 import { addActivity, addInbox, getItem, getLatestOutcomeSnapshot } from "@pi-lead-child/store";
-import { deliveryWorkspace } from "./delivery-source.js";
+import { activeWriterRuns, deliveryWorkspace } from "./delivery-source.js";
 import {
-  openDeliveryPullRequest, ticketDelivery, updateDeliveryPullRequest, type PullRequestRunner,
+  BranchBusyError, openDeliveryPullRequest, ticketDelivery, updateDeliveryPullRequest, type PullRequestRunner,
 } from "./delivery.js";
 import { verificationState } from "./review-authority.js";
 import { ticketRepository, workspaceRepository } from "./repository-checkout.js";
@@ -23,6 +26,9 @@ import { ticketRepository, workspaceRepository } from "./repository-checkout.js"
 export const AUTO_PULL_REQUEST_SINCE_KEY = "delivery.auto_draft_pr.since";
 const SWITCH_DECISION = "pull_request_auto";
 const FAILED_DECISION = "workspace_pr_auto_failed";
+const DEFERRED_DECISION = "workspace_pr_auto_deferred";
+/** 同一个提交因为分支被占最多等几次，到了就按 blocker 交给 Lead。 */
+export const MAX_BUSY_RETRIES = 5;
 
 export type AutoPullRequestPlan =
   | { action: "open" }
@@ -76,12 +82,14 @@ function latestWorkspaceDecision(
   return row ? JSON.parse(row.payload) : null;
 }
 
-// 这个工作区上还在跑、可能往分支上提交的 Run：核查员以外的。
-function activeWriters(db: Db, workspaceId: number): number {
+// 这个提交因为分支被占已经等过几次（DEFERRED_DECISION 的条数）。
+function busyRetries(db: Db, itemId: number, workspaceId: number | null, head: string | null): number {
   return (db.prepare(
-    `SELECT COUNT(*) AS n FROM runs WHERE workspace_id=? AND state IN ('starting','running','paused')
-       AND COALESCE(role, '') <> 'reviewer'`,
-  ).get(workspaceId) as { n: number }).n;
+    `SELECT COUNT(*) AS n FROM activities
+     WHERE item_id=? AND kind='decision' AND json_valid(payload)
+       AND json_extract(payload, '$.decision')=? AND json_extract(payload, '$.workspaceId') IS ?
+       AND json_extract(payload, '$.head') IS ?`,
+  ).get(itemId, DEFERRED_DECISION, workspaceId, head) as { n: number }).n;
 }
 
 interface PlanFacts { plan: AutoPullRequestPlan; workspaceId: number | null; head: string | null }
@@ -109,7 +117,7 @@ async function planFor(db: Db, itemId: number): Promise<PlanFacts> {
     return skip("等核查员对最新的交付给出 PASS。", workspace.id);
   }
   // 核查员不提交，它在跑不挡推送；执行者还在跑时分支可能还要变。
-  if (activeWriters(db, workspace.id) > 0) return skip("还有 agent 在这个分支上工作。", workspace.id);
+  if (activeWriterRuns(db, workspace.id) > 0) return skip("还有 agent 在这个分支上改代码，结束以后再推。", workspace.id);
   // 工单写明了要改的仓库、工作区却在别的仓库：不开（2026-10-29 #161 要改 returns-skills，工作区在 aish 仓库，
   // 系统把 out/ 目录推成了 aish 仓库的 PR #126）。
   const declared = ticketRepository(db, itemId);
@@ -140,22 +148,30 @@ export async function autoPullRequestPlan(db: Db, itemId: number): Promise<AutoP
   return (await planFor(db, itemId)).plan;
 }
 
+// 报错原文后面还要接一句话：没有句末标点时补一个句号。
+function sentence(text: string): string {
+  return /[。！？.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}。`;
+}
+
 // PR 是要告诉用户的事：叫醒 Lead，由 Lead 决定怎么说（Lead 是常驻的个人助理，事件先交给它）。
-function tellLead(db: Db, itemId: number, summary: string, payload: Record<string, unknown>): void {
+function tellLead(
+  db: Db, itemId: number, summary: string, payload: Record<string, unknown>, severity: "attention" | "blocker" = "attention",
+): void {
   addInbox(db, {
-    itemId, severity: "attention", source: "structural", summary,
+    itemId, severity, source: "structural", summary,
     payload: { inboxKind: "workspace_pr_auto", ...payload, wakeLead: true, needsUser: true },
     lossless: true,
   });
 }
 
-export interface AutoPullRequestSweep { opened: number[]; updated: number[]; failed: number[] }
+// deferred：分支被占，这次没推，之后自动再试。
+export interface AutoPullRequestSweep { opened: number[]; updated: number[]; failed: number[]; deferred: number[] }
 
 /** 看一遍交付了、有隔离分支的工单，该开 PR 的开，该更新的更新。daemon 的轮询定时调用。 */
 export async function syncAutoPullRequests(
   db: Db, options: { runner?: PullRequestRunner } = {},
 ): Promise<AutoPullRequestSweep> {
-  const result: AutoPullRequestSweep = { opened: [], updated: [], failed: [] };
+  const result: AutoPullRequestSweep = { opened: [], updated: [], failed: [], deferred: [] };
   const candidates = db.prepare(
     `SELECT DISTINCT i.id FROM items i JOIN workspaces w ON w.owner_item_id = i.id
      WHERE i.kind='task' AND i.stage IN ('review','done')
@@ -184,11 +200,38 @@ export async function syncAutoPullRequests(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const step = plan.action === "open" ? "没能开草稿 PR" : "没能更新 PR";
+      if (error instanceof BranchBusyError) {
+        // 分支被占：不算失败，下一次轮询再试（#620）。
+        const attempt = busyRetries(db, itemId, workspaceId, head) + 1;
+        addActivity(db, {
+          itemId, actor: "system", kind: "decision",
+          payload: { decision: DEFERRED_DECISION, workspaceId, head, step: plan.action, attempt, error: message },
+        });
+        if (attempt < MAX_BUSY_RETRIES) {
+          // 同一个提交只在第一次告诉 Lead，之后安静地再试。
+          if (attempt === 1) {
+            tellLead(db, itemId, `工单 #${itemId} 暂时${step}：${sentence(message)}系统会在分支空出来以后自动重试，不用手动推送。`,
+              { step: plan.action, error: message, retrying: true, attempt, maxAttempts: MAX_BUSY_RETRIES });
+          }
+          result.deferred.push(itemId);
+          continue;
+        }
+        const gaveUp = `分支被占，已经等了 ${attempt} 次，系统不再自动重试这个提交`;
+        addActivity(db, {
+          itemId, actor: "system", kind: "decision",
+          payload: { decision: FAILED_DECISION, workspaceId, head, step: plan.action, error: `${gaveUp}：${message}`, attempts: attempt },
+        });
+        tellLead(db, itemId, `工单 #${itemId} ${step}：${gaveUp}。需要人处理：确认占着分支的执行已经结束，再用 open_pr 推送。`,
+          { step: plan.action, error: message, retrying: false, attempts: attempt, needsAction: true }, "blocker");
+        result.failed.push(itemId);
+        continue;
+      }
       addActivity(db, {
         itemId, actor: "system", kind: "decision",
         payload: { decision: FAILED_DECISION, workspaceId, head, step: plan.action, error: message },
       });
-      tellLead(db, itemId, `工单 #${itemId} ${step}：${message}`, { step: plan.action, error: message });
+      tellLead(db, itemId, `工单 #${itemId} ${step}：${sentence(message)}系统不会再自动重试这个提交，需要人处理。`,
+        { step: plan.action, error: message, retrying: false, needsAction: true });
       result.failed.push(itemId);
     }
   }
