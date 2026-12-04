@@ -10,7 +10,9 @@ import {
   getProject,
   linkProjectRepository,
   listProjectRepositories,
+  listUnlinkedProjectRepositories,
   mergeProjects,
+  unlinkProjectRepository,
   updateProjectSummary,
 } from "../src/projects.js";
 
@@ -53,6 +55,41 @@ describe("projects", () => {
     expect(listProjectRepositories(db, returns).map((repo) => repo.repo_name).sort())
       .toEqual(["returns-buyer", "returns-seller"]);
     expect(getProject(db, buyer)?.status).toBe("merged");
+  });
+
+  it("unlinks one repository without touching the others and records who did it and why", () => {
+    const id = createProject(db, { name: "shipping", createdBy: "lead" });
+    const other = createProject(db, { name: "returns", createdBy: "lead" });
+    linkProjectRepository(db, id, { repoRoot: "/tmp/shipping-a", repoName: "shipping" });
+    linkProjectRepository(db, id, { repoRoot: "/tmp/shipping-b", repoName: "shipping", remoteUrl: "github.com/acme/shipping" });
+    linkProjectRepository(db, other, { repoRoot: "/tmp/returns", repoName: "returns" });
+
+    const removed = unlinkProjectRepository(db, id, { repoRoot: "/tmp/shipping-a", actor: "lead", reason: "no git remote" });
+
+    expect(removed.repo_root).toBe("/tmp/shipping-a");
+    expect(listProjectRepositories(db, id).map((repo) => repo.repo_root)).toEqual(["/tmp/shipping-b"]);
+    expect(listProjectRepositories(db, other).map((repo) => repo.repo_root)).toEqual(["/tmp/returns"]);
+    expect(listUnlinkedProjectRepositories(db, id)).toEqual([
+      expect.objectContaining({ repo_root: "/tmp/shipping-a", actor: "lead", reason: "no git remote" }),
+    ]);
+    const change = db.prepare("SELECT actor, reason, before_state, after_state, created_at FROM project_changes WHERE project_id=?")
+      .get(id) as { actor: string; reason: string; before_state: string; after_state: string | null; created_at: string };
+    expect(change).toMatchObject({ actor: "lead", reason: "no git remote", after_state: null });
+    expect(change.created_at).toBeTruthy();
+    expect(JSON.parse(change.before_state)).toMatchObject({ repo_root: "/tmp/shipping-a", project_id: id });
+  });
+
+  it("refuses to unlink a repository that belongs to another project or is not linked", () => {
+    const id = createProject(db, { name: "shipping", createdBy: "lead" });
+    const other = createProject(db, { name: "returns", createdBy: "lead" });
+    linkProjectRepository(db, other, { repoRoot: "/tmp/returns", repoName: "returns" });
+
+    expect(() => unlinkProjectRepository(db, id, { repoRoot: "/tmp/returns", actor: "lead", reason: "x" }))
+      .toThrow(/not linked to project/);
+    expect(() => unlinkProjectRepository(db, id, { repoRoot: "/tmp/missing", actor: "lead", reason: "x" }))
+      .toThrow(/not linked to project/);
+    expect(listProjectRepositories(db, other)).toHaveLength(1);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM project_changes").get() as { n: number }).n).toBe(0);
   });
 
   it("coalesces learning candidates and immutable capabilities during a project merge", () => {
