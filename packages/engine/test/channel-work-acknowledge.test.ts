@@ -1,7 +1,7 @@
 // 工单 #619：同事私信请 review，收件判断是要干活，Lead 先回了 :eyes:，系统就把卡记成「已处理」，派活没有发生，也没人发现。
 // 决策边界：
-//   - 要干活的卡上，Lead 自己只回表情只算「已知会」：卡不结束，请求不记成「回了表情」，还能派活；
-//     用户这一轮里让 Lead 回的表情是用户自己的决定，照旧结束卡；
+//   - 要干活的卡上，Lead 只回表情只算「已知会」（事件叫醒的一轮和用户这一轮都一样）：卡不结束，请求不记成「回了表情」，还能派活；
+//     用户亲手回的表情照旧结束卡；
 //   - 收尾、知会的消息回表情照旧结束卡；
 //   - 卡状态的文案分清：用户亲自处理、Lead 回了表情、已派活、已回复；
 //   - 要干活的卡晾过时限（没派活、没回复）时，用到时限升级的格式再交给 Lead 一次，每个请求一次。
@@ -103,12 +103,18 @@ describe("a card that needs work is not ended by Lead's reaction alone", () => {
     expect(laneSummary(item.cardId)).toContain(`已派活（工单 #${task.itemId}）`);
   });
 
-  it("ends the card when the user, in the user's own turn, tells Lead to react: that is the user's own decision", async () => {
+  // 核查发现（03b91eb）：Lead 在用户这一轮里的任何动作都记成 lead for user via turn:…，分不出用户有没有让回。
+  // 漏单那次的 :eyes: 就是在用户这一轮里回的，所以这里也只算已知会。
+  it("keeps the card open for a reaction Lead makes in the user's own turn as well", async () => {
     const channels = hub(jev());
     const item = await receive(channels, slack.dm("U0ETHAN", "帮忙 review 一下 acme/orders#12"));
     const reacted = await channels.react(objectKeyOf(item.cardId), { emoji: "eyes", by: "lead for user via turn:t-1" });
-    expect(reacted.card).toMatchObject({ state: "handled" });
-    expect(laneSummary(item.cardId)).toContain("Lead 照用户的话回了表情 :eyes:，卡已结束");
+    expect(reacted.card).toMatchObject({ id: item.cardId, state: "open", note: expect.stringContaining("已知会") });
+    expect(getChannelCard(db, item.cardId)).toMatchObject({ state: "open", resolution: null });
+    expect(decisionsOf(item.cardId)).toEqual([]);
+    // 写明理由记下处置以后，卡才结束。
+    await channels.leadDisposed(eventOf(item.cardId), { disposition: "no_action", reason: "用户说这个 PR 他自己看" });
+    expect(getChannelCard(db, item.cardId)).toMatchObject({ state: "handled" });
   });
 
   it("ends the card when the user reacts personally, and says the user handled it", async () => {
