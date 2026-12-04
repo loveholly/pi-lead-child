@@ -345,6 +345,7 @@ export function createChannelActionTools(deps: UiActionToolDeps): ToolDefinition
         + "emoji 是来源里的名字，不带冒号：✅ 是 white_check_mark，👍 是 +1，🙏 是 pray，❤️ 是 heart，👀 是 eyes。"
         + "event 填消息事件时回在它的对话里对方最新的一条上；也可以给 conversation（对话编号），缺省回对方在这个对话里最后一条消息，"
         + "seq 指定一条（read_channel_conversation 的消息上的 seq）。回的是等用户的卡上最新的一条时，卡跟着结束（已处理）。"
+        + "例外：要干活的卡（例如同事请 review）回表情只算已知会，卡不结束；还要派活（dispatch_agent_task）、回复对方，或者用 record_disposition 写明理由。"
         + "remove=true 撤掉自己回过的这个表情：回错了时先撤掉，再回对的。",
       parameters: Type.Object({
         event: Type.Optional(Type.Integer({ minimum: 1, description: "消息事件的编号（「消息事件 #N」）" })),
