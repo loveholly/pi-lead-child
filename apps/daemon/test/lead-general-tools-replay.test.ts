@@ -528,7 +528,8 @@ describe("the system does not act outside Lead (unified-message-events 06)", () 
     expect(slack.sent("D0KENT")).toEqual([]);
   }, 30_000);
 
-  it("scenario 4: 李雷 says he will update the fix status and Jev took it for progress: Lead reacts, nothing is dispatched", async () => {
+  // 工单 #619：Jev 把它当成要干活（progress），Lead 自己回的表情只算已知会，卡不结束；Lead 写明理由记成不用回，卡才结束。
+  it("scenario 4: 李雷 says he will update the fix status and Jev took it for progress: Lead reacts, records why, nothing is dispatched", async () => {
     const slack = new FakeSlack({ users: { U0LILEI: { name: "李雷" } } });
     const { result, received } = await boot(slack, {
       answers: { ask_kind: (state) => (state.split("\n\n")[0]!.includes("修复情况") ? "progress" : "other"), needs_reply: 0.6 },
@@ -537,11 +538,17 @@ describe("the system does not act outside Lead (unified-message-events 06)", () 
     const yi = await received(delivery);
     await vi.waitFor(() => expect(messageEventsOf(yi.cardId)).toHaveLength(1), { timeout: 10_000 });
     expect(messageEventsOf(yi.cardId)[0]).toMatchObject({ payload: { ceiling: { authority: "work" } } });
-    await result("react_channel_message", { event: latestEventOf(yi.cardId), emoji: "+1", reason: "李雷只是说一声他去更新，回个表情" });
+    const reacted = await result("react_channel_message", { event: latestEventOf(yi.cardId), emoji: "+1", reason: "李雷只是说一声他去更新，回个表情" });
+    expect(reacted).toMatchObject({ authority: "lead", result: { reacted: { emoji: "+1", card: { id: yi.cardId, state: "open" } } } });
+    expect(getChannelCard(db, yi.cardId)).toMatchObject({ state: "open" });
+    await result("record_disposition", {
+      event_ids: [latestEventOf(yi.cardId)], disposition: "no_action", reason: "李雷只是说一声他去更新修复情况，不用做",
+    });
     await pause(300);
     await daemon!.channels!.tick();
     expect(slack.messageOf(delivery).reactions).toEqual([{ name: "+1", users: [slack.credential.account] }]);
     expect(getChannelCard(db, yi.cardId)).toMatchObject({ state: "handled" });
+    expect(decisionsOf(yi.cardId)).toMatchObject([{ decision: "no_reply", by: "lead" }]);
     expect(decisionsOf(yi.cardId).every((decision) => decision.by === "lead")).toBe(true);
     expect(listEvents(db, { kind: "channel.task.finished" })).toEqual([]);
     expect(outbound().filter((entry) => entry.payload.purpose === "handling_notice")).toEqual([]);

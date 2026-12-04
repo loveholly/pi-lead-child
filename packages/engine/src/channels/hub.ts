@@ -87,7 +87,7 @@ import type { SmartModel, SmartTextComplete } from "../smart-model/types.js";
 import {
   activeChannelMute, appendEvent, appendEventGuarded, channelAuthorityTable, getChannelCatchUpMark, setChannelCatchUpMark, channelDelegatePolicy, channelHandbook, CHANNEL_HANDBOOK_ORDER_ID, channelDeliveryPolicy, channelPolicy, channelReplyPolicy,
   clipEventText, createChannelLookup, findNoteByTitle, getActiveLookupForCard, getChannelCard, getChannelLane,
-  getChannelLaneById, getChannelLookup, getEvent, getLocale, getRun, getLatestChannelCard, getLatestLookupForCard, getOpenChannelCard, hasRecentChannelLane, isActiveLookupState,
+  EVENT_ESCALATED_KIND, UNDISPOSED_EVENT_DEADLINE_MS, getChannelLaneById, getChannelLookup, getEvent, getLocale, getRun, getLatestChannelCard, getLatestLookupForCard, getOpenChannelCard, hasRecentChannelLane, isActiveLookupState,
   leadDisplayName, listActiveLookups, markChannelLaneMessageDeleted, listChannelCards, listChannelCardsForObject, listDueSnoozedChannelCards,
   listOpenChannelLanes, listRecentChannelLanes, openChannelCard,
   recordChannelLaneMessage, setChannelLaneOrigin, setChannelLaneSummary, setEventDisposition, syncSystemStandingOrders, updateChannelCard,
@@ -399,6 +399,19 @@ export class ChannelActionError extends Error {
 const EXCERPT_MAX = 280;
 // 只回了表情就结束的卡，多久以内还算没结束（回复落点的核对，工单 #589）。
 const REPLY_TARGET_HANDLED_WINDOW_MS = 2 * 60 * 60_000;
+// 要干活的卡晾了多久（没派活、没回复、Lead 没记处置）就再交给 Lead 一次（工单 #619）。和没有处置的事件的时限一样长。
+export const CHANNEL_WORK_IDLE_MS = UNDISPOSED_EVENT_DEADLINE_MS;
+// 只看这么久以内的请求：上线以前晾着的旧卡不会一下子全冒出来（启动修复有界）。
+export const CHANNEL_WORK_RESURFACE_LOOKBACK_MS = 24 * 60 * 60_000;
+// 多久查一遍晾着的要干活的卡，一遍最多再交几条。
+const WORK_RESURFACE_INTERVAL_MS = 60_000;
+const WORK_RESURFACE_PER_PASS = 10;
+// Lead 在要干活的卡上只回了表情：卡上的动作记成「已知会」（工单 #619）。
+const ACKNOWLEDGED_ACTION = "lead_acknowledged";
+// 要干活的请求：授权表的结论是要干活，或者意图是代码评审、批准（工单 #619）。
+const WORK_INTENTS: ReadonlySet<ChannelIntent> = new Set<ChannelIntent>(["code_review", "approve"]);
+const isWorkRequest = (request: Pick<LeadRequest, "action" | "intent">): boolean =>
+  request.action === "work" || (request.intent !== null && WORK_INTENTS.has(request.intent));
 // 回复这张卡会落在哪里（给 Lead 看）：主对话里的卡，回复挂在对方那条消息下面；thread 里的卡，回复进这个 thread。
 export function replyLanding(place: ChannelConversationPlace): string {
   return place.thread ? "回复进这个 thread" : "回复挂在主对话里对方那条消息下面";
@@ -464,6 +477,8 @@ export class ChannelHub {
   private readonly botAnswerScanFrom = new Map<string, number>();
   private readonly sending = new Set<number>();
   private ticking: Promise<void> | null = null;
+  // 上一次查晾着的要干活的卡（resurfaceIdleWork）的时间。启动时是 null。
+  private lastWorkResurface: number | null = null;
   // 正在进行的 receive：idle() 等它们。
   private readonly receiving = new Set<Promise<ChannelReceiveResult>>();
   // 正在问紧急程度的投递（来源 + 投递编号）：同一次投递又来时共用这一次的回答，不再问。
@@ -1211,6 +1226,7 @@ export class ChannelHub {
         this.retireOldLookups();
         this.settleLostTasks();
         this.pushWhileLeadDown();
+        this.resurfaceIdleWork();
         this.labelSettledReplies();
       } catch (error) {
         this.log(`[channels] tick failed: ${errorText(error)}`);
@@ -1607,7 +1623,7 @@ export class ChannelHub {
       db: this.db, now: this.now, log: this.log,
       ...(this.options.pullRequestOf ? { pullRequestOf: (text: string) => this.pullRequestOf(text) } : {}),
       repos: () => this.candidates(),
-      describeCard: (described) => cardStateLabel(described),
+      describeCard: (described) => this.describeCard(described),
       later: (work, what) => this.later(work, what),
     };
   }
@@ -1909,6 +1925,8 @@ export class ChannelHub {
       this.recordTaskStart(adapter, card, request, input.intent, input.scope, dispatched, text);
       // 回一句「正在处理」：结果出来以后的回复改写它（落地计划 A3）。只有 Lead 派活时才发（统一消息事件 spec D9）。
       this.sendStatusNotice(adapter, card, request.forSeq, text, input.intent === "code_review" || input.intent === "approve" ? "review" : "lookup");
+      // 当前局面写「已派活」（工单 #619）：道的摘要按卡和派过的活重写。
+      this.refreshLaneOf(card);
       this.cardsChanged([card.id]);
       return dispatched;
     } finally {
@@ -2507,9 +2525,17 @@ export class ChannelHub {
     // Lead 自己回的（不是用户这一轮）、这张卡派了活还没交回：表情回上了，卡等结果交回再结束（awaitingTask）。
     const task = input.by === "lead" ? this.awaitingTask(waiting.id) : null;
     if (task) return { ...reacted, card: { id: waiting.id, state: waiting.state, note: awaitingTaskNote(waiting.id, task) } };
+    // 要干活的卡（工单 #619）：Lead 回的表情（例如同事请 review 时先回 :eyes:）只是「收到」，不是「做完」。卡不结束，请求也不记成
+    // 「回了表情」：留着等 Lead 派活、回复对方，或者用 record_disposition 写明理由。只记一笔「已知会」，当前局面照实写。
+    // 用户这一轮里 Lead 回的也一样（by 是 lead for user via turn:…）：这个标记只说明是在用户这一轮里，分不出用户有没有让回，
+    // 漏单那次的 :eyes: 正是在用户这一轮里回的。用户亲手回的表情（by 是 user）照旧结束卡。
+    if (input.by.startsWith("lead") && this.pendingWork(waiting.id)) {
+      this.recordAcknowledged(adapter, waiting, input.by, input.emoji);
+      return { ...reacted, card: { id: waiting.id, state: waiting.state, note: acknowledgedNote(waiting.id, input.emoji) } };
+    }
     // 表情已经回过了：卡结束，不再回第二次。Lead 回的：这张卡上还没决定的请求记成「回了表情」（统一消息事件 spec D11）。
     if (input.by.startsWith("lead")) this.decidePending(waiting.id, "react", `回了表情 :${input.emoji}:`);
-    const after = await this.act(waiting.id, "handled", { by: input.by, note: `回了表情 :${input.emoji}:`, react: false });
+    const after = await this.act(waiting.id, "handled", { by: input.by, note: `回了表情 :${input.emoji}:`, react: false, reactedWith: input.emoji });
     return { ...reacted, card: { id: after.id, state: after.state } };
   }
 
@@ -3013,7 +3039,7 @@ export class ChannelHub {
   leadNotify(eventSeq: number, input: { note: string; draft: string }): ChannelCardDto {
     const { card, adapter } = this.leadTarget(eventSeq);
     if (!(CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(card.state)) {
-      throw new ChannelActionError("invalid_action", `卡 #${card.id} 已经结束（${cardStateLabel(card)}），不用再推给用户`);
+      throw new ChannelActionError("invalid_action", `卡 #${card.id} 已经结束（${this.describeCard(card)}），不用再推给用户`);
     }
     if (!input.draft.trim()) throw new ChannelActionError("invalid_action", "推给用户时要带一份你写的草稿（draft）：用户改一改就能发");
     this.updateDraftByLead(card.id, input.draft);
@@ -3051,7 +3077,7 @@ export class ChannelHub {
       return { cardId: card.id, state: card.state, note: `${awaitingTaskNote(card.id, task)}：这里只记下了你的处置，没有结束卡，也没有回表情` };
     }
     if (!open) {
-      this.decidePending(card.id, "closed", `卡已经结束：${cardStateLabel(card)}`);
+      this.decidePending(card.id, "closed", `卡已经结束：${this.describeCard(card)}`);
     } else if (input.disposition === "told_user") {
       if (!input.draft?.trim()) {
         throw new ChannelActionError("invalid_action", "告诉用户时要带一份你写的草稿（draft），闲聊也一样：用户改一改就能发");
@@ -3071,7 +3097,7 @@ export class ChannelHub {
       if (input.disposition === "no_action") this.tripBreaker(event.entityKey ?? card.objectKey);
     }
     const after = getChannelCard(this.db, card.id)!;
-    return { cardId: after.id, state: after.state, note: open ? null : `卡 #${after.id} 已经结束（${cardStateLabel(after)}）` };
+    return { cardId: after.id, state: after.state, note: open ? null : `卡 #${after.id} 已经结束（${this.describeCard(after)}）` };
   }
 
 
@@ -3607,7 +3633,11 @@ export class ChannelHub {
    */
   async act(
     cardId: number, action: ChannelCardAction,
-    options: { by: string; forUser?: boolean; expectedVersion?: number; text?: string; note?: string; emoji?: string; react?: boolean },
+    options: {
+      by: string; forUser?: boolean; expectedVersion?: number; text?: string; note?: string; emoji?: string; react?: boolean;
+      // 卡是因为在来源里回了这个表情才结束的（react）：记进结局，当前局面写「回了表情」，不写「照用户的话做完」（工单 #619）。
+      reactedWith?: string;
+    },
   ): Promise<ChannelCard> {
     const card = getChannelCard(this.db, cardId);
     if (!card) throw new ChannelActionError("not_found", `没有通道卡 #${cardId}`);
@@ -3703,9 +3733,10 @@ export class ChannelHub {
         const note = options.note?.trim() ?? "";
         if (!note) throw new ChannelActionError("invalid_action", "「已处理」要写一句做了什么（note）");
         const reaction = options.react === false ? null : await this.acknowledge(adapter, card, options.emoji ?? CHANNEL_HANDLED_EMOJI);
+        const reacted = options.reactedWith ? { reactedWith: options.reactedWith } : {};
         result = simple({
-          state: "handled", snoozedUntil: null, resolvedAt: at, resolution: { by: options.by, action, at, detail: { note, reaction } },
-        }, "handled", `卡上的事做完了：${note}`, { note, reaction });
+          state: "handled", snoozedUntil: null, resolvedAt: at, resolution: { by: options.by, action, at, detail: { note, reaction, ...reacted } },
+        }, "handled", options.reactedWith ? `回了表情，卡结束：${note}` : `卡上的事做完了：${note}`, { note, reaction, ...reacted });
         break;
       }
       case "cancel_lookup": {
@@ -3730,7 +3761,7 @@ export class ChannelHub {
   private closePendingRequest(card: ChannelCard, by: string): void {
     if ((CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(card.state) || !this.options.lead) return;
     for (const request of this.leadRequests({ cardId: card.id })) {
-      this.recordLeadDecision(request, "closed", by.startsWith("lead") ? "lead" : "system", `卡已经结束：${cardStateLabel(card)}`);
+      this.recordLeadDecision(request, "closed", by.startsWith("lead") ? "lead" : "system", `卡已经结束：${this.describeCard(card)}`);
     }
   }
 
@@ -4020,6 +4051,94 @@ export class ChannelHub {
     if (pending) return { itemId: pending.itemId || null, runId: pending.runId };
     const lookup = getActiveLookupForCard(this.db, cardId);
     return lookup?.runId ? { itemId: lookup.itemId, runId: lookup.runId } : null;
+  }
+
+  /**
+   * 这张卡上还在等 Lead 决定、而且要干活的请求（工单 #619）：授权表的结论是「要干活」，或者意图是代码评审、批准。没有时是 null。
+   * 派了活、回复了对方、Lead 记了处置以后，请求就定了，这里不再算它。
+   */
+  private pendingWork(cardId: number): LeadRequest | null {
+    return this.leadRequests({ cardId, stage: "intake" }).find(isWorkRequest) ?? null;
+  }
+
+  // Lead 在要干活的卡上只回了表情：记一笔「已知会」（卡上的动作，record 级），卡不结束（工单 #619）。
+  private recordAcknowledged(adapter: ChannelAdapter, card: ChannelCard, by: string, emoji: string): void {
+    recordActionInTransaction(this.db, () => appendEvent(this.db, {
+      source: "system", kind: CHANNEL_EVENT_KINDS.cardAction, entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`,
+      level: "record", payload: {
+        channel: adapter.id, cardId: card.id, action: ACKNOWLEDGED_ACTION, by, emoji,
+        summary: `Lead 回了表情 :${emoji}:，只算已知会：卡上要干活，还没派活，也没回复对方，卡没有结束`,
+      },
+    }));
+    this.refreshLaneOf(card);
+    this.cardsChanged([card.id]);
+  }
+
+  // Lead 在这张卡上最近一次「只回了表情、已知会」的表情。没有时是 null。
+  private acknowledgedEmoji(card: ChannelCard): string | null {
+    const row = this.db.prepare(
+      `SELECT json_extract(payload, '$.emoji') AS emoji FROM events
+       WHERE source = 'system' AND kind = ? AND entity_key = ? AND json_valid(payload)
+         AND json_extract(payload, '$.cardId') = ? AND json_extract(payload, '$.action') = ?
+       ORDER BY seq DESC LIMIT 1`,
+    ).get(CHANNEL_EVENT_KINDS.cardAction, card.objectKey, card.id, ACKNOWLEDGED_ACTION) as { emoji: unknown } | undefined;
+    return typeof row?.emoji === "string" ? row.emoji : null;
+  }
+
+  // 卡的状态说成一句话，带上派活和「已知会」的事实（当前局面、道的摘要、上下文包都用它，工单 #619）。
+  private describeCard(card: ChannelCard): string {
+    const open = (CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(card.state);
+    const tasks = this.tasksOf(card.id);
+    return cardStateLabel(card, {
+      awaiting: open ? this.awaitingTask(card.id) : null,
+      dispatched: tasks.map((task) => task.itemId).filter((id) => id > 0),
+      acknowledged: card.state === "open" ? this.acknowledgedEmoji(card) : null,
+    });
+  }
+
+  /**
+   * 要干活的卡晾着（工单 #619）：卡还开着，收件判断要干活的请求过了 CHANNEL_WORK_IDLE_MS 还没定（没派活、没回复、Lead 没记处置），
+   * 用到时限升级的格式（event.escalated，tell 级）再交给 Lead 一次。每个请求只升一次（source_ref），每一遍最多 WORK_RESURFACE_PER_PASS 条。
+   * 只看最近 CHANNEL_WORK_RESURFACE_LOOKBACK_MS 的请求：上线以前的旧卡不会一下子全冒出来。卡结束时它跟着卡的事件一起处置掉。
+   */
+  private resurfaceIdleWork(): void {
+    if (!this.options.lead) return;
+    const now = this.now();
+    if (this.lastWorkResurface !== null && now.getTime() - this.lastWorkResurface < WORK_RESURFACE_INTERVAL_MS) return;
+    this.lastWorkResurface = now.getTime();
+    const open = (this.db.prepare("SELECT id FROM channel_cards WHERE state = 'open' ORDER BY id DESC LIMIT 500").all() as Array<{ id: number }>)
+      .map((row) => row.id);
+    if (!open.length) return;
+    const cutoff = now.getTime() - CHANNEL_WORK_IDLE_MS;
+    const oldest = now.getTime() - CHANNEL_WORK_RESURFACE_LOOKBACK_MS;
+    let raised = 0;
+    for (const request of this.leadRequestRows({ cardIds: open, stage: "intake", undecided: true })) {
+      if (raised >= WORK_RESURFACE_PER_PASS) break;
+      if (!isWorkRequest(request)) continue;
+      const event = getEvent(this.db, request.seq);
+      const received = event ? dbTime(event.occurredAt) : NaN;
+      if (!event || !(received <= cutoff) || received < oldest) continue;
+      const card = getChannelCard(this.db, request.cardId);
+      if (card?.state !== "open" || this.awaitingTask(card.id)) continue;
+      const emoji = this.acknowledgedEmoji(card);
+      const minutes = Math.round((now.getTime() - received) / 60_000);
+      const intent = request.intent ? CHANNEL_INTENT_LABELS[request.intent] : "要干活";
+      const inserted = this.db.transaction(() => appendEvent(this.db, {
+        source: "system", sourceRef: `channel-work-idle:${request.seq}`, kind: EVENT_ESCALATED_KIND,
+        entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`, causationId: event.eventId,
+        occurredAt: now.toISOString(), level: "tell",
+        payload: {
+          escalatedSeq: event.seq, escalatedEventId: event.eventId, escalatedKind: event.kind, escalatedSource: event.source,
+          fromLevel: event.level ?? "tell", toLevel: "tell", waitedMs: Math.max(0, now.getTime() - received), mergedSeqs: [], reason: "channel_work_idle",
+          channel: request.channel, cardId: card.id, forSeq: request.forSeq, messageEvent: event.seq,
+          summary: `通道卡 #${card.id}（${card.sender.name}）：收件判断是要干活（${intent}），${minutes} 分钟过去了，`
+            + `${emoji ? `只回了表情 :${emoji}:，` : ""}还没有派活，也没有回复对方。`
+            + `下一步：用 dispatch_agent_task 派活（event 填消息事件 #${event.seq}），或者用 reply_to_source 回复对方；`
+            + "确实不用做时，用 record_disposition 写明理由",
+        },
+      }, { receivedAt: now }).inserted)();
+      if (inserted) raised += 1;
+    }
   }
 
   private tasksOf(cardId: number): NonNullable<ChannelCardForLead["tasks"]> {
@@ -5235,7 +5354,7 @@ export class ChannelHub {
     } else {
       summary = [
         `${card.messageCount} 条消息`,
-        `卡 #${card.id} ${cardStateLabel(card)}`,
+        `卡 #${card.id} ${this.describeCard(card)}`,
         lookupStateLabel(getLatestLookupForCard(this.db, card.id)),
       ].join("，");
     }
@@ -5470,6 +5589,12 @@ function leadNextStep(action: string): string {
 const pctText = (value: number | null) => (value === null ? "?" : `${Math.round(value * 100)}%`);
 
 // 派了活还没交回时给 Lead 的说明（record_disposition、回复、回表情的结果里）。
+// Lead 在要干活的卡上只回了表情时给它的说明（回表情的结果里，工单 #619）。
+function acknowledgedNote(cardId: number, emoji: string): string {
+  return `卡 #${cardId} 要干活：表情 :${emoji}: 已经回上，只算已知会（收到），卡没有结束。`
+    + "下一步：用 dispatch_agent_task 派活，或者用 reply_to_source 回复对方；确实不用做时，用 record_disposition 写明理由";
+}
+
 function awaitingTaskNote(cardId: number, task: { itemId: number | null; runId: number }): string {
   return `卡 #${cardId} 已经派了活（子 agent 工单 ${task.itemId ? `#${task.itemId}` : `Run #${task.runId}`}），卡等结果交回再结束：`
     + "结果交回以后，信心够就代用户回复，不够会交给你";
@@ -5491,28 +5616,66 @@ function replySummary(decision: string, requester: string, reasons: readonly str
   return reasons.length ? `${head}：${reasons.slice(0, 3).join("；")}` : head;
 }
 
-// 卡的状态（道的一行摘要用，不带原文）。
-function cardStateLabel(card: ChannelCard): string {
+// 卡的状态（道的一行摘要用，不带原文）。facts 是卡以外的事实（工单 #619）：派过的活、还在等交回的活、Lead 只回了表情的「已知会」。
+// 结束的卡写清是谁、怎样结束的：用户亲自处理、Lead 回了表情、Lead 照用户的话做完、Lead 记成已处理、已回复、已派活。
+export interface CardStateFacts {
+  awaiting?: { itemId: number | null; runId: number } | null;
+  dispatched?: readonly number[];
+  acknowledged?: string | null;
+}
+
+export function cardStateLabel(card: ChannelCard, facts: CardStateFacts = {}): string {
+  const dispatched = facts.dispatched?.length ? `；派过活（工单 ${facts.dispatched.map((id) => `#${id}`).join("、")}）` : "";
   switch (card.state) {
-    case "open":
-      return `在${CHANNEL_DELIVERY_LABELS[card.delivery]}里等用户处理${card.draft ? "（已附草稿）" : ""}`;
+    case "open": {
+      const waiting = `在${CHANNEL_DELIVERY_LABELS[card.delivery]}里等处理${card.draft ? "（已附草稿）" : ""}`;
+      if (facts.awaiting) {
+        return `已派活（${facts.awaiting.itemId ? `工单 #${facts.awaiting.itemId}` : `Run #${facts.awaiting.runId}`}），等结果交回再结束`;
+      }
+      if (facts.acknowledged) {
+        return `Lead 只回了表情 :${facts.acknowledged}:（已知会），还没派活，也没回复对方，${waiting}`;
+      }
+      return `在${CHANNEL_DELIVERY_LABELS[card.delivery]}里等用户处理${card.draft ? "（已附草稿）" : ""}${dispatched}`;
+    }
     case "snoozed":
       return `用户选了稍后（${card.snoozedUntil ? clock(card.snoozedUntil) : ""} 再提醒）`;
     case "replying_self":
       return card.resolution?.action === "replied_in_source" ? "用户在来源里回复过，卡还开着" : "用户说会自己回复";
     case "replied":
-      return "用户已回复";
-    case "auto_replied":
-      return `系统已代回${card.revokeUntil ? `（${clock(card.revokeUntil)} 前可以撤回）` : ""}`;
+      return `${card.resolution?.by.startsWith("lead") ? "Lead 已回复对方" : "用户已回复"}${dispatched}`;
+    case "auto_replied": {
+      const revoke = card.revokeUntil ? `（${clock(card.revokeUntil)} 前可以撤回）` : "";
+      const key = card.sent?.key ?? "";
+      if (TASK_KEY.test(key)) return `已派活，做完以后系统已代回${revoke}${dispatched}`;
+      if (ANSWER_KEY.test(key)) return `Lead 已回复对方${revoke}${dispatched}`;
+      return `系统已代回${revoke}${dispatched}`;
+    }
     case "resolved_elsewhere":
       return "用户已经在来源里回答了，卡已结束";
     case "dismissed":
       return "用户选了不回复";
     case "handled":
-      return "卡上的事已经照用户的话做完";
+      return `${handledLabel(card)}${dispatched}`;
     case "left_to_user":
       return "用户说会自己回复，卡已结束";
   }
+}
+
+// 结束成「已处理」的卡是怎样结束的（工单 #619：以前一律写「照用户的话做完」，Lead 自己回的表情也这样写）。
+function handledLabel(card: ChannelCard): string {
+  const resolution = card.resolution;
+  const by = resolution?.by ?? "";
+  const reacted = typeof resolution?.detail?.reactedWith === "string" ? resolution.detail.reactedWith : null;
+  const note = typeof resolution?.detail?.note === "string" ? clipEventText(resolution.detail.note, 80) : "";
+  if (by.startsWith("user")) return reacted ? `用户亲自回了表情 :${reacted}:，卡已结束` : "用户亲自处理过，卡已结束";
+  if (resolution?.action === "lead_no_reply") return "Lead 判断不用回，卡已结束";
+  if (by.startsWith("lead for user")) {
+    return reacted ? `Lead 照用户的话回了表情 :${reacted}:，卡已结束` : `Lead 照用户的话做完了${note ? `（${note}）` : ""}，卡已结束`;
+  }
+  if (by.startsWith("lead")) {
+    return reacted ? `Lead 回了表情 :${reacted}:，卡已结束，没有回复对方` : `Lead 记成已处理${note ? `（${note}）` : ""}，卡已结束`;
+  }
+  return `系统记成已处理${note ? `（${note}）` : ""}，卡已结束`;
 }
 
 // 代查的状态（道的一行摘要用）。

@@ -407,7 +407,8 @@ describe("spec acceptance: replaying 10-26 (unified-message-events 11)", () => {
   }, 30_000);
 
   // 10-26：李雷「那我更新一下修复情况」，Jev 当成了要回的进度。工单 06 以后没有起草器、没有期限兜底。
-  it("scenario 4: 李雷's 「那我更新一下修复情况」: Lead reacts, no sub-agent", async () => {
+  // 工单 #619：要干活的卡上 Lead 自己回的表情只算已知会，卡不结束；Lead 写明理由记成不用回，卡才结束。
+  it("scenario 4: 李雷's 「那我更新一下修复情况」: Lead reacts and records why, no sub-agent", async () => {
     const slack = new FakeSlack({ users: { U0LILEI: { name: "李雷" } } });
     const errors: string[] = [];
     let reacted: any = null;
@@ -422,6 +423,9 @@ describe("spec acceptance: replaying 10-26 (unified-message-events 11)", () => {
           reacted = await attempt(errors, async () => parsed(await live("react_channel_message").execute("call", {
             event, emoji: "+1", reason: "李雷只是说一声他去更新，回个表情",
           })));
+          await attempt(errors, async () => (await live("record_disposition").execute("call", {
+            event_ids: [event], disposition: "no_action", reason: "李雷只是说一声他去更新修复情况，不用做",
+          })).content[0].text as string);
           return { say: "NO_REPLY" };
         }
         return { say: "NO_REPLY" };
@@ -436,8 +440,11 @@ describe("spec acceptance: replaying 10-26 (unified-message-events 11)", () => {
 
     expect(messageEventsOf(yi.cardId)[0]).toMatchObject({ payload: { ceiling: { authority: "work" } } });
     expect(draftBefore).toBeNull();
+    // 回表情时卡还开着（只算已知会）；记成不用回以后卡结束，只回了一个表情。
+    expect(reacted).toMatchObject({ isError: false, result: { reacted: { emoji: "+1", card: { id: yi.cardId, state: "open" } } } });
     expect(slack.messageOf(delivery).reactions).toEqual([{ name: "+1", users: [slack.credential.account] }]);
     expect(getChannelCard(db, yi.cardId)).toMatchObject({ state: "handled" });
+    expect(decisionsOf(yi.cardId)).toMatchObject([{ decision: "no_reply", by: "lead" }]);
     expect(decisionsOf(yi.cardId).every((decision) => decision.by === "lead")).toBe(true);
     expect(listEvents(db, { kind: "channel.task.finished" })).toEqual([]);
     expect(handlingNotices(yi.cardId)).toEqual([]);
