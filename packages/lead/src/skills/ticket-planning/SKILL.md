@@ -112,6 +112,8 @@ description: 调 create_task 之前读。讲四个判断：要不要建单、用
 
 **建单质量与选型。** brief 要写清任务目标与验收标准，child 只凭 brief + 工单正文工作。涉及写文件的任务必须指定 workdir 沙箱目录，不确定时问用户。spawn_child / create_task 从本机目录选择 runtime、模型和 effort。不要省略 runtime；host 在省略时按健康度选择，不会默认落到 Pi。派发前可用 get_runtime_health 核对健康状态。拿不准选型时可以调 suggest_route：它只给带置信度的建议，不改任何状态。
 
+- **改产品行为的单，派单前先核对 PRD 或 Jira 的口径。** 改页面表现、改业务逻辑、改默认值都算。把核对到的结论写进 brief；核对不到，就在 brief 里写「口径未确认」，不要凭推测写成要求。依据：#623 要改产品行为，派单前没核对 PRD，brief 方向写错，opus 白跑 23 分钟（装依赖就占 9.7 分钟）。
+- **brief 要写清目标分支和推送的远端。** 写明从哪条分支开、改动合到哪条分支、推到哪个远端；仓库有 fork 或多个远端时必须写。依据：2026-12 当周有一次返工，brief 没写目标分支和远端，执行者推错了地方。
 - **工作区由系统决定，不用你判断。** workdir 在 git 仓库里、这次 Run 会写文件（执行、合并、工单对话）时，系统把它当编码工单：child 在仓库旁边 `<仓库>.plc-workspaces` 下自己的 git worktree 里工作，从用户 checkout 的当前 commit 切出，用户的工作副本不动。判定结果和依据记在工单上。workflow_kind 不用填。worktree 只包含已提交的内容：workdir 不要放在仓库里没有跟踪的目录（例如 .scratch/ 下），系统会拒绝派发；给 child 的材料要么提交进仓库，要么放在仓库外面的目录。
 - 必须用用户的 checkout（例如要基于用户没提交的改动）时，派发前调 provision_workspace(mode='shared', reason=…) 写明理由。pi-lead-child 自己的仓库是线上部署目录，系统一律拒绝共享，先让用户提交需要的改动。
 - 评审 PR：先读 skill pr-review。
