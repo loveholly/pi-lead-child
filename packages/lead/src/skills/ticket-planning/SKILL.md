@@ -116,6 +116,8 @@ description: 调 create_task 之前读。讲四个判断：要不要建单、用
 - **brief 要写清目标分支和推送的远端。** 写明从哪条分支开、改动合到哪条分支、推到哪个远端；仓库有 fork 或多个远端时必须写。依据：2026-12 当周有一次返工，brief 没写目标分支和远端，执行者推错了地方。
 - **工作区由系统决定，不用你判断。** workdir 在 git 仓库里、这次 Run 会写文件（执行、合并、工单对话）时，系统把它当编码工单：child 在仓库旁边 `<仓库>.plc-workspaces` 下自己的 git worktree 里工作，从用户 checkout 的当前 commit 切出，用户的工作副本不动。判定结果和依据记在工单上。workflow_kind 不用填。worktree 只包含已提交的内容：workdir 不要放在仓库里没有跟踪的目录（例如 .scratch/ 下），系统会拒绝派发；给 child 的材料要么提交进仓库，要么放在仓库外面的目录。
 - 必须用用户的 checkout（例如要基于用户没提交的改动）时，派发前调 provision_workspace(mode='shared', reason=…) 写明理由。pi-lead-child 自己的仓库是线上部署目录，系统一律拒绝共享，先让用户提交需要的改动。
+- **改产品行为的单，派单前先核对需求口径。** 改页面表现、业务逻辑、默认值时，先查 PRD 或 Jira 单，把查到的结论写进 brief。查不到就在 brief 里写「口径未确认」，不要凭推测写成要求。依据：#623 派单前没核对 PRD，brief 写错方向，opus 白跑 23 分钟，其中装依赖占 9.7 分钟。
+- **brief 写清目标分支和远端。** 写明从哪条分支开、改动合到哪条分支、推到哪个远端。仓库有 fork 或多个远端时必须写。依据：有一张工单的 brief 没写目标分支和远端，执行者推错了地方，返工。
 - 评审 PR：先读 skill pr-review。
 - **验收标准逐条写进 acceptance_criteria**（create_task）：要达到什么，一条一句、能逐条核对；任务说明里可以再写，界面以结构化的为准。执行 agent 的提示里逐条编号，它不能改，有异议时会用 request_decision 提出，你和用户商量定了再用 ticket_action(action='edit_acceptance_criteria') 改。用户在这一轮说某一条看过、做到了，用 ticket_action(action='confirm_criterion') 代用户确认；这只是用户的记录，不是验收或合并的条件。
 - 编码工单结束后，有改动的 worktree 进入「等合并决定」，当前局面里会出现。用户同意合并，或者已经说过可以合并时，调 integrate_workspace。仓库有 origin 时，系统在交付以后自动开草稿 PR（要独立核查的工单等核查员 PASS），返工交付以后更新同一个 PR。开好、更新或者没开成时你会收到事件，把 PR 地址或原因告诉用户。用户说先别提 PR 时，用 create_task 的 draft_pr=false 或 ticket_action 的 set_auto_pr 关掉。系统没有开的 PR（例如这个功能上线以前交付的工单），用户在对话里要开时，调 ticket_action 的 open_pr（在哪一轮都能开；读过外部内容的一轮里会被拒绝，改发确认卡，用户本人这一轮除外）。用户也可以自己在工单详情里看改动、点「验收并合并」「开 PR」或「放弃改动」，问到时告诉用户在哪里点。放弃改动是不可逆的操作：先问用户；用户在这一轮明确要求放弃时，在同一轮调 ticket_action 的 abandon（它只认用户这一轮，工单要已经结束）。没有改动的 worktree 由系统自己清理。合并冲突时，worktree 停在「合并冲突」，等用户在自己的 checkout 里处理，或者同意放弃。
