@@ -432,6 +432,60 @@ describe("approvals and decision requests", () => {
     expect(text).toContain("input：{decision=approve|reject|approve_session}");
     expect(text).toContain("input：{decision=select, optionId} 或 {decision=respond, resolution} 或 {decision=dismiss}");
   });
+
+  // 工单 #624（2026-12-09）：Lead 回答决定请求时接连 4 次被拒，报错只说「/decision: must be equal to constant」，
+  // 不说允许的值；list_actions 带 target_id 时也不给 input 和 hint。
+  it("tells Lead the allowed decision values and the hint when decision.resolve gets a wrong input", async () => {
+    const itemId = createItem(db, { title: "t", brief: "b", createdBy: "lead" });
+    const request = insertDecisionRequest(db, {
+      itemId, kind: "decision", audience: "lead_or_user", prompt: "用哪个方案？",
+      options: [{ id: "a", label: "方案 A" }, { id: "b", label: "方案 B" }], allowCustom: false,
+    });
+    const messageOf = async (input: unknown) => {
+      const caught = await runUiAction(db, {
+        target: { type: "decision", id: String(request.id) }, action: "resolve", input, reason: "按工单说明选", caller: { kind: "lead", turnId: null },
+      }).then(() => null, (error: unknown) => error);
+      expect(caught).toBeInstanceOf(UiActionError);
+      expect((caught as UiActionError).code).toBe("invalid_input");
+      return (caught as Error).message;
+    };
+    for (const decision of ["choose", "option", "选方案 A"]) {
+      const message = await messageOf({ decision, optionId: "a" });
+      expect(message).toContain(`/decision 只能是 select、respond、dismiss 之一，传的是 ${JSON.stringify(decision)}`);
+      expect(message).toContain("input 的写法：{decision=select, optionId} 或 {decision=respond, resolution} 或 {decision=dismiss}");
+      expect(message).toContain(`提示：${UI_ACTIONS.decision.resolve.hint}`);
+    }
+    // 认错了字段名：列出全部写法，说哪个字段不认识，不说「必须有 decision、optionId」这种只属于一种写法的话。
+    const wrongField = await messageOf({ choiceId: "a" });
+    expect(wrongField).toContain("没有这些字段：choiceId");
+    expect(wrongField).toContain("input 的写法：{decision=select, optionId}");
+    expect(wrongField).not.toContain("must have required properties");
+    // decision 对了、少了 optionId：只说 select 这种写法缺什么，不把别的写法的固定值当成错。
+    const missing = await messageOf({ decision: "select" });
+    expect(missing).toContain("must have required properties optionId");
+    expect(missing).not.toContain("只能是");
+    expect(getDecisionRequest(db, request.id)?.state).toBe("pending");
+
+    // 按 target_id 查，和只按 target_type 查给的 input、hint 一样。
+    const listed = (await listLeadUiActions(db, { type: "decision", id: String(request.id) }, { turnId: null })).actions[0]!;
+    expect(listed).toMatchObject({
+      id: "resolve", input: "{decision=select, optionId} 或 {decision=respond, resolution} 或 {decision=dismiss}",
+      hint: UI_ACTIONS.decision.resolve.hint,
+    });
+    const catalog = uiActionCatalogText(["decision"]);
+    expect(catalog).toContain(`input：${listed.input}。${listed.hint}`);
+  });
+
+  it("returns the input and the hint of every action when Lead lists a target by id", async () => {
+    const { service } = fakeRuntimeSwitch();
+    const runtime = await listLeadUiActions(db, { type: "runtime", id: "codex" }, { services: { runtimeSettings: service }, turnId: null });
+    for (const action of runtime.actions) {
+      const definition = UI_ACTIONS.runtime[action.id as keyof typeof UI_ACTIONS.runtime];
+      expect(action.hint).toBe(definition.hint);
+      expect(typeof action.input).toBe("string");
+      expect(uiActionCatalogText(["runtime"])).toContain(`input：${action.input}。${action.hint}`);
+    }
+  });
 });
 
 // 审查（2026-10-22）第 3 条的回归测试：下层不能只认 onBehalfOf，要自己再核对那一轮。

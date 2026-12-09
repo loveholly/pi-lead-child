@@ -119,6 +119,18 @@ describe("the ticket action catalog", () => {
     for (const id of TICKET_ACTION_IDS) expect(text).toContain(`- ${id}（${TICKET_ACTIONS[id].label}）`);
   });
 
+  // 工单 #624：固定值的字段在清单里写出允许的值，传错时报错里也写出来，并带上这个操作的提示。
+  it("lists the allowed values of a fixed field, and names them when Lead passes a wrong one", async () => {
+    expect(ticketActionCatalogText()).toContain("- set_priority（改优先级）：");
+    expect(ticketActionCatalogText()).toContain("input：{priority=urgent|high|normal|low}");
+    const wrong = await refusal(runTicketAction(db, {
+      itemId: ready(), action: "set_priority", input: { priority: "P1" }, caller: lead(null), reason: "用户说很急",
+    }));
+    expect(wrong.code).toBe("invalid_input");
+    expect(wrong.message).toContain('/priority 只能是 urgent、high、normal、low 之一，传的是 "P1"');
+    expect(wrong.message).toContain(`提示：${TICKET_ACTIONS.set_priority.hint}`);
+  });
+
   it("marks opening a PR as external and abandoning changes as irreversible", () => {
     expect(TICKET_ACTIONS.open_pr).toMatchObject({ external: true, irreversible: false });
     expect(TICKET_ACTIONS.abandon).toMatchObject({ external: false, irreversible: true });
