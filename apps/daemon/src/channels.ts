@@ -294,6 +294,8 @@ export function startChannels(input: {
   config?: PlcChannelsConfig;
   // 请求 A 的候选仓库、配置里的主人名和助手名。
   lookupCandidates?: ChannelHubOptions["lookupCandidates"];
+  // 认本机 checkout 的路径（派改代码的工单，工单 #629）。
+  localCheckout?: ChannelHubOptions["localCheckout"];
   ownerName?: ChannelHubOptions["ownerName"];
   assistantName?: ChannelHubOptions["assistantName"];
   // 署名里助手名前面的 emoji 的生效值（设置 → 身份与风格 → 形象的值 > 配置 > 缺省，2026-10-28）。交给内置来源，每发一条消息问一次。
@@ -343,6 +345,7 @@ export function startChannels(input: {
     ...(input.smartModel ? { smartModel: input.smartModel } : {}),
     ...(input.textModel ? { textModel: input.textModel } : {}),
     ...(input.lookupCandidates ? { lookupCandidates: input.lookupCandidates } : {}),
+    ...(input.localCheckout ? { localCheckout: input.localCheckout } : {}),
     ...(input.ownerName ? { ownerName: input.ownerName } : {}),
     ...(input.assistantName ? { assistantName: input.assistantName } : {}),
     ...(input.pullRequestOf ? { pullRequestOf: input.pullRequestOf } : {}),
