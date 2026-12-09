@@ -1,8 +1,16 @@
 // Slack 浏览器会话方式用的 gabriel-slack（npm 包，MIT，用网页版 Slack 的会话 cookie 连接；用户 2026-11-02 定）。
 // 只有这个文件 import 它，别的代码经过这里用。
-//   - 版本锁死在 0.1.1（packages/engine/package.json 写精确版本，package-lock.json 记下 sha512）。用之前审查过 npm 上发布的代码：
-//     tarball 的哈希和 SLSA 来源证明一致（GitHub 托管的 runner 从 tag node-v0.1.1 构建），从那个 tag 的源码重新编译出的 JS
-//     和发布的逐个相同，没有安装脚本，只连 Slack 的主机。
+//   - 版本锁死在 0.10.0（packages/engine/package.json 写精确版本，package-lock.json 记下 sha512）。
+//     0.1.1 用之前审查过 npm 上发布的代码：tarball 的哈希和 SLSA 来源证明一致（GitHub 托管的 runner 从 tag node-v0.1.1 构建），
+//     从那个 tag 的源码重新编译出的 JS 和发布的逐个相同，没有安装脚本，只连 Slack 的主机。
+//     升到 0.10.0（2026-12-09）时审查了发布包和 0.1.1 的差异：tarball 的哈希和 SLSA 来源证明一致（GitHub 托管的 runner
+//     从 tag node-v0.10.0 构建），没有安装脚本，新代码只连 Slack 的主机（设备绑定会话的续期地址也只接受 https 的 slack.com）。
+//     这里用到的 GabrielCore 接口没有变。行为上和我们有关的变化：
+//       a. 会话被登录的浏览器绑定了设备（Slack 2026-11-16 起对新的网页登录这样做）、而我们只有 d cookie 时，
+//          Web API 的 403 加 challenge、或者网关在 hello 之前的 service not available，都让会话进入 AUTH_DEAD
+//          （0.1.1 只会一直重连）。传输把它报成会话失效（signed_out）。
+//       b. 可以重试的调用遇到不是 JSON 的回答也重试；报错的话后面带每次尝试的结果（不含地址和凭据）。
+//     没有用到的新功能：设备绑定的会话（auth.deviceBoundSession，要在登录时由 SDK 注册密钥并存下来）。
 //   - 只用底层的 GabrielCore（换令牌、Web API、WebSocket、心跳、重连、令牌刷新）。消息分类、补拉、回复都用我们自己的。
 //   - 审查发现的两处在这里补上：
 //     1. 服务器给的重连地址（reconnect_url）没有检查主机，连接带着 cookie：createWebSocket 只接受 wss:// 加 Slack 的主机。

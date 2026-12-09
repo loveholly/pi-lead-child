@@ -262,6 +262,22 @@ describe("the session transport", () => {
     expect(text).not.toContain(FAKE_SLACK_SESSION_COOKIE);
     expect(text).not.toContain(FAKE_SLACK_SESSION_TOKEN);
   });
+
+  // gabriel-slack 0.10.0 起：网关在 hello 之前拒绝、auth.test 回 403 加 challenge 时，会话被判为失效（device_bound_elsewhere）。
+  // 0.1.1 只会一直退避重连。
+  it("reports a session that the browser bound to its own device as ended, and stops trying", async () => {
+    start();
+    await connected();
+    slack.bindSessionElsewhere();
+    slack.dropSession();
+    await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ state: "error", error: SLACK_SESSION_ENDED, reason: "signed_out" }), { timeout: 5_000 });
+    const sockets = slack.sessionSockets.length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(slack.sessionSockets.length).toBe(sockets);
+    const text = logs.join("\n");
+    expect(text).not.toContain(FAKE_SLACK_SESSION_COOKIE);
+    expect(text).not.toContain(FAKE_SLACK_SESSION_TOKEN);
+  });
 });
 
 // 工单 09（规格 5.8）：浏览器会话方式下「允许 Lead 代你发消息」缺省关。关着时不往 Slack 写任何东西，读照常。
