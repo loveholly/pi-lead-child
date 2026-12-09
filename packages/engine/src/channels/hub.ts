@@ -117,6 +117,7 @@ import { handbookDecisionFor } from "./handbook-suggestions.js";
 import {
   BUSINESS_MAP_NOTE_TITLE, channelIntakeRef, CHANNEL_INTAKE_QUESTION_VERSION, CHANNEL_INTAKE_TIMEOUT_MS, judgeChannelIntake, judgeHandlingVerb, type ChannelIntakeResult, type ChannelLookupCandidate,
 } from "./intake.js";
+import { findLocalCheckout } from "./local-checkout.js";
 import { lookupDto } from "./lookup-dto.js";
 import { workLinksOf } from "./work-links.js";
 import { ChannelOutbox, scrubCredential, type ChannelOutboundOutcome, type ChannelOutboundPurpose } from "./outbound.js";
@@ -179,6 +180,8 @@ export interface ChannelHubOptions {
   urgencyTimeoutMs?: number;
   // 请求 A 的 target_repo 选项（daemon 的 listLookupCandidates）。每次问请求 A 调一次。
   lookupCandidates?: () => readonly ChannelLookupCandidate[];
+  // 认本机 checkout 的路径时用（findLocalCheckout，工单 #629）：~ 展开成的 home、符号链接的真实路径。daemon 给。
+  localCheckout?: { home?: string; realpath?: (path: string) => string | null };
   // 披露署名里的主人名的第二选择（配置 channels.ownerName）。第一选择是凭据里的 accountName，最后是「用户」。
   ownerName?: () => string | null;
   // 披露署名里的助手名：daemon 给配置的 channels.assistantName，没有时是 Lead 的名字。不给或者是空的时用 disclosure.ts 的缺省名字。
@@ -378,6 +381,25 @@ export interface ChannelLeadDispatchResult {
   grant: string[];
   // Lead 要的、超出上限被丢掉的部分。
   dropped: string[];
+  // 给 Lead 的一句提醒，例如这一句还能改代码（工单 #629）。
+  note?: string;
+}
+
+/** 派改代码的工单时 Lead 选的仓库（dispatch_agent_task 的 intent=coding，工单 #629）。 */
+export interface ChannelLeadCodingInput {
+  repos?: string[];
+  localRepos?: string[];
+}
+
+/** 改代码的工单建在哪儿：repository 是 GitHub 的 owner/name，workdir 是本机 checkout 的根目录；至少有一个。 */
+export interface ChannelLeadCodingTarget {
+  cardId: number;
+  forSeq: number;
+  // 交接说明里起作用的那一句。
+  situation: string;
+  requester: string;
+  repository: string | null;
+  workdir: string | null;
 }
 
 /** Lead 记下怎么处理一条消息事件（record_disposition）以后，卡怎样了。 */
@@ -1796,19 +1818,24 @@ export class ChannelHub {
    * （只有 Lead 派活时才发，spec D9），结果回到通道的 ⑦。
    */
   async leadDispatch(eventSeq: number, input: ChannelLeadDispatchInput): Promise<ChannelLeadDispatchResult> {
-    const { card } = this.leadTarget(eventSeq);
-    const pending = this.leadRequests({ cardId: card.id, stage: "intake" }).at(-1);
+    const { card, event } = this.leadTarget(eventSeq);
+    // Lead 点名的那条消息（工单 #629）：它自己的请求还没定时派它的；同一张卡上更新的消息不能顶替它的上限。
+    const ownSeq = typeof event.payload.forSeq === "number" ? event.payload.forSeq : null;
+    const pendingRequests = this.leadRequests({ cardId: card.id, stage: "intake" });
+    const pending = pendingRequests.find((candidate) => candidate.forSeq === ownSeq) ?? pendingRequests.at(-1);
     const request = pending ?? this.followUpDispatch(card.id, eventSeq, input);
     const followUp = !pending && request.stage === "intake";
     if (request.action === "tell") {
       throw new ChannelActionError("invalid_action", `卡 #${card.id} 是对方在接着回答用户刚说的话：权限上限只让你告诉用户，不能派活`);
     }
     // 交接说明（issue 03）：只告诉你、婉拒不派活。交给你可以派只读的咨询或进度，帮你拟草稿（和以前「问你」一样）。说明下一步。
-    const ceiling = this.replyCeilingOf(card.id);
+    // 上限按 Lead 点名的那条消息算（工单 #629：12-09 同一张卡上后来的一句「上面都不像的」顶替了「有人请我排查或修复问题」）。
+    const ceiling = this.replyCeilingOf(card.id, ownSeq ?? undefined);
     if (ceiling && (ceiling.final === "tell" || ceiling.final === "refuse")) {
       throw new ChannelActionError("invalid_action", `交接说明让这条消息按「${ceiling.situation.text}」${HANDBOOK_MODE_LABELS[ceiling.final]}，`
         + "不派活。下一步：拟一份回复用 notify_user 交给用户；认为句子选错了，用 repick_situation 改选一句并写理由");
     }
+    const options = dispatchOptionsText(ceiling);
     // 派活的上限（issue 04）：有交接说明的结论时按这一句的能力（abilitiesGrantBound）；这一句没有派活的能力（例如交给你、
     // 兜底的自己判断）时，和以前一样只能派只读的咨询或者进度，帮你拟草稿。没有交接说明的旧消息按意图。
     const sentenceBound = ceiling ? abilitiesGrantBound(ceiling.abilities) : null;
@@ -1816,14 +1843,17 @@ export class ChannelHub {
     const intent = input.intent ?? (sentenceBound
       ? sentenceBound.pullRequest ? reviewIntent(sentenceBound) : sentenceBound.connections.includes(ATLASSIAN_CONNECTION) ? "progress" : "knowledge"
       : request.intent && isGrantIntent(request.intent) ? request.intent : null);
-    if (!intent) throw new ChannelActionError("invalid_action", "这个请求不是要干活的意图：要派工单，请说明是 knowledge（咨询）还是 progress（进度）");
+    if (!intent) {
+      throw new ChannelActionError("invalid_action", "没有给 intent，收件判断也没有认出要干的活"
+        + `（意图是「${request.intent ? CHANNEL_INTENT_LABELS[request.intent] : "没有"}」）：要派工单，写明 intent。${options}`);
+    }
     const reviews = intent === "code_review" || intent === "approve";
     if (sentenceBound && reviews && !sentenceBound.pullRequest) {
-      throw new ChannelActionError("invalid_action", `交接说明里的「${ceiling!.situation.text}」不能在 PR 上评论或批准：派 knowledge 或 progress，`
-        + "或者认为句子选错了，用 repick_situation 改选一句");
+      throw new ChannelActionError("invalid_action", `交接说明里的「${ceiling!.situation.text}」不能在 PR 上评论或批准。${options}`
+        + "认为句子选错了，用 repick_situation 改选一句");
     }
     if (!sentenceBound && !(request.intent && isGrantIntent(request.intent) && !ceiling) && intent !== "knowledge" && intent !== "progress") {
-      throw new ChannelActionError("invalid_action", "这条消息没有派活的能力（看交接说明里的这一句）：只能派只读的咨询或者进度，帮用户拟草稿");
+      throw new ChannelActionError("invalid_action", `这条消息没有派 ${intent} 的能力（看交接说明里的这一句）。${options}`);
     }
     const adapter = this.options.registry.get(request.channel);
     if (!adapter) throw new ChannelActionError("unavailable", `来源 ${request.channel} 现在没有接上`);
@@ -1839,7 +1869,77 @@ export class ChannelHub {
     const dispatched = await this.dispatchTask(adapter, request, {
       intent, summary: input.summary, scope, followUp, ...(sentenceBound ? { bound: sentenceBound } : {}),
     });
-    return { itemId: dispatched.itemId, runId: dispatched.runId, grant: describeRunGrant(dispatched.grant), dropped: dispatched.dropped };
+    // 这一句能改代码，Lead 却派了只读的活：告诉它改代码的路（工单 #629）。
+    const note = ceiling?.abilities.includes("coding_ticket")
+      ? `交接说明里的「${ceiling.situation.text}」能改代码、开 draft PR：要修，用 dispatch_agent_task 的 intent=coding 再派一张编码工单`
+      : undefined;
+    return {
+      itemId: dispatched.itemId, runId: dispatched.runId, grant: describeRunGrant(dispatched.grant), dropped: dispatched.dropped,
+      ...(note ? { note } : {}),
+    };
+  }
+
+  /**
+   * 派一张改代码的工单以前（dispatch_agent_task 的 intent=coding，工单 #629）：按 Lead 点名的那条消息看交接说明能不能改代码，
+   * 认出要改的仓库。工单由 Lead 的 create_task 建（编码工单的那一套：隔离 worktree、交付后开 draft PR），建好以后调
+   * recordLeadCodingDispatch 记下这次派活。不能派时抛 ChannelActionError，写明能派哪些活。
+   *   repos       GitHub 仓库 owner/name，用第一个；
+   *   localRepos  本机的 checkout：绝对路径、owner/name 或者仓库名（和上下文包认 checkout 同一套写法），用第一个。
+   */
+  leadCodingTarget(eventSeq: number, input: ChannelLeadCodingInput): ChannelLeadCodingTarget {
+    const { card, event } = this.leadTarget(eventSeq);
+    const forSeq = typeof event.payload.forSeq === "number" ? event.payload.forSeq : null;
+    const request = forSeq === null ? null : this.leadRequestRows({ cardId: card.id, stage: "intake", forSeq, undecided: false })[0];
+    if (!request || forSeq === null) {
+      throw new ChannelActionError("invalid_action", `#${eventSeq} 没有可以派活的请求（工单 05 以前的消息）。${dispatchOptionsText(null)}`);
+    }
+    if (request.action === "tell") {
+      throw new ChannelActionError("invalid_action", `卡 #${card.id} 是对方在接着回答用户刚说的话：权限上限只让你告诉用户，不能派活`);
+    }
+    const ceiling = this.replyCeilingOf(card.id, forSeq);
+    if (!ceiling?.abilities.includes("coding_ticket")) {
+      const sentence = ceiling ? `交接说明里起作用的「${ceiling.situation.text}」` : "这条消息没有交接说明的结论，";
+      throw new ChannelActionError("invalid_action", `${sentence}没有「改代码、开 draft PR」的能力，不能派改代码的工单。`
+        + `${dispatchOptionsText(ceiling)}认为句子选错了（例如对方其实是请用户修一个问题），用 repick_situation 改选一句并写理由`);
+    }
+    const dispatched = this.dispatchedFor(forSeq);
+    if (dispatched.count >= CHANNEL_MAX_TASKS_PER_MESSAGE) {
+      throw new ChannelActionError("invalid_action", `这条消息已经派了 ${dispatched.count} 张工单，不能再派。${DISPATCH_NEXT_STEP}`);
+    }
+    const local = input.localRepos?.find((name) => name.trim()) ?? null;
+    const found = local ? findLocalCheckout(this.candidates(), local, this.options.localCheckout ?? {}) : null;
+    if (local && !found?.root) {
+      throw new ChannelActionError("invalid_action", `找不到本机的 checkout ${local}：local_repos 写本机 checkout 的绝对路径、owner/name 或者仓库名`
+        + "（上下文包里写着「本地有 checkout（…）」的那个）；本机没有时只给 repos（owner/name），系统会 clone 一份");
+    }
+    const localGithub = found?.github ? `${found.github.owner}/${found.github.repo}` : null;
+    const github = input.repos?.find((name) => name.trim())?.trim() ?? localGithub;
+    if (github && localGithub && github.toLowerCase() !== localGithub.toLowerCase()) {
+      throw new ChannelActionError("invalid_action", `本机的 checkout ${found!.root} 是 ${localGithub}，不是 ${github}：repos 和 local_repos 要是同一个仓库`);
+    }
+    if (!github && !found) {
+      throw new ChannelActionError("invalid_action", "改代码要知道改哪个仓库：repos 写 owner/name，或者 local_repos 写本机 checkout 的路径或名字");
+    }
+    return {
+      cardId: card.id, forSeq, situation: ceiling.situation.text,
+      requester: (card.sender.name || "对方").slice(0, 120),
+      repository: github ?? null, workdir: found?.root ?? null,
+    };
+  }
+
+  /** 改代码的工单建好了（leadCodingTarget 之后）：记成 Lead 对这条消息的派活，派过几张照样按它数。 */
+  recordLeadCodingDispatch(eventSeq: number, created: { itemId: number }): void {
+    const { card, event } = this.leadTarget(eventSeq);
+    const forSeq = typeof event.payload.forSeq === "number" ? event.payload.forSeq : null;
+    const request = forSeq === null ? null : this.leadRequestRows({ cardId: card.id, stage: "intake", forSeq, undecided: false })[0];
+    if (!request || forSeq === null) return;
+    const reason = `Lead 派了改代码的工单 #${created.itemId}`;
+    const pending = this.leadRequestAt("intake", forSeq);
+    if (!pending || !this.recordLeadDecision(pending, "dispatch", "lead", reason, { itemId: created.itemId })) {
+      this.recordLeadDecision(request, "dispatch", "lead", reason, { itemId: created.itemId }, extraCodingRef(forSeq, created.itemId));
+    }
+    this.refreshLaneOf(card);
+    this.cardsChanged([card.id]);
   }
 
   /**
@@ -2942,8 +3042,10 @@ export class ChannelHub {
    * 这张卡上最新一条消息按交接说明的上限（issue 03）：Lead 改选过句子就按改选的（channel.situation.repicked）。
    * 不管 Lead 有没有决定过这条消息：派活以后交回的结果、Lead 后来的回复都按它。旧事件没有交接说明的结论时是 null（不限制）。
    */
-  private replyCeilingOf(cardId: number): NonNullable<LeadRequest["handbook"]> | null {
-    const request = this.leadRequestRows({ cardId, stage: "intake", undecided: false, newest: true })[0];
+  // forSeq：按这条消息的请求算（Lead 点名了一条消息时）；不给时按这张卡最新的请求。
+  private replyCeilingOf(cardId: number, forSeq?: number): NonNullable<LeadRequest["handbook"]> | null {
+    const request = (forSeq !== undefined ? this.leadRequestRows({ cardId, stage: "intake", forSeq, undecided: false })[0] : undefined)
+      ?? this.leadRequestRows({ cardId, stage: "intake", undecided: false, newest: true })[0];
     if (!request) return null;
     const row = this.db.prepare(
       `SELECT payload FROM events WHERE source = 'system' AND kind = ? AND json_valid(payload)
@@ -5482,6 +5584,25 @@ const legacyReplyDecidedRef = (forSeq: number) => `channel-lead-decided:reply:${
 const pullRequestKey = (pr: { owner: string; repo: string; number: number }) => `${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase();
 // 同一条消息多派的一张工单（另一个 PR，或者交回以后重派以外的情况）：按 Run 记。
 const extraDispatchRef = (forSeq: number, runId: number) => `channel-lead-dispatched:${forSeq}:run:${runId}`;
+// 同一条消息派的改代码工单（工单 #629）：按工单号另记一条。
+const extraCodingRef = (forSeq: number, itemId: number) => `channel-lead-dispatched:${forSeq}:item:${itemId}`;
+
+/**
+ * 能派哪些活（工单 #629）：报错里写出可选的意图。按交接说明里起作用的那一句的能力；没有交接说明的结论、或者这一句没有派活的能力时，
+ * 只能派只读的咨询或者进度（帮用户拟草稿）。
+ */
+export function dispatchOptionsText(ceiling: { situation: { text: string }; abilities: readonly HandbookAbility[] } | null): string {
+  const has = (ability: HandbookAbility) => Boolean(ceiling?.abilities.includes(ability));
+  const options = [
+    "knowledge（只读咨询：读代码和文档、CDP）",
+    "progress（只读查进度：再加 Jira 这类连接）",
+    ...(has("review_comment") || has("approve") ? ["code_review（在这个 PR 上留评论）"] : []),
+    ...(has("approve") ? ["approve（批准这个 PR，GitHub 的守卫另外检查）"] : []),
+    ...(has("coding_ticket") ? ["coding（改代码、开 draft PR：建一张编码工单，repos 写 owner/name 或 local_repos 写本机 checkout）"] : []),
+  ];
+  const which = ceiling ? `交接说明里的「${ceiling.situation.text}」能派：` : "这条消息没有交接说明的结论，能派：";
+  return `${which}${options.join("；")}。`;
+}
 // 一条消息最多派这么多张子 agent 工单（每个 PR 一张，加上失败以后的重派）。再多就开普通工单。
 export const CHANNEL_MAX_TASKS_PER_MESSAGE = 6;
 // 派不了时 Lead 的下一步（AGENTS.md：新的拒绝要说 Lead 下一步做什么）。

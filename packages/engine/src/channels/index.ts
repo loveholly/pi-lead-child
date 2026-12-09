@@ -16,6 +16,7 @@ export * from "./payload.js";
 export * from "./urgency.js";
 export * from "./memory.js";
 export * from "./intake.js";
+export * from "./local-checkout.js";
 export * from "./intake-llm.js";
 export * from "./reply-check.js";
 export * from "./reply-target.js";

@@ -3,8 +3,9 @@
 // 客户端（companion、plc）走 paired 网关。数据目录里的 plc.sock（Unix socket + LF-JSONL）
 // 只做本机自举和运维，见下面 createServer 处的说明。
 import { connect as netConnect, createServer, type Server, type Socket } from "node:net";
-import { existsSync, mkdirSync, unlinkSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, mkdirSync, realpathSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
   clearInterval as clearNodeInterval, clearTimeout as clearNodeTimeout, setInterval as setNodeInterval, setTimeout as setNodeTimeout,
@@ -271,7 +272,7 @@ import { RuntimeSettings } from "./runtime-settings.js";
 import {
   createHealthRecovery, parseRecheckRuntime, recoveryIntervalMs, startHealthRecoveryLoop, type RecheckResult,
 } from "@pi-lead-child/engine";
-import { createRuntimePreflight } from "@pi-lead-child/engine";
+import { createRuntimePreflight, grantLocalRepoOf } from "@pi-lead-child/engine";
 import {
   leadModelSwitchStatusMessage,
   shouldFailEmptyLeadTurn,
@@ -3170,11 +3171,16 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       .map(({ repo, root, github }) => ({ repo, root, github })));
   // 启动时先在后台扫一遍，第一次问请求 A 时就有本地仓库。
   if (!lookupCandidatesOverride) lookupCandidates();
-  resolveGrantLocalRepo = (name) => {
-    const wanted = name.trim().toLowerCase();
-    const found = lookupCandidates().find((candidate) => candidate.repo.toLowerCase() === wanted || basename(candidate.root).toLowerCase() === wanted);
-    return found ? { name: found.repo, root: found.root, ...(found.github ? { github: `${found.github.owner}/${found.github.repo}` } : {}) } : null;
+  const realpathOrNull = (path: string): string | null => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return null;
+    }
   };
+  // 派活的 local_repos 和上下文包认本机 checkout 用同一套写法（engine 的 findLocalCheckout，工单 #629）：
+  // owner/name、仓库名、目录名，或者根目录的绝对路径（~ 开头也行，符号链接按真实路径认）。
+  resolveGrantLocalRepo = (name) => grantLocalRepoOf(lookupCandidates(), name, { home: homedir(), realpath: realpathOrNull });
   // 派单器（landing.md C1）：通道派给子 agent 的工单。结果交给发起方登记的回调（通道），不叫醒 Lead。
   const agentTasks = createAgentTaskDispatcher({
     db, dbPath: opts.dbPath, dataDir: opts.dataDir, connections, log, runtimes: runtimeRegistry,
@@ -3421,6 +3427,15 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       dispatch: (eventSeq, input) => {
         if (!channelHub) throw new Error("没有接任何外部通道");
         return channelHub.leadDispatch(eventSeq, input);
+      },
+      // 派改代码的工单（intent=coding，工单 #629）：hub 核对交接说明、认出仓库；工单由 Lead 的 create_task 建，建好再记下。
+      codingTarget: (eventSeq, input) => {
+        if (!channelHub) throw new Error("没有接任何外部通道");
+        return channelHub.leadCodingTarget(eventSeq, input);
+      },
+      recordCoding: (eventSeq, created) => {
+        if (!channelHub) throw new Error("没有接任何外部通道");
+        channelHub.recordLeadCodingDispatch(eventSeq, created);
       },
       notify: (eventSeq, input) => {
         if (!channelHub) throw new Error("没有接任何外部通道");
@@ -5580,6 +5595,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     // 请求 A 的候选仓库、披露署名里的主人名（凭据里取不到时用配置的）和助手名。
     // 助手名：配置的 channels.assistantName，没有时是 Lead 的名字（设置 → 身份与风格；用户 2026-10-22，以前缺省是 Fairy）。
     lookupCandidates,
+    localCheckout: { home: homedir(), realpath: realpathOrNull },
     ownerName: () => plcConfig.channels?.ownerName?.trim() || null,
     assistantName: channelAssistantName,
     // 署名里助手名前面的 emoji（Lead 的形象，2026-10-28）：设置页的值 > 配置 > 缺省，每发一条消息读一次，改了以后下一条就用新的。

@@ -194,7 +194,7 @@ import {
 import { createSkillTools, type UserSkillInfo } from "./skill-tools.js";
 import { applyLeadToolExposure } from "./tool-exposure.js";
 import { createDesignTools } from "./design-tools.js";
-import { createChannelCardTools, externalMessageOf, type LeadChannelCards } from "./channel-tools.js";
+import { createChannelCardTools, externalMessageOf, type LeadChannelCards, type LeadCodingTaskInput, type LeadCodingTaskResult } from "./channel-tools.js";
 import { describeEvidence, MESSAGE_EVIDENCE, type EvidenceItem } from "./credibility/evidence.js";
 import { judgeVerificationClaim, type VerificationClaim } from "./credibility/verification-claim.js";
 import { fallbackWithMessages, resolveChannelMessages, type ChannelMessageReference } from "./credibility/channel-message.js";
@@ -1646,6 +1646,34 @@ const SCHEDULE_CHANGED_EVENT = {
   type: "ticket.updated", requiredScope: "tickets:view", payload: { snapshotRequired: true },
 } as const;
 
+/**
+ * 通道派的改代码工单（dispatch_agent_task 的 intent=coding，工单 #629）：调 create_task（编码工单的那一套：认仓库、本机没有时 clone、
+ * 隔离 worktree、交付后开 draft PR），再开跑。同一条消息用同一个 dedupe_key，重复派时返回那一张，不再开跑。
+ */
+async function createChannelCodingTask(
+  tools: readonly ToolDefinition<any>[], input: LeadCodingTaskInput,
+  start: (ticketId: number, reason: string) => Promise<unknown>,
+): Promise<LeadCodingTaskResult> {
+  const createTask = tools.find((tool) => tool.name === "create_task");
+  if (!createTask) throw new Error("没有 create_task，建不了编码工单");
+  const result = await createTask.execute("channel-coding", {
+    title: input.title, brief: input.brief, workflow_kind: "coding", dedupe_key: input.dedupeKey,
+    ...(input.repository ? { repository: input.repository } : {}), ...(input.workdir ? { workdir: input.workdir } : {}),
+  } as never, undefined, undefined, undefined as never) as { content: Array<{ type: string; text?: string }> };
+  const text = result.content.map((part) => part.text ?? "").join("\n");
+  // create_task 的回执：「created task #N（…）」或者 dedupe_key 找到的「已有工单 #N（…）」。
+  const match = /^(created task|已有工单) #(\d+)/u.exec(text);
+  if (!match) throw new Error(`编码工单没有建成：${text.slice(0, 300)}`);
+  const itemId = Number(match[2]);
+  if (match[1] !== "created task") return { itemId, created: false, started: false, startError: "这条消息已经派过这张编码工单", text };
+  try {
+    await start(itemId, input.reason);
+    return { itemId, created: true, started: true, text };
+  } catch (error) {
+    return { itemId, created: true, started: false, startError: error instanceof Error ? error.message : String(error), text };
+  }
+}
+
 export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
   const { db } = deps;
   const runtimeCatalogText = formatRuntimeCatalogForLead(resolveLeadCatalog(deps));
@@ -1698,7 +1726,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
     ...(deps.pullRequestRunner ? { pullRequestRunner: deps.pullRequestRunner } : {}),
   });
 
-  return [
+  const tools: ToolDefinition<any>[] = [
     defineTool({
       name: "resolve_workspace", label: "Resolve Workspace",
       description: "读取工单沿父链解析出的权威 workspace，不创建或改变状态。",
@@ -4488,7 +4516,10 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
     ...createAttachmentTools({ db, dataDir: deps.dataDir, channelCards: deps.channelCards }),
     // 处理消息事件的通用工具（统一消息事件 spec D8，工单 05）：派活、读对话（channel-tools.ts），回复到来源（每个入口都有），
     // 告诉用户、记下已处理（notify_user、record_disposition，在上面）。
-    ...createChannelCardTools(deps.channelCards, db),
+    // intent=coding（工单 #629）：用下面的 create_task 建编码工单，再走工单操作 start 开跑（和 hand_off 一样）。
+    ...createChannelCardTools(deps.channelCards, db, {
+      createCodingTask: (input) => createChannelCodingTask(tools, input, (ticketId, reason) => runLeadTicketAction(ticketId, "start", undefined, reason)),
+    }),
     createReplyToSourceTool(deps),
     // 外部通道的专用工具：发消息、回表情、卡上的事做完了（2026-10-26）。和 perform_action 是同一个操作。
     ...(deps.channelCards ? createChannelActionTools(deps) : []),
@@ -5187,6 +5218,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
       },
     }),
   ];
+  return tools;
 }
 
 /**

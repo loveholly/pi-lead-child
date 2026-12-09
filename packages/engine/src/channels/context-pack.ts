@@ -28,6 +28,7 @@ import {
 } from "@pi-lead-child/store";
 import { deadline, errorText } from "../smart-model/deadline.js";
 import type { SmartTextComplete } from "../smart-model/types.js";
+import { localCheckoutNames, LOCAL_CHECKOUT_NAME_MIN } from "./local-checkout.js";
 import { summarizeChannelMessages } from "./memory.js";
 
 /** 对话摘要问模型时的用途（decision_model.called 和 get_system_usage 按它统计）。 */
@@ -57,7 +58,7 @@ const SAME_OBJECT_MS = 7 * DAY;
 // 第 3 项：最多几个对象；状态最多多少字；仓库名至少几个字（太短的名字在原话里认不准）。
 const OBJECTS_MAX = 6;
 const STATUS_MAX = 200;
-const REPO_NAME_MIN = 3;
+const REPO_NAME_MIN = LOCAL_CHECKOUT_NAME_MIN;
 // 第 4 项：最多几张卡；每张卡最多几句、每句（和开头那条消息）多少字。
 const HISTORY_MAX = 3;
 const HISTORY_NOTES_MAX = 4;
@@ -622,8 +623,8 @@ function mentionedObjects(deps: ContextPackDeps, texts: readonly string[]): Mess
     }
     for (const candidate of repos) {
       const full = candidate.github ? `${candidate.github.owner}/${candidate.github.repo}` : candidate.repo;
-      const names = [candidate.repo, full, candidate.repo.split("/").at(-1) ?? candidate.repo]
-        .filter((name, index, all) => name.length >= REPO_NAME_MIN && all.indexOf(name) === index);
+      // 和派活解析 local_repos 同一套名字（local-checkout.ts，工单 #629）。
+      const names = localCheckoutNames(candidate).filter((name) => name.length >= REPO_NAME_MIN);
       if (!names.some((name) => mentions(text, name))) continue;
       const where = candidate.root ? `本地有 checkout（${candidate.root}）` : null;
       const status = where && candidate.github ? `${where}，GitHub 上是 ${candidate.github.owner}/${candidate.github.repo}` : where;
