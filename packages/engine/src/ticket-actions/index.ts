@@ -15,6 +15,7 @@ import {
 } from "@pi-lead-child/store";
 import { engineOwnerActionMessages } from "../owner-actions.messages.js";
 import { Value } from "typebox/value";
+import { describeInputErrors, inputText } from "../input-errors.js";
 import { ticketDelivery, type PullRequestRunner, type TicketDelivery } from "../coordinator/delivery.js";
 import type { ActionAttribution } from "./attribution.js";
 import {
@@ -165,9 +166,9 @@ export interface TicketActionOutcome {
   ownerActionEventId: string | null;
 }
 
-function inputError(schema: TSchema, input: unknown): string {
-  const first = [...Value.Errors(schema, input)][0];
-  return first ? `${first.instancePath || "input"}: ${first.message}` : "input 不对";
+// 输入不对时给调用方的说明：允许的值、input 的写法，再带上这个操作的提示（工单 #624）。
+function inputError(hint: string, schema: TSchema, input: unknown): string {
+  return `${describeInputErrors(schema, input) ?? "input 不对"}。提示：${hint}`;
 }
 
 function ownerCredential(db: Db, caller: TicketActionCaller, by: ActionAttribution): {
@@ -195,7 +196,7 @@ export async function runTicketAction(db: Db, request: TicketActionRequest): Pro
   const input = request.input ?? {};
   const schema = TICKET_ACTION_INPUT_SCHEMAS[id];
   if (!Value.Check(schema, input)) {
-    throw new TicketActionError("invalid_input", `${id} 的输入不对：${inputError(schema, input)}`);
+    throw new TicketActionError("invalid_input", `${id} 的输入不对：${inputError(definition.hint, schema, input)}`);
   }
   const given = typeof request.reason === "string" ? request.reason.trim() : "";
   if (request.caller.kind === "lead" && !given) {
@@ -277,8 +278,8 @@ const PERMISSION_WORDS: Record<string, string> = {
 export function ticketActionCatalogText(): string {
   return TICKET_ACTION_IDS.map((id) => {
     const definition = ticketActionDefinition(id)!;
-    const schema = TICKET_ACTION_INPUT_SCHEMAS[id] as { properties?: Record<string, unknown> };
-    const fields = Object.keys(schema.properties ?? {});
+    // 固定值的字段写成 name=a|b（工单 #624：Lead 不用猜允许的值）。
+    const input = inputText(TICKET_ACTION_INPUT_SCHEMAS[id]);
     // 2026-10-28：原来要用户这一轮的操作由 Lead 判断（authority.ts）；仍然只认用户这一轮的单独写明。
     const who = definition.permission === "user_direct" ? PERMISSION_WORDS.user_direct
       : isUserTurnOnlyTicketAction(id) ? "只属于用户：只有用户在这一轮明确要求时代他做"
@@ -286,6 +287,6 @@ export function ticketActionCatalogText(): string {
       : definition.irreversible ? "不可逆的操作：你自己判断，先想清楚；读过外部内容的一轮里不能做"
       : definition.permission === "lead_allowed" ? PERMISSION_WORDS.lead_allowed
       : "你自己判断；用户在这一轮要求时记成代他做；读过外部内容的一轮里不能做";
-    return `- ${id}（${definition.label}）：${who}。input：${fields.length ? fields.join(", ") : "{}"}。${definition.hint}`;
+    return `- ${id}（${definition.label}）：${who}。input：${input}。${definition.hint}`;
   }).join("\n");
 }

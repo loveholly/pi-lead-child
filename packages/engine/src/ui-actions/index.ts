@@ -17,6 +17,7 @@ import {
 import { engineOwnerActionMessages } from "../owner-actions.messages.js";
 import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
+import { describeInputErrors, inputText } from "../input-errors.js";
 import type { ActionAttribution } from "../ticket-actions/attribution.js";
 import type { OwnerCredential } from "../ticket-actions/types.js";
 import {
@@ -133,6 +134,9 @@ export interface LeadUiActionView extends UiActionView {
   // 现在能不能做（available 且 Lead 有凭据）。不能时 leadReason 写明原因和用户去哪里点。
   leadReady: boolean;
   leadReason: string | null;
+  // input 的写法（固定值写成 name=值）和这个操作的提示：和只给 target_type 时 list_actions 列的一样（工单 #624）。
+  input: string;
+  hint: string;
 }
 
 /**
@@ -211,6 +215,8 @@ export async function listLeadUiActions(
     return {
       ...view,
       changesRules: definition.changesRules,
+      input: inputText((UI_ACTION_INPUT_SCHEMAS[resolved.type] as Record<string, TSchema>)[definition.id]!),
+      hint: definition.hint,
       lead: mode,
       leadReady,
       leadReason: !view.available ? view.reason
@@ -254,9 +260,10 @@ export interface UiActionOutcome {
   ownerActionEventId: string | null;
 }
 
-function inputError(schema: TSchema, input: unknown): string {
-  const first = [...Value.Errors(schema, input)][0];
-  return first ? `${first.instancePath || "input"}: ${first.message}` : "input 不对";
+// 输入不对时给调用方的说明：允许的值、input 的写法，再带上这个操作的提示（工单 #624）。
+function inputError(definition: UiActionDefinition, schema: TSchema, input: unknown): string {
+  const what = describeInputErrors(schema, input) ?? "input 不对";
+  return `${what}。提示：${definition.hint}`;
 }
 
 function resolveUiAuthority(
@@ -429,7 +436,7 @@ export async function runUiAction(db: Db, request: UiActionRequest): Promise<UiA
   const key = `${definition.target}.${definition.id}`;
   const input = request.input ?? {};
   const schema = (UI_ACTION_INPUT_SCHEMAS[definition.target] as Record<string, TSchema>)[definition.id]!;
-  if (!Value.Check(schema, input)) throw new UiActionError("invalid_input", `${key} 的输入不对：${inputError(schema, input)}`);
+  if (!Value.Check(schema, input)) throw new UiActionError("invalid_input", `${key} 的输入不对：${inputError(definition, schema, input)}`);
   const given = typeof request.reason === "string" ? request.reason.trim() : "";
   if (request.caller.kind === "lead" && !given) {
     throw new UiActionError("invalid_input", `${key}：要写 reason（凭什么做，例如「用户说……」）`);
@@ -533,18 +540,6 @@ const RULE_CHANGE_WORDS = "改规则：外部消息叫醒的一轮、读过外�
 const TIGHTEN_WORDS = "只能收紧的改规则操作：在哪一轮都能做，外部消息叫醒的一轮也行；有一项放宽就整个拒绝";
 const PROMPT_SETTING_WORDS = "写进提示词的设置：外部消息叫醒的一轮、读过外部内容的一轮都做不了，用户本人的一轮也一样，被拒时请用户确认";
 
-// 输入的字段，给 Lead 看：固定值写成 name=值，几个固定值之一写成 name=a|b。整个输入有几种写法（anyOf）时用「或」连起来。
-function inputText(schema: TSchema): string {
-  type Field = { const?: unknown; anyOf?: Array<{ const?: unknown }> };
-  const shape = schema as { properties?: Record<string, Field>; anyOf?: TSchema[] };
-  if (shape.anyOf) return shape.anyOf.map(inputText).join(" 或 ");
-  const fields = Object.entries(shape.properties ?? {}).map(([name, field]) => {
-    if (field.const !== undefined) return `${name}=${String(field.const)}`;
-    const values = field.anyOf?.map((option) => option.const);
-    return values?.length && values.every((value) => value !== undefined) ? `${name}=${values.join("|")}` : name;
-  });
-  return fields.length ? `{${fields.join(", ")}}` : "{}";
-}
 
 /**
  * 操作的完整清单：每个操作谁能做、用户去哪里点、input、提示。从定义生成，不手写。
