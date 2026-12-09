@@ -232,6 +232,11 @@ export class FakeSessionSocket extends EventEmitter {
   open(): void {
     this.readyState = 1;
     this.emit("open");
+    // 会话被浏览器绑定了设备（bindSessionElsewhere）：网关在 hello 之前用这个错误帧拒绝只带 d cookie 的连接。
+    if (this.slack.sessionBoundElsewhere) {
+      this.frame({ type: "error", error: { msg: "service not available", code: 1 } });
+      return;
+    }
     this.frame({ type: "hello", fast_reconnect: false });
     this.slack.sessionConnections += 1;
   }
@@ -278,6 +283,8 @@ export class FakeSlack {
   // 用 cookie 换会话（GET /auth）成功了几次。
   sessionSignIns = 0;
   sessionLive = true;
+  // 会话被浏览器绑定了设备（Slack 的 Device Bound Session Credentials）：只带 d cookie 的请求被拒。bindSessionElsewhere 打开它。
+  sessionBoundElsewhere = false;
   // 认哪个会话 cookie。缺省是 FAKE_SLACK_SESSION_COOKIE；测试可以换成真实长度的（网页版的 d cookie 可能超过 1000 个字符）。
   sessionCookie = FAKE_SLACK_SESSION_COOKIE;
   // 会话方式的 Web API 收到的方法名（不含令牌和 cookie）。
@@ -983,6 +990,10 @@ export class FakeSlack {
       const { token, ...args } = fields;
       for (const key of Object.keys(args)) if (key.startsWith("_x_")) delete args[key];
       if (!cookieOk || token !== FAKE_SLACK_SESSION_TOKEN) return Response.json({ ok: false, error: "invalid_auth" });
+      // 绑定了设备的会话缺绑定的 cookie：HTTP 403，带一个要设备签名的 challenge。
+      if (this.sessionBoundElsewhere) {
+        return new Response("", { status: 403, headers: { "secure-session-challenge": "\"fake-challenge\";id=\"fake-bound-session\"" } });
+      }
       this.sessionCalls.push(method);
       const result = await this.handle(method, args, this.credential.token, "session");
       const { response_metadata: _scopes, ...rest } = result;
@@ -1040,6 +1051,14 @@ export class FakeSlack {
   /** 网页版的连接断了。 */
   dropSession(): void {
     this.sessionSocket()?.close(1006);
+  }
+
+  /**
+   * 登录的浏览器把会话绑定到它自己的设备上了（Slack 2026-11-16 起对新的网页登录这样做）。cookie 还能换出令牌，
+   * 但只带 d cookie 的 Web API 调用得到 403 和 challenge，WebSocket 在 hello 之前被拒。
+   */
+  bindSessionElsewhere(): void {
+    this.sessionBoundElsewhere = true;
   }
 
   /** 会话结束了（例如 SSO 过期、用户在 Slack 里登出了所有设备）：cookie 换不出令牌，令牌也不认了。 */
