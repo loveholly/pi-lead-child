@@ -116,9 +116,22 @@ export interface InsertOutcomeSnapshotResult {
   deduplicated: boolean;
 }
 
-const MAX_ITEMS = 50;
-const MAX_TEXT = 2_000;
-const MAX_REF = 4_096;
+// 成果各字段的长度上限（按字符数，和 JSON Schema 的 maxLength 一样数）。
+// ticket_update 的 schema 和说明引用它们，执行者第一次就知道上限（工单 #579）。
+export const OUTCOME_LIMITS = {
+  maxEntries: 50,
+  summaryMaxLength: 2_000,
+  refMaxLength: 4_096,
+  changeSummaryMaxLength: 500,
+  deliverableLabelMaxLength: 240,
+  validationCommandMaxLength: 1_000,
+  validationSummaryMaxLength: 1_000,
+  evidenceRefMaxLength: 500,
+} as const;
+
+const MAX_ITEMS = OUTCOME_LIMITS.maxEntries;
+const MAX_TEXT = OUTCOME_LIMITS.summaryMaxLength;
+const MAX_REF = OUTCOME_LIMITS.refMaxLength;
 const OUTCOME_KEYS = new Set(["summary", "changes", "deliverables", "validations"]);
 const CHANGE_KEYS = new Set(["kind", "ref", "summary"]);
 const DELIVERABLE_KEYS = new Set(["kind", "ref", "label"]);
@@ -243,17 +256,21 @@ function lenientList<T>(
   return { entries, lost };
 }
 
-function boundedString(value: unknown, field: string, max = MAX_TEXT): string {
+function boundedString(value: unknown, field: string, max: number = MAX_TEXT): string {
   if (typeof value !== "string" || !value.trim()) {
     throw new Error(`${field} must be a non-empty string`);
   }
   const trimmed = value.trim();
-  if (Array.from(trimmed).length > max) throw new Error(`${field} is too long`);
+  const length = Array.from(trimmed).length;
+  // 写出上限和实际长度，执行者一次就能改对（工单 #579）。
+  if (length > max) {
+    throw new Error(`${field} is too long: ${length} characters, the limit is ${max}. Shorten it to at most ${max} characters.`);
+  }
   if (SECRET_PATTERN.test(trimmed)) throw new Error(`${field} appears to contain secret-bearing data`);
   return trimmed;
 }
 
-function nullableBoundedString(value: unknown, field: string, max = MAX_TEXT): string | null {
+function nullableBoundedString(value: unknown, field: string, max: number = MAX_TEXT): string | null {
   if (value === null || value === undefined) return null;
   return boundedString(value, field, max);
 }
@@ -300,7 +317,7 @@ function readChange(
   return {
     kind,
     ref,
-    summary: optionalField(`${field}.summary`, diagnostics, () => nullableBoundedString(raw.summary, `${field}.summary`, 500)),
+    summary: optionalField(`${field}.summary`, diagnostics, () => nullableBoundedString(raw.summary, `${field}.summary`, OUTCOME_LIMITS.changeSummaryMaxLength)),
   };
 }
 
@@ -311,7 +328,7 @@ function readDeliverable(
   const ref = boundedString(raw.ref, `${field}.ref`, MAX_REF);
   if (kind === "path") assertRelativeWorkdirPath(ref, `${field}.ref`, workdir);
   if (kind === "url") assertUrl(ref, `${field}.ref`);
-  return { kind, ref, label: boundedString(raw.label, `${field}.label`, 240) };
+  return { kind, ref, label: boundedString(raw.label, `${field}.label`, OUTCOME_LIMITS.deliverableLabelMaxLength) };
 }
 
 function readExitCode(value: unknown, field: string): number | null {
@@ -325,15 +342,15 @@ function readExitCode(value: unknown, field: string): number | null {
 // 未知的验证结果降级成 not_run：不确定时，绝不声称验证通过了。
 function readValidation(raw: Record<string, unknown>, field: string, diagnostics: OutcomeDiagnostic[]): OutcomeValidation {
   const outcome = enumValue(raw.outcome, `${field}.outcome`, VALIDATION_OUTCOMES, VALIDATION_SYNONYMS, "not_run", diagnostics);
-  const command = boundedString(raw.command, `${field}.command`, 1_000);
-  const summary = boundedString(raw.summary, `${field}.summary`, 1_000);
+  const command = boundedString(raw.command, `${field}.command`, OUTCOME_LIMITS.validationCommandMaxLength);
+  const summary = boundedString(raw.summary, `${field}.summary`, OUTCOME_LIMITS.validationSummaryMaxLength);
   return {
     command,
     outcome,
     exitCode: optionalField(`${field}.exitCode`, diagnostics, () => readExitCode(raw.exitCode ?? raw.exit_code, `${field}.exitCode`)),
     summary,
     evidenceRef: optionalField(`${field}.evidenceRef`, diagnostics,
-      () => nullableBoundedString(raw.evidenceRef ?? raw.evidence_ref, `${field}.evidenceRef`, 500)),
+      () => nullableBoundedString(raw.evidenceRef ?? raw.evidence_ref, `${field}.evidenceRef`, OUTCOME_LIMITS.evidenceRefMaxLength)),
   };
 }
 

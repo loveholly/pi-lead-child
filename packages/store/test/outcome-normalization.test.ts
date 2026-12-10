@@ -1,7 +1,7 @@
 // 决策边界（工单 07，spec D3）：成果规范化对输入宽松，对输出严格。
 // 已知近义值做映射，未知枚举值降级，每一处改动都记一条诊断。
 import { describe, expect, it } from "vitest";
-import { normalizeOutcomePayload } from "../src/outcomes.js";
+import { normalizeOutcomePayload, OUTCOME_LIMITS } from "../src/outcomes.js";
 
 function validation(outcome: unknown, command = "npm test") {
   return { command, outcome, exitCode: 0, summary: "ran", evidenceRef: null };
@@ -142,6 +142,28 @@ describe("outcome normalization", () => {
     expect(() => normalizeOutcomePayload({ changes: [] }, { allowPartial: true }))
       .toThrow("outcome.summary is required");
     expect(() => normalizeOutcomePayload(["not", "an", "object"])).toThrow("outcome must be an object");
+  });
+
+  // 工单 #579：超长的报错写出上限和实际长度，执行者一次就能改对。按字符数，不按字节数。
+  it("says the limit and the actual length when the summary is too long", () => {
+    const limit = OUTCOME_LIMITS.summaryMaxLength;
+    expect(() => normalizeOutcomePayload({ ...envelope([]), summary: "长".repeat(limit + 263) }))
+      .toThrow(`outcome.summary is too long: ${limit + 263} characters, the limit is ${limit}.`);
+    expect(normalizeOutcomePayload({ ...envelope([]), summary: "长".repeat(limit) }).summary).toHaveLength(limit);
+  });
+
+  it("puts the limit and the length into the diagnostic of a too long entry field", () => {
+    const outcome = normalizeOutcomePayload({
+      ...envelope([]),
+      changes: [{ kind: "file", ref: "src/a.ts", summary: "x".repeat(OUTCOME_LIMITS.changeSummaryMaxLength + 1) }],
+    });
+
+    expect(outcome.changes[0]?.summary).toBeNull();
+    expect(outcome.diagnostics).toEqual([expect.objectContaining({
+      field: "outcome.changes[0].summary",
+      code: "invalid_field",
+      reason: expect.stringContaining(`${OUTCOME_LIMITS.changeSummaryMaxLength + 1} characters, the limit is ${OUTCOME_LIMITS.changeSummaryMaxLength}`),
+    })]);
   });
 
   it("never echoes a secret-bearing value into a diagnostic", () => {
