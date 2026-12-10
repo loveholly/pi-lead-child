@@ -74,8 +74,9 @@ describe("release_workspace on an isolated worktree", () => {
     })).rejects.toThrow(/这一轮读过外部内容/);
     expect(existsSync(worktree.path)).toBe(true);
     deps.turnOrigin = () => ({ external: false, timer: null });
+    // 还有没合并的提交：拒绝里写明合并或放弃（#632 以前直接让 Lead 去 integrate_workspace）。
     await expect(tool("release_workspace").execute("call", { item_id: itemId, reason: "cancelled" }))
-      .rejects.toThrow(/integrate_workspace/);
+      .rejects.toThrow(/没合并的提交.*「合并」.*「放弃改动」/);
 
     const { binding } = createLoopbackBinding(db, { name: "Mac 网页" });
     const turn = createTurn(db, { id: "abandon-turn", originBindingId: binding.id, originKind: "paired:companion", userText: "删掉吧", state: "streaming" });
@@ -100,6 +101,18 @@ describe("release_workspace on an isolated worktree", () => {
     await expect(tool("release_workspace").execute("call", { item_id: itemId, merge_status: "abandoned", reason: "用户说删掉" }))
       .rejects.toThrow();
     expect(existsSync(worktree.path)).toBe(true);
+  });
+});
+
+// #632：改动已经合并的隔离 worktree，release_workspace 以前一律让 Lead 去 integrate_workspace，合并又说「改动已经合并」。
+describe("release_workspace on a worktree whose changes are already merged", () => {
+  it("releases it without merge or abandon", async () => {
+    const { itemId, worktree } = finishedTicketWithCommit();
+    git(repo, "merge", "--squash", "-q", worktree.branch!);
+    git(repo, "commit", "-qm", "squashed by hand");
+    const result = JSON.parse((await tool("release_workspace").execute("call", { item_id: itemId, reason: "改动已经合并" })).content[0].text);
+    expect(result).toMatchObject({ result: { status: "released" } });
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "released", merge_status: "merged" });
   });
 });
 

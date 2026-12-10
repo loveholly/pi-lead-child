@@ -24,7 +24,9 @@ import {
 import type { Item, ItemStage, Workspace } from "@pi-lead-child/core";
 import { readHead } from "@pi-lead-child/core";
 import { redactSecretText } from "@pi-lead-child/protocol";
-import { abandonIsolatedWorkspace, contentMergedInto, integrateIsolatedWorkspace, withWorkspaceLock } from "./workspace.js";
+import {
+  abandonIsolatedWorkspace, contentMergedInto, integrateIsolatedWorkspace, noteWorktreeContentMerged, withWorkspaceLock,
+} from "./workspace.js";
 import { worktreeBaseBranch } from "./workspace-remote.js";
 import { checkPushAgainstOrigin } from "./push-guard.js";
 import {
@@ -212,16 +214,19 @@ async function deliveryView(db: Db, itemId: number): Promise<DeliveryViewResult>
   const targetResult = await gitRun(["branch", "--show-current"], repo);
   const target = targetResult.ok ? targetResult.stdout.trim() || null : null;
   const repositoryProblem = present ? await worktreeRepositoryMismatch(db, workspace, repo) : null;
-  const counted = head && workspace.merge_status !== "merged"
+  const integrated = workspace.merge_status === "merged"
+    ? latestDecision(db, itemId, "workspace_integrated", workspace.id) : null;
+  // 系统自己合并的（integrated）不再数。系统认出来的合并（workspace_merge_detected）照样数：要知道合进了哪个分支。
+  const counted = head && !integrated
     ? await branchCommitCount(workspace, repo, head, repositoryProblem !== null)
     : { count: 0, problem: null, mergedInto: null };
   // 算不出提交数时视图照旧写 0（协议里是非负整数），但不判成 no_changes：原因写进合并和开 PR 的不可用说明。
   const commits = counted.count ?? 0;
-  const integrated = workspace.merge_status === "merged"
-    ? latestDecision(db, itemId, "workspace_integrated", workspace.id) : null;
   const pr = latestDecision(db, itemId, "workspace_pr_opened", workspace.id);
   // 分支的内容已经在默认分支里（例如 PR 在 GitHub 上 squash 合并了）：和自动清理用同一个判断，显示已合并。
   const contentMerged = counted.mergedInto !== null && uncommittedFiles === 0 && head !== workspace.base_ref;
+  // 工单已经结束时把认出来的合并记下来（#632）：工作区一栏的释放、清理按钮马上能用，不用等定期清理。
+  if (contentMerged && head) noteWorktreeContentMerged(db, workspace, head);
   const integration: DeliveryIntegration = workspace.merge_status === "merged" || contentMerged ? "merged"
     : abandonFinished(workspace) ? "abandoned"
       : workspace.merge_status === "conflict" ? "conflict"
@@ -327,6 +332,15 @@ export async function ticketDelivery(db: Db, itemId: number): Promise<TicketDeli
   return (await deliveryView(db, itemId)).delivery;
 }
 
+// 改动已经合并时合并、放弃、开 PR 的不可用说明。worktree 还在时写明它怎么收尾（#632）：以前只说「改动已经合并。」，
+// 工作区的释放、清理又让用户回来合并或放弃，几条路互相指。
+function mergedText(db: Db, item: Item, present: boolean): string {
+  if (!present) return "改动已经合并。";
+  const ended = ["done", "cancelled"].includes(item.stage);
+  return `改动已经合并，不用再合并或放弃。${ended ? "" : "工单结束以后，"}系统会自动删掉 worktree；`
+    + `想马上删，${ended ? "" : "先结束工单，再"}在工作区一栏点「清理」，或者请 ${leadDisplayName(db)} 清理。`;
+}
+
 async function deliveryActions(
   db: Db, item: Item, workspace: Workspace,
   state: {
@@ -342,7 +356,7 @@ async function deliveryActions(
 ): Promise<TicketDelivery["actions"]> {
   const repo = workspace.repo_root!;
   const running = activeRuns(db, workspace.id) > 0;
-  const settled = state.integration === "merged" ? "改动已经合并。"
+  const settled = state.integration === "merged" ? mergedText(db, item, state.present)
     : state.integration === "abandoned" ? "改动已经放弃。"
       : state.integration === "no_changes" ? "分支上没有新的改动。" : null;
 
