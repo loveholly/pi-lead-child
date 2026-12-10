@@ -1111,3 +1111,144 @@ describe("a worktree recorded as conflict whose branch is already in the user's 
     expect(git(repo, "branch", "--list", worktree.branch!)).toBe("");
   });
 });
+
+// #637：别的仓库（有 origin，用户的 checkout 停在不相干的功能分支上，本地 main 落后）和嵌套 worktree（在父工单的
+// worktree 里再切一个，父 worktree 后来删了）上，分支已经在 origin 的默认分支里时，释放直接放行。
+// 以前嵌套的那个记下的仓库是父 worktree 的目录，目录删了以后 git 全部失败，释放一直被拒成「还有没合并的改动」。
+describe("an isolated worktree in another repository or nested in a parent ticket's worktree", () => {
+  let origin: string;
+
+  beforeEach(() => {
+    origin = join(dir, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "push", "-q", "origin", "main");
+    git(repo, "fetch", "-q", "origin");
+    git(repo, "remote", "set-head", "origin", "main");
+    // 用户自己在做别的事：checkout 停在一个不相干的功能分支上。
+    git(repo, "checkout", "-q", "-b", "feature/unrelated");
+    commitIn(repo, "unrelated.txt", "the user's own work\n");
+  });
+
+  // 在 origin 上落地分支：fast-forward（分支变成 main 的祖先）或 squash。用户的 checkout 只 fetch。
+  function landOnOrigin(branch: string, mode: "ff" | "squash"): void {
+    git(repo, "push", "-q", "origin", `${branch}:refs/heads/${branch}`);
+    const hub = join(dir, `hub-${randomBytes(3).toString("hex")}`);
+    execFileSync("git", ["clone", "-q", origin, hub]);
+    git(hub, "config", "user.email", "hub@example.test");
+    git(hub, "config", "user.name", "Hub");
+    git(hub, "fetch", "-q", "origin", branch);
+    if (mode === "ff") {
+      git(hub, "merge", "--ff-only", "-q", "FETCH_HEAD");
+    } else {
+      commitIn(hub, `other-${hub.slice(-6)}.txt`, "someone else's change\n");
+      git(hub, "merge", "--squash", "-q", "FETCH_HEAD");
+      git(hub, "commit", "-qm", "squashed");
+    }
+    git(hub, "push", "-q", "origin", "main");
+    git(repo, "fetch", "-q", "origin");
+  }
+
+  function nested() {
+    const parentItem = codingTicket();
+    const parent = isolatedFor(parentItem);
+    const childItem = createItem(db, { title: "child change", brief: "b", createdBy: "lead", workdir: parent.path });
+    const child = isolatedFor(childItem);
+    // 和真实数据一样：子 worktree 记下的仓库是父 worktree 的目录，路径套在父 worktree 的 .plc-workspaces 下面。
+    expect(realpathSync(child.repo_root!)).toBe(realpathSync(parent.path));
+    commitIn(child.path, "child.txt", "child\n");
+    return { parentItem, parent, childItem, child };
+  }
+
+  function dropParent(parentItem: number, parentPath: string): void {
+    git(repo, "worktree", "remove", "--force", parentPath);
+    finish(parentItem);
+  }
+
+  it("releases a worktree whose branch is an ancestor of origin's default branch", async () => {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    commitIn(worktree.path, "feature.txt", "feature\n");
+    landOnOrigin(worktree.branch!, "ff");
+    finish(itemId);
+
+    const result = await performWorkspaceAction(db, { action: "release", workspaceId: worktree.id, readPullRequest: null });
+    expect(result).toMatchObject({ status: "released", workspace: { state: "released", merge_status: "merged" } });
+  });
+
+  it("releases a nested worktree whose parent worktree and own directory are gone, once its branch is in origin's default branch", async () => {
+    const { parentItem, parent, childItem, child } = nested();
+    landOnOrigin(child.branch!, "ff");
+    dropParent(parentItem, parent.path);
+    rmSync(child.path, { recursive: true, force: true });
+    finish(childItem);
+
+    const result = await performWorkspaceAction(db, { action: "release", workspaceId: child.id, readPullRequest: null });
+    expect(result.workspace).toMatchObject({ state: "archived", merge_status: "merged" });
+    expect(realpathSync(getWorkspace(db, child.id)!.repo_root!)).toBe(realpathSync(repo));
+    expect(git(repo, "branch", "--list", child.branch!)).toBe("");
+  });
+
+  it("recognises a squash merge of a nested worktree whose parent worktree is gone", async () => {
+    const { parentItem, parent, childItem, child } = nested();
+    landOnOrigin(child.branch!, "squash");
+    dropParent(parentItem, parent.path);
+    finish(childItem);
+
+    const result = await performWorkspaceAction(db, { action: "cleanup", workspaceId: child.id, readPullRequest: null });
+    expect(result).toMatchObject({ status: "cleaned", workspace: { state: "archived", merge_status: "merged" } });
+    expect(existsSync(child.path)).toBe(false);
+    expect(git(repo, "branch", "--list", child.branch!)).toBe("");
+  });
+
+  // 父 worktree 还在时，记下的仓库就是它：合并进父工单的分支，不进用户 checkout 当前的分支（#637 返工）。
+  it("merges a nested worktree into its parent ticket's branch while the parent worktree is still there", async () => {
+    const { parent, childItem, child } = nested();
+    const childHead = git(child.path, "rev-parse", "HEAD");
+    finish(childItem);
+
+    await integrateIsolatedWorkspace(db, child.id, { actor: "user", reason: "merge into the parent ticket" });
+    expect(git(parent.path, "rev-list", "--count", `HEAD..${childHead}`)).toBe("0");
+    expect(git(repo, "rev-list", "--count", `HEAD..${childHead}`)).not.toBe("0");
+    expect(realpathSync(getWorkspace(db, child.id)!.repo_root!)).toBe(realpathSync(parent.path));
+  });
+
+  it("releases a nested worktree whose branch is already in its parent ticket's branch", async () => {
+    const { parent, childItem, child } = nested();
+    git(parent.path, "merge", "-q", "--ff-only", child.branch!);
+    finish(childItem);
+
+    const result = await performWorkspaceAction(db, { action: "release", workspaceId: child.id, readPullRequest: null });
+    expect(result).toMatchObject({ status: "released", workspace: { state: "released", merge_status: "merged" } });
+    expect(realpathSync(getWorkspace(db, child.id)!.repo_root!)).toBe(realpathSync(parent.path));
+  });
+
+  it("names the repository, the base branch and the way out when the branch's closed pull request was redone", async () => {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    commitIn(worktree.path, "source.txt", "the first try\n");
+    const head = git(worktree.path, "rev-parse", "HEAD");
+    // 后来的提交在 origin 上用另一种写法重做了同一处：分支和 main 冲突，内容比对认不出来。
+    const hub = join(dir, "hub-redo");
+    execFileSync("git", ["clone", "-q", origin, hub]);
+    git(hub, "config", "user.email", "hub@example.test");
+    git(hub, "config", "user.name", "Hub");
+    commitIn(hub, "source.txt", "redone later\n");
+    git(hub, "push", "-q", "origin", "main");
+    git(repo, "fetch", "-q", "origin");
+    addActivity(db, {
+      itemId, actor: "system", kind: "decision",
+      payload: { decision: "workspace_pr_opened", workspaceId: worktree.id, url: "https://github.com/acme/x/pull/11" },
+    });
+    finish(itemId);
+
+    const refused = await performWorkspaceAction(db, {
+      action: "release", workspaceId: worktree.id, readPullRequest: async () => ({ merged: false, closed: true, headSha: head }),
+    }).then(() => null, (error: Error) => error);
+    expect(refused?.message).toContain("1 个没合并的提交");
+    expect(refused?.message).toContain("origin/main");
+    expect(refused?.message).toContain(realpathSync(repo).split("/").at(-1)!);
+    expect(refused?.message).toMatch(/PR 已经关闭.*「放弃改动」/);
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "active" });
+  });
+});

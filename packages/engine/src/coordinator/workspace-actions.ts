@@ -9,7 +9,7 @@ import type { Workspace } from "@pi-lead-child/core";
 import { getWorkspace, listWorkspaces, resolveWorkspace } from "@pi-lead-child/store";
 import { BY_USER, behalfCursor, behalfFields, type ActionAttribution } from "../ticket-actions/attribution.js";
 import {
-  cleanupWorkspace, releaseWorkspace, settleIsolatedWorktree, SETTLEABLE_WORKTREE_STATES, unmergedWorktreeText, worktreeSettlement,
+  cleanupWorkspace, displayPath, releaseWorkspace, settleIsolatedWorktree, SETTLEABLE_WORKTREE_STATES, unmergedWorktreeText, worktreeSettlement,
 } from "./workspace.js";
 import { readPullRequestStateWithGh, type PullRequestStateReader } from "./pull-request-state.js";
 
@@ -109,10 +109,16 @@ export async function workspaceActionBlockerNow(
   if (blocker === null || !isPlcWorktree(workspace) || workspaceActionBlocker(db, workspace, action, true) !== null) return blocker;
   try {
     const settlement = await worktreeSettlement(db, workspace, readPullRequest);
-    return settlement.settled ? null : unmergedWorktreeText(workspace.id, settlement.changes, workspace.merge_status);
-  } catch {
-    // git 读不出来：出错永远不会导致删除，按还有改动回答。
-    return blocker;
+    return settlement.settled
+      ? null
+      : unmergedWorktreeText(workspace.id, settlement.changes, workspace.merge_status, { pullRequestClosed: settlement.pullRequestClosed });
+  } catch (error) {
+    // git 读不出来：出错永远不会导致删除，按还有改动回答。写明是哪个仓库读不出来、下一步（#637）：
+    // 以前只说「还有没合并的改动」，看不出其实是仓库目录不在了。
+    const reason = displayPath(error instanceof Error ? error.message.split("\n")[0] : String(error));
+    return `工作区 #${workspace.id} 是隔离 worktree，读不出分支 ${workspace.branch ?? "（未知）"} 的合并状态：`
+      + `在仓库 ${workspace.repo_root ? displayPath(workspace.repo_root) : "（未知）"} 里运行 git 失败（${reason}）。`
+      + "如果确定不要这些改动，在工单上点「放弃改动」收尾；要保留它们，先恢复这个仓库的目录再试。";
   }
 }
 

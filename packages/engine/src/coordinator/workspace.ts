@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync } from "node:fs";
 import { mkdtemp, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
@@ -792,8 +792,95 @@ export interface WorktreeChanges {
   head: string | null;
   // git status --porcelain 的前 20 行。被忽略的文件（例如 node_modules）不算。
   dirtyFiles: string[];
-  // 分支上有、用户仓库当前 HEAD 没有的 commit 数。内容已经合并（contentMergedInto）时记 0。
+  // 分支上有、基准（base）没有的 commit 数。内容已经合并（contentMergedInto）时记 0。
   unmergedCommits: number;
+  // 比较用的仓库（主仓库的 checkout，不是父 worktree，#637）和基准：有 origin 时是 `origin/<默认分支>`，否则是 `HEAD`。
+  // 拒绝释放时写进理由。别处拼出来的 WorktreeChanges 可以不带。
+  repository?: string;
+  base?: string;
+}
+
+/**
+ * 隔离 worktree 所在的主仓库（#637）：git 的 common dir 所在的那个 checkout。只在记下的 repo_root 打不开时用（repairWorktreeRepository）。
+ * 记下的 repo_root 不一定是它：在父工单的 worktree 里再切的 worktree，记下的是父 worktree 的目录；
+ * 父 worktree 删了以后，那个目录里的 git 命令全部失败，释放一直被拒成「还有没合并的改动」。
+ * 依次试 worktree 自己的目录、记下的 repo_root、沿库里登记的父 worktree（path 等于 repo_root 的那一行）往上找，
+ * 第一个能打开的 checkout 给出 common dir。一个目录只有它自己就是 checkout 的顶层时才算：
+ * 删了一半的目录不会顺着上级目录找到别的仓库。都打不开时为 null。
+ */
+export async function worktreeRepository(db: Db, workspace: Workspace): Promise<string | null> {
+  const candidates = [workspace.path];
+  const seen = new Set<string>();
+  let dir = workspace.repo_root;
+  while (dir && !seen.has(dir) && seen.size < 8) {
+    seen.add(dir);
+    candidates.push(dir);
+    const parent = db.prepare(
+      "SELECT repo_root FROM workspaces WHERE path=? AND id<>? AND repo_root IS NOT NULL ORDER BY id DESC LIMIT 1",
+    ).get(dir, workspace.id) as { repo_root: string } | undefined;
+    dir = parent?.repo_root ?? null;
+  }
+  for (const candidate of candidates) {
+    const repository = await mainCheckoutOf(candidate);
+    if (repository) return repository;
+  }
+  return null;
+}
+
+async function mainCheckoutOf(dir: string): Promise<string | null> {
+  if (!existsSync(dir)) return null;
+  try {
+    const [top, common] = await Promise.all([
+      git(["rev-parse", "--show-toplevel"], dir),
+      git(["rev-parse", "--path-format=absolute", "--git-common-dir"], dir),
+    ]);
+    if (realpathOr(top) !== realpathOr(dir) || basename(common) !== ".git") return null;
+    return realpathOr(dirname(common));
+  } catch {
+    return null;
+  }
+}
+
+// dir 自己就是一个能打开的 checkout（主仓库或 worktree）的顶层。
+async function openCheckout(dir: string): Promise<boolean> {
+  if (!existsSync(dir)) return false;
+  try {
+    return realpathOr(await git(["rev-parse", "--show-toplevel"], dir)) === realpathOr(dir);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 记下的 repo_root 打不开时（嵌套 worktree 的父 worktree 已经删了），改成 worktree 的主仓库（#637），返回改正后的工作区。
+ * 合并判断、释放、清理、合并、放弃都先经过这里，后面删 worktree 登记、删分支用的也是改正后的仓库。
+ * 记下的 repo_root 还能打开时不改：父 worktree 还在时，「合并」要合进父工单的分支，「已经合并」也包括已经合进父分支；
+ * 判断基准照样是 origin 的默认分支（worktree 共用主仓库的 refs）。找不到主仓库时原样返回：后面的 git 命令照样失败，按没合并处理。
+ */
+export async function repairWorktreeRepository(db: Db, workspace: Workspace): Promise<Workspace> {
+  if (!workspace.git_worktree || !workspace.repo_root) return workspace;
+  if (await openCheckout(workspace.repo_root)) return workspace;
+  const repository = await worktreeRepository(db, workspace);
+  if (!repository || repository === realpathOr(workspace.repo_root)) return workspace;
+  db.prepare("UPDATE workspaces SET repo_root=? WHERE id=?").run(repository, workspace.id);
+  return getWorkspace(db, workspace.id) ?? { ...workspace, repo_root: repository };
+}
+
+// 合并判断的基准：origin 的默认分支（daemon 每次执行前 fetch 过），没有 origin 时是用户 checkout 的 HEAD。
+async function comparisonBase(repoRoot: string): Promise<{ base: string; ref: string }> {
+  const branch = await originDefaultBranchAsync(repoRoot);
+  if (branch) {
+    try {
+      await git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`], repoRoot);
+      return { base: `origin/${branch}`, ref: `refs/remotes/origin/${branch}` };
+    } catch {
+      // origin 上没有这个分支：退回 HEAD。
+    }
+  }
+  // 给人看的基准写当前分支名；分离 HEAD 时写 HEAD。
+  let current = "";
+  try { current = await git(["branch", "--show-current"], repoRoot); } catch { /* 写 HEAD */ }
+  return { base: current || "HEAD", ref: "HEAD" };
 }
 
 export async function worktreeChanges(workspace: Workspace): Promise<WorktreeChanges> {
@@ -807,9 +894,11 @@ export async function worktreeChanges(workspace: Workspace): Promise<WorktreeCha
   const dirtyFiles = present
     ? (await git(["status", "--porcelain", "--untracked-files=normal"], workspace.path)).split("\n").filter(Boolean).slice(0, 20)
     : [];
-  const counted = head ? Number(await git(["rev-list", "--count", `HEAD..${head}`], workspace.repo_root)) : 0;
+  // 数 origin 默认分支没有的提交：用户的 checkout 常常停在不相干的功能分支上，和它比数出来的不是这条分支的改动（#637）。
+  const { base, ref } = await comparisonBase(workspace.repo_root);
+  const counted = head ? Number(await git(["rev-list", "--count", `${ref}..${head}`], workspace.repo_root)) : 0;
   const unmergedCommits = counted > 0 && head && await contentMergedInto(workspace.repo_root, head) !== null ? 0 : counted;
-  return { head, dirtyFiles, unmergedCommits };
+  return { head, dirtyFiles, unmergedCommits, repository: realpathOr(workspace.repo_root), base };
 }
 
 // 分支现在的提交。分支已经不在时（用户合并以后自己删了）是 null：目录也不在时，磁盘上没有可丢的东西。
@@ -825,20 +914,24 @@ async function branchTip(repoRoot: string, branch: string): Promise<string | nul
  * PR 合并时的 head 必须就是分支现在的提交，或者分支现在的提交是它的祖先；PR 合并以后分支又加了提交时不算。
  * 有没提交的文件、没有 PR、读不到 PR、任何 git 错误都按「没合并」处理。
  */
-async function mergedByPullRequest(
+// closed：PR 已经关闭、没有合并（#637），拒绝释放时提示「放弃改动」。
+async function pullRequestVerdict(
   db: Db, workspace: Workspace, changes: WorktreeChanges, readPullRequest: PullRequestStateReader,
-): Promise<boolean> {
-  if (changes.dirtyFiles.length || changes.unmergedCommits === 0 || !changes.head || !workspace.repo_root) return false;
+): Promise<{ merged: boolean; closed: boolean }> {
+  const none = { merged: false, closed: false };
+  if (changes.unmergedCommits === 0 || !changes.head || !workspace.repo_root) return none;
   const url = workspacePullRequestUrl(db, workspace.owner_item_id, workspace.id);
-  if (!url) return false;
+  if (!url) return none;
   const state = await readPullRequest(url, workspace.repo_root);
-  if (!state?.merged || !state.headSha) return false;
-  if (state.headSha === changes.head) return true;
+  if (!state) return none;
+  if (!state.merged) return { merged: false, closed: state.closed === true };
+  if (changes.dirtyFiles.length || !state.headSha) return none;
+  if (state.headSha === changes.head) return { merged: true, closed: false };
   try {
     await git(["merge-base", "--is-ancestor", changes.head, state.headSha], workspace.repo_root);
-    return true;
+    return { merged: true, closed: false };
   } catch {
-    return false;
+    return none;
   }
 }
 
@@ -880,25 +973,33 @@ function hasUnmergedChanges(changes: WorktreeChanges): boolean {
  * - settled：没有没提交的文件，分支上的提交也都已经在默认分支或用户的 HEAD 里（内容比对），或者 PR 已经合并。
  * - merged：settled，并且分支上有过提交，就是改动已经合并。settled 而 merged 为 false 时，分支上什么都没改。
  * readPullRequest 为 null 时不看 PR，只用 git：这样不用等网络。
+ * workspace：改正了主仓库（repairWorktreeRepository）以后的工作区，后面的释放、删除用它。
+ * pullRequestClosed：系统开的 PR 已经关闭、没有合并。
  */
 export interface WorktreeSettlement {
+  workspace: Workspace;
   changes: WorktreeChanges;
+  pullRequestClosed: boolean;
   settled: boolean;
   merged: boolean;
   evidence: "content" | "pull_request" | null;
 }
 
 export async function worktreeSettlement(
-  db: Db, workspace: Workspace, readPullRequest: PullRequestStateReader | null,
+  db: Db, recorded: Workspace, readPullRequest: PullRequestStateReader | null,
 ): Promise<WorktreeSettlement> {
+  const workspace = await repairWorktreeRepository(db, recorded);
   let changes = await worktreeChanges(workspace);
   // squash 合并以后 master 又改过同一批文件时，内容比对认不出来；分支的 PR 已经合并、PR 的 head 就是分支现在的提交时，
   // 也算已经合并（#603）。
-  const pullRequestMerged = readPullRequest ? await mergedByPullRequest(db, workspace, changes, readPullRequest) : false;
-  if (pullRequestMerged) changes = { ...changes, unmergedCommits: 0 };
+  const pullRequest = readPullRequest ? await pullRequestVerdict(db, workspace, changes, readPullRequest) : { merged: false, closed: false };
+  if (pullRequest.merged) changes = { ...changes, unmergedCommits: 0 };
   const settled = !hasUnmergedChanges(changes);
   const merged = settled && changes.head !== null && changes.head !== workspace.base_ref;
-  return { changes, settled, merged, evidence: merged ? (pullRequestMerged ? "pull_request" : "content") : null };
+  return {
+    workspace, changes, pullRequestClosed: pullRequest.closed, settled, merged,
+    evidence: merged ? (pullRequest.merged ? "pull_request" : "content") : null,
+  };
 }
 
 // 系统认出分支已经合并（例如 PR 在 GitHub 上 squash 合并了）：记成已合并，记一条 workspace_merge_detected。
@@ -925,31 +1026,52 @@ export function noteWorktreeContentMerged(db: Db, workspace: Workspace, head: st
   const owner = getItem(db, workspace.owner_item_id);
   if (!owner || !["done", "cancelled"].includes(owner.stage) || activeRunCount(db, workspace.id) !== 0) return false;
   recordMergeDetected(db, workspace, {
-    changes: { head, dirtyFiles: [], unmergedCommits: 0 }, settled: true, merged: true, evidence: "content",
+    workspace, changes: { head, dirtyFiles: [], unmergedCommits: 0 }, pullRequestClosed: false, settled: true, merged: true, evidence: "content",
   });
   return true;
 }
 
 /** 分支上还有没合进去的改动，不能手动释放或清理这个隔离 worktree。message 是给用户看的一句话，写明能走的下一步。 */
 export class UnmergedWorktreeError extends Error {
-  constructor(readonly workspaceId: number, readonly changes: WorktreeChanges, mergeStatus: Workspace["merge_status"]) {
-    super(unmergedWorktreeText(workspaceId, changes, mergeStatus));
+  constructor(
+    readonly workspaceId: number, readonly changes: WorktreeChanges, mergeStatus: Workspace["merge_status"],
+    context: UnmergedWorktreeContext = {},
+  ) {
+    super(unmergedWorktreeText(workspaceId, changes, mergeStatus, context));
     this.name = "UnmergedWorktreeError";
   }
 }
 
+// pullRequestClosed：系统开的 PR 已经关闭、没有合并（#637）。
+export interface UnmergedWorktreeContext { pullRequestClosed?: boolean }
+
+// 给人看的路径：家目录写成 ~。
+export function displayPath(path: string): string {
+  const home = homedir();
+  return home ? path.split(home + sep).join(`~${sep}`) : path;
+}
+
 export function unmergedWorktreeText(
   workspaceId: number, changes: WorktreeChanges | null, mergeStatus: Workspace["merge_status"],
+  context: UnmergedWorktreeContext = {},
 ): string {
   const parts = changes ? [
     changes.unmergedCommits ? `${changes.unmergedCommits} 个没合并的提交` : "",
     changes.dirtyFiles.length ? `${changes.dirtyFiles.length} 个没提交的文件` : "",
   ].filter(Boolean).join("、") : "";
   const what = parts ? `分支上还有${parts}` : "分支上还有没合并的改动";
+  // 用的是哪个仓库、和哪个基准比的（#637）：仓库认错、基准拿错时，用户一眼能看出来。
+  const against = changes?.repository && changes.base
+    ? `（比的是仓库 ${displayPath(changes.repository)} 的 ${changes.base}，内容比对也没有找到这些改动）`
+    : "";
   if (mergeStatus === "abandoned") {
-    return `工作区 #${workspaceId} 是隔离 worktree，${what}。改动已经放弃，但收尾没有完成：在工单上再点一次「放弃改动」，会走完并删掉 worktree。`;
+    return `工作区 #${workspaceId} 是隔离 worktree，${what}${against}。改动已经放弃，但收尾没有完成：在工单上再点一次「放弃改动」，会走完并删掉 worktree。`;
   }
-  return `工作区 #${workspaceId} 是隔离 worktree，${what}。在工单上点「合并」把改动合进你的仓库，或者点「放弃改动」不要它们，`
+  if (context.pullRequestClosed) {
+    return `工作区 #${workspaceId} 是隔离 worktree，${what}${against}。这条分支的 PR 已经关闭、没有合并。`
+      + "如果这些改动已经由后来的提交重做，在工单上点「放弃改动」收尾；还要这些改动，就点「合并」。两种收尾都会一起删掉 worktree。";
+  }
+  return `工作区 #${workspaceId} 是隔离 worktree，${what}${against}。在工单上点「合并」把改动合进你的仓库，或者点「放弃改动」不要它们，`
     + "两种收尾都会一起删掉 worktree。";
 }
 
@@ -965,12 +1087,15 @@ export function settleIsolatedWorktree(
   db: Db, id: number, input: { remove: boolean; readPullRequest?: PullRequestStateReader | null },
 ): Promise<{ workspace: Workspace; merged: boolean; branchDeleted: boolean; changes: WorktreeChanges }> {
   return withWorkspaceLock(id, async () => {
-    const workspace = assertOwnedWorktree(db, id);
-    if (!SETTLEABLE_WORKTREE_STATES.includes(workspace.state)) {
-      throw new Error(`workspace #${id} cannot be settled from state ${workspace.state}`);
+    const owned = assertOwnedWorktree(db, id);
+    if (!SETTLEABLE_WORKTREE_STATES.includes(owned.state)) {
+      throw new Error(`workspace #${id} cannot be settled from state ${owned.state}`);
     }
-    const settlement = await worktreeSettlement(db, workspace, input.readPullRequest ?? null);
-    if (!settlement.settled) throw new UnmergedWorktreeError(id, settlement.changes, workspace.merge_status);
+    const settlement = await worktreeSettlement(db, owned, input.readPullRequest ?? null);
+    const { workspace } = settlement;
+    if (!settlement.settled) {
+      throw new UnmergedWorktreeError(id, settlement.changes, workspace.merge_status, { pullRequestClosed: settlement.pullRequestClosed });
+    }
     recordMergeDetected(db, workspace, settlement);
     const mergeStatus = settlement.merged ? "merged" : "abandoned";
     const { changes, merged } = settlement;
@@ -1092,7 +1217,7 @@ export function integrateIsolatedWorkspace(
 async function integrateIsolatedWorkspaceNow(
   db: Db, id: number, input: { actor: Extract<Actor, "lead" | "user">; reason: string } & WorktreeDecisionBehalf,
 ): Promise<WorktreeDecisionResult> {
-  const workspace = assertOwnedWorktree(db, id);
+  const workspace = await repairWorktreeRepository(db, assertOwnedWorktree(db, id));
   const changes = await worktreeChanges(workspace);
   if (changes.dirtyFiles.length) {
     throw new Error(`worktree #${id} has uncommitted changes (${changes.dirtyFiles.join(", ")}); `
@@ -1145,7 +1270,7 @@ async function abandonIsolatedWorkspaceNow(
   db: Db, id: number,
   input: { actor: Extract<Actor, "lead" | "user" | "system">; reason: string; userConfirmation?: string } & WorktreeDecisionBehalf,
 ): Promise<WorktreeDecisionResult> {
-  const workspace = assertOwnedWorktree(db, id);
+  const workspace = await repairWorktreeRepository(db, assertOwnedWorktree(db, id));
   const changes = await worktreeChanges(workspace);
   const confirmation = input.userConfirmation?.trim() ?? "";
   if (hasUnmergedChanges(changes) && !confirmation) {
@@ -1275,8 +1400,10 @@ async function sweepIsolatedWorktree(
 ): Promise<"cleaned" | "awaiting" | null> {
   const { ttlMs } = policy;
   // 排到它的时候再读一次：前面排着的合并、放弃可能已经改了它。
-  const workspace = getWorkspace(db, listed.id);
-  if (!workspace) return null;
+  const current = getWorkspace(db, listed.id);
+  if (!current) return null;
+  // 嵌套 worktree 记下的仓库可能是已经删掉的父 worktree：先改成主仓库，后面的判断和删除都用它（#637）。
+  const workspace = await repairWorktreeRepository(db, current);
   const owner = getItem(db, workspace.owner_item_id);
   if (!owner || !["done", "cancelled"].includes(owner.stage) || activeRunCount(db, workspace.id) !== 0) return null;
   if (workspace.state === "released") {

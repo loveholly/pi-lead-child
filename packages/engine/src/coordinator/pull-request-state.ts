@@ -14,6 +14,8 @@ const PULL_REQUEST_URL = /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9
 
 export interface PullRequestState {
   merged: boolean;
+  /** PR 已经关闭、没有合并（#637）。拒绝释放时据此提示「放弃改动」：内容常常已经由后来的提交重做。读不到时按 false。 */
+  closed?: boolean;
   /** PR 现在（合并以后就是合并时）的 head 提交。读不到时是 null。 */
   headSha: string | null;
 }
@@ -30,6 +32,7 @@ export const readPullRequestStateWithGh: PullRequestStateReader = async (url, cw
     const parsed = JSON.parse(stdout) as { state?: unknown; headRefOid?: unknown };
     return {
       merged: parsed.state === "MERGED",
+      closed: parsed.state === "CLOSED",
       headSha: typeof parsed.headRefOid === "string" && /^[0-9a-f]{40}$/.test(parsed.headRefOid) ? parsed.headRefOid : null,
     };
   } catch {
