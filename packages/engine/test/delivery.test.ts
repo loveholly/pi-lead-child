@@ -225,9 +225,25 @@ describe("a delivery whose branch was squash-merged on origin", () => {
 
     const delivery = await ticketDelivery(db, itemId);
     expect(delivery.workspace).toMatchObject({ commits: 0, integration: "merged", mergedInto: "origin/main" });
-    expect(delivery.actions.abandon).toEqual({ available: false, reason: "改动已经合并。" });
+    // 不可用的原因写明 worktree 怎么收尾（#632）：以前只说「改动已经合并。」，清理、释放又让用户回来合并或放弃。
+    expect(delivery.actions.abandon.available).toBe(false);
+    expect(delivery.actions.abandon.reason).toMatch(/^改动已经合并，不用再合并或放弃。系统会自动删掉 worktree；想马上删，在工作区一栏点「清理」/);
     expect(delivery.actions.openPullRequest.available).toBe(false);
     expect(Value.Check(TicketDeliverySchema, delivery)).toBe(true);
+    // 工单已经结束：认出来的合并记下来，工作区一栏的释放、清理马上能用。再打开时照样写合进了哪个分支。
+    expect(getWorkspace(db, workspace.id)?.merge_status).toBe("merged");
+    expect((await ticketDelivery(db, itemId)).workspace).toMatchObject({ integration: "merged", mergedInto: "origin/main" });
+  });
+
+  it("does not record the merge while the ticket is still in review, and says to end the ticket first", async () => {
+    const { itemId } = deliveredTicket();
+    const workspace = getWorkspace(db, (db.prepare("SELECT id FROM workspaces WHERE owner_item_id=? AND kind='isolated_child'").get(itemId) as { id: number }).id)!;
+    squashOnOrigin(workspace.branch!);
+
+    const delivery = await ticketDelivery(db, itemId);
+    expect(delivery.workspace).toMatchObject({ integration: "merged" });
+    expect(delivery.actions.merge.reason).toMatch(/工单结束以后，系统会自动删掉 worktree；想马上删，先结束工单，再在工作区一栏点「清理」/);
+    expect(getWorkspace(db, workspace.id)?.merge_status).toBe("pending");
   });
 
   it("shows the branch as unmerged again when it got a new commit after the squash merge", async () => {

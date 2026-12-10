@@ -4300,7 +4300,9 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
       name: "release_workspace",
       label: "Release Workspace",
       description: "释放当前工单的 workspace；只处理 workspace 生命周期，不改变工单 stage。"
-        + "隔离 worktree：合并用 integrate_workspace；放弃传 merge_status='abandoned'，worktree 会被删掉，改动留在分支上。"
+        + "隔离 worktree 的改动已经合并（含在 GitHub 上 squash 合并）或者没有改动时，直接释放，不用再合并或放弃。"
+        + "还有没合并的改动时会被拒绝：合并（拒绝里说的「合并」）用 integrate_workspace；"
+        + "放弃（「放弃改动」）传 merge_status='abandoned'，worktree 会被删掉，改动留在分支上。"
         + "放弃是不可逆的操作，和 ticket_action 的 abandon 是同一份实现：只在用户这一轮明确要求放弃时调用，工单要已经结束。"
         + "读过外部内容的一轮（用户本人这一轮除外）会被拒绝，改发确认卡。reason 写凭什么放弃，例如「用户说这些改动不要了」。",
       parameters: Type.Object({
@@ -4313,12 +4315,8 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
       execute: async (_id, params: {
         item_id: number; merge_status?: "merged" | "abandoned"; reason: string; user_confirmation?: string;
       }) => {
-        const isolated = isolatedWorktreeOf(db, params.item_id, { optional: true });
+        const isolated = params.merge_status === "abandoned" ? isolatedWorktreeOf(db, params.item_id, { optional: true }) : null;
         if (isolated) {
-          if (params.merge_status !== "abandoned") {
-            throw new Error(`workspace #${isolated.id} is an isolated worktree: merge it with integrate_workspace, `
-              + "or pass merge_status='abandoned' to drop it");
-          }
           // 审查 M1：和页面的「放弃改动」、ticket_action 的 abandon 同一份实现、同一条授权规则（每次都要用户这一轮）。
           const outcome = await runLeadTicketAction(
             params.item_id, "abandon", undefined, params.reason,
@@ -4329,7 +4327,9 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
             branch: delivery.workspace?.branch ?? isolated.branch, integration: delivery.workspace?.integration ?? null,
           }, null, 2));
         }
-        // 和页面的「释放」是同一个操作（workspace.release，ui-action-parity P04）。
+        // 和页面的「释放」是同一个操作（workspace.release，ui-action-parity P04）。隔离 worktree 也走它（#632）：
+        // 改动已经合并时直接释放；还有没合并的改动时，操作层的拒绝写明合并或放弃。以前这里一律让 Lead 去合并，
+        // 合并又说「改动已经合并」，走不通。
         return performLeadUiAction(deps, {
           target: { type: "workspace", id: workspaceOfItem(db, params.item_id).id }, action: "release",
           input: params.merge_status ? { mergeStatus: params.merge_status } : {},
@@ -4342,7 +4342,9 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
       name: "cleanup_workspace",
       label: "Cleanup Workspace",
       description: "清理已释放的 workspace。物理 worktree 清理前会检查没有 active Run 且工作区干净；"
-        + "如果仍有未保存变更或未先 release，会拒绝操作。隔离 worktree 的清理删掉目录、不可逆，只在用户这一轮明确要求时做。",
+        + "如果仍有未保存变更或未先 release，会拒绝操作，拒绝里写明下一步。"
+        + "隔离 worktree 的改动已经合并（含在 GitHub 上 squash 合并）或者没有改动时，不用先 release，直接清理：删掉目录和已合并的分支。"
+        + "隔离 worktree 的清理删掉目录、不可逆，只在用户这一轮明确要求时做。",
       parameters: Type.Object({
         item_id: Type.Number({ minimum: 1 }),
         reason: Type.String({ minLength: 1, description: "凭什么清理，例如「工单做完了」「用户说删掉这个 worktree」" }),

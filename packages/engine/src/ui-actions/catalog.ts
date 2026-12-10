@@ -19,8 +19,9 @@ import {
   type Binding, type ChannelCard, type ChannelPolicy, type Db, type ItemMilestone, type MilestoneUpdate,
 } from "@pi-lead-child/store";
 import {
-  performWorkspaceAction, workspaceActionBlocker, workspaceActionDone, type WorkspaceActionId, type WorkspaceActionResult,
+  performWorkspaceAction, workspaceActionBlockerNow, workspaceActionDone, type WorkspaceActionId, type WorkspaceActionResult,
 } from "../coordinator/workspace-actions.js";
+import { UnmergedWorktreeError } from "../coordinator/workspace.js";
 import { ackReminder } from "../ticket-actions/lifecycle.js";
 import { channelCalibration, confidenceParamsFrom, judgePolicyCase } from "../channels/policy.js";
 import type { ChannelEditedMessage, ChannelReaction, ChannelSentMessage } from "../channels/types.js";
@@ -945,7 +946,8 @@ const REMINDER_ACTIONS = {
 
 // ── 工作区（工单详情的工作区一栏，P04）──────────────────────────────────────────────────
 // 释放：共享工作区 Lead 可以自己判断。清理：共享的 Lead 可以自己判断；隔离 worktree 的清理删掉目录，不可逆，只属于你。
-// 「现在能不能做」是 workspace-actions.ts 的 workspaceActionBlocker，工单详情的按钮读的也是它。已经做过的再做一次什么都不改，放行。
+// 「现在能不能做」是 workspace-actions.ts 的 workspaceActionBlockerNow：工单详情的按钮读的 workspaceActionBlocker，加上现查
+// 隔离 worktree 的分支已经合并了没有（#632）。已经做过的再做一次什么都不改，放行。
 
 const WORKSPACE_WHERE = "工单详情的工作区一栏";
 
@@ -970,17 +972,24 @@ function workspaceAction(
 ): UiActionDefinition<Workspace, { mergeStatus?: "merged" | "abandoned"; confirm?: true }> {
   return {
     target: "workspace", id: action, scope: "tickets:create", changesRules: false, external: false, where: WORKSPACE_WHERE, ...options,
-    available: (workspace, env) => {
+    available: async (workspace, env) => {
       if (workspaceActionDone(workspace, action)) return AVAILABLE;
-      const blocker = workspaceActionBlocker(env.db, workspace, action);
+      const blocker = await workspaceActionBlockerNow(env.db, workspace, action);
       return blocker ? unavailable(blocker) : AVAILABLE;
     },
     run: async (run) => {
-      const result = await performWorkspaceAction(run.db, {
-        action, workspaceId: run.target.id, by: run.by,
-        ...(run.reasonGiven || run.by.actor === "lead" ? { reason: run.reason } : {}),
-        ...(action === "release" && run.input.mergeStatus ? { mergeStatus: run.input.mergeStatus } : {}),
-      });
+      let result: WorkspaceActionResult;
+      try {
+        result = await performWorkspaceAction(run.db, {
+          action, workspaceId: run.target.id, by: run.by,
+          ...(run.reasonGiven || run.by.actor === "lead" ? { reason: run.reason } : {}),
+          ...(action === "release" && run.input.mergeStatus ? { mergeStatus: run.input.mergeStatus } : {}),
+        });
+      } catch (error) {
+        // 查过以后分支又有了改动（例如工单对话又提交了）：和「现在不能做」一样回答，写明下一步。
+        if (error instanceof UnmergedWorktreeError) throw new UiActionError("unavailable", error.message);
+        throw error;
+      }
       publishGatewayEvent(run.db, itemUpdatedEvent(result.itemId, run.env.now));
       return result;
     },
@@ -1008,8 +1017,8 @@ function workspaceAction(
 const WORKSPACE_ACTIONS = {
   release: workspaceAction("release", {
     label: "释放工作区", permission: "lead_allowed", irreversible: false,
-    hint: "工单结束以后交还它的共享工作区（不改工单的 stage）。隔离 worktree 不在这里释放：合并用 integrate_workspace，"
-      + "放弃用工单操作 abandon。",
+    hint: "工单结束以后交还它的工作区（不改工单的 stage）。隔离 worktree 的改动已经合并（含在 GitHub 上 squash 合并）"
+      + "或者没有改动时也在这里释放；还有没合并的改动时，合并用 integrate_workspace，放弃用工单操作 abandon。",
     defaultReason: "released by user",
   }),
   cleanup: workspaceAction("cleanup", {
@@ -1021,8 +1030,9 @@ const WORKSPACE_ACTIONS = {
     confirm: (workspace) => (workspace.git_worktree && !workspaceActionDone(workspace, "cleanup")
       ? `清理工作区 #${workspace.id} 会删掉隔离 worktree 的目录（${workspace.path}），不能撤销；分支和快照留着。`
       : null),
-    hint: "清理已经释放的工作区。清理前检查没有在跑的 Run、工作区干净；有没保存的改动或者还没释放时拒绝。"
-      + "隔离 worktree 的清理要确认：确定可以删掉时，input 带 confirm=true。",
+    hint: "清理已经释放的工作区。隔离 worktree 的改动已经合并（含在 GitHub 上 squash 合并）或者没有改动时，"
+      + "不用先释放，直接清理：删掉目录和已合并的分支。清理前检查没有在跑的 Run、工作区干净；有没保存或没合并的改动时拒绝，"
+      + "拒绝信息写明下一步。隔离 worktree 的清理要确认：确定可以删掉时，input 带 confirm=true。",
     defaultReason: "cleaned by user",
   }),
 } satisfies Record<WorkspaceActionId, UiActionDefinition<Workspace, any>>;

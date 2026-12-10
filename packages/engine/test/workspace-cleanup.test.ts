@@ -292,6 +292,56 @@ describe("a branch that was merged on origin", () => {
     expect(git(repo, "branch", "--list", worktree.branch!)).toBe("");
   });
 
+  // #632：保留期里（定期清理已经记成已合并，还没删）手动清理以前走不通：清理说「要先释放」，释放说「用合并或放弃收尾」，
+  // 合并和放弃说「改动已经合并」。现在直接清理掉，不用等保留期。
+  it("lets the user clean up a squash-merged worktree during the retention, without merge or abandon", async () => {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    commitIn(worktree.path, "feature.txt", "feature\n");
+    mergeOnOrigin(worktree.branch!, "squash");
+    finish(itemId);
+    await sweepWorkspaces(db, later(0));
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "active", merge_status: "merged" });
+
+    const result = await performWorkspaceAction(db, { action: "cleanup", workspaceId: worktree.id, readPullRequest: null });
+    expect(result).toMatchObject({ status: "cleaned", workspace: { state: "archived", merge_status: "merged" } });
+    expect(existsSync(worktree.path)).toBe(false);
+    expect(git(repo, "branch", "--list", worktree.branch!)).toBe("");
+    expect(getItem(db, itemId)?.workdir).toBe(repo);
+    expect(decisionsOf(itemId, "workspace_cleanup").at(-1)).toMatchObject({ merged: true, branchDeleted: true });
+    expect(await sweepWorkspaces(db, later(2))).toMatchObject({ cleaned: 0, failed: [] });
+  });
+
+  // 内容比对认不出来（squash 以后 master 又改了同一个文件），PR 已经合并：手动清理也看 PR（#632）。
+  it("lets the user clean up a worktree whose merged pull request is the only evidence", async () => {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    commitIn(worktree.path, "source.txt", "child\n");
+    const prHead = git(worktree.path, "rev-parse", "HEAD");
+    mergeOnOrigin(worktree.branch!, "squash");
+    const hub = join(dir, "hub-after");
+    execFileSync("git", ["clone", "-q", join(dir, "origin.git"), hub]);
+    git(hub, "config", "user.email", "hub@example.test");
+    git(hub, "config", "user.name", "Hub");
+    commitIn(hub, "source.txt", "changed again on main\n");
+    git(hub, "push", "-q", "origin", "main");
+    git(repo, "fetch", "-q", "origin");
+    addActivity(db, {
+      itemId, actor: "user", kind: "decision",
+      payload: { decision: "workspace_pr_opened", workspaceId: worktree.id, url: "https://github.com/acme/x/pull/9" },
+    });
+    finish(itemId);
+
+    await expect(performWorkspaceAction(db, { action: "cleanup", workspaceId: worktree.id, readPullRequest: null }))
+      .rejects.toThrow(/没合并的提交.*「合并」.*「放弃改动」/);
+    expect(existsSync(worktree.path)).toBe(true);
+    const result = await performWorkspaceAction(db, {
+      action: "cleanup", workspaceId: worktree.id, readPullRequest: async () => ({ merged: true, headSha: prHead }),
+    });
+    expect(result).toMatchObject({ status: "cleaned", workspace: { state: "archived", merge_status: "merged" } });
+    expect(decisionsOf(itemId, "workspace_merge_detected")).toEqual([expect.objectContaining({ evidence: "pull_request" })]);
+  });
+
   // #603：squash 合并以后 master 又改了同一个文件，内容比对认不出来；系统给这条分支开的 PR 已经合并时，看 PR。
   describe("when master changed the same file again after the squash merge", () => {
     const PR_URL = "https://github.com/acme/x/pull/7";
