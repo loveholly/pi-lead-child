@@ -239,15 +239,21 @@ export async function hostCommandRoute(db: Db, deps: TurnOriginDeps, input: Host
   }
 }
 
+/** 筛查一条要在沙箱外跑的命令：免沙箱的路由和常设规则（standing-approvals.ts、daemon 建规则时）用同一份。 */
+export function screenHostCommandFor(
+  db: Db, input: { command: string; cwd: string; spendsMoney: boolean; dataDir: string; home?: string | undefined },
+): ScreenResult {
+  return screenHostCommand({
+    command: input.command, cwd: input.cwd, allowedRoots: leadWritableRoots(db, input.dataDir), dataDir: input.dataDir,
+    home: input.home ?? homedir(), spendsMoney: input.spendsMoney,
+    credentialPathReason: (path, context) => credentialPathReason(path, context),
+  });
+}
+
 async function routeOf(db: Db, deps: TurnOriginDeps, input: HostCommandRouteInput): Promise<HostCommandRoute> {
   const decision = hostBypassActive(db, deps, input.now);
   if (!decision.active) return { route: "sandbox", why: decision.why };
-  const home = input.home ?? homedir();
-  const screen = screenHostCommand({
-    command: input.command, cwd: input.cwd, allowedRoots: leadWritableRoots(db, input.dataDir), dataDir: input.dataDir, home,
-    spendsMoney: input.spendsMoney,
-    credentialPathReason: (path, context) => credentialPathReason(path, context),
-  });
+  const screen = screenHostCommandFor(db, input);
   if (screen.verdict !== "allow") {
     return { route: "confirm", why: `命令筛查碰到了底线：${screenReason(screen, "zh") ?? screen.rule ?? screen.verdict}`, screen };
   }

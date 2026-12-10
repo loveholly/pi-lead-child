@@ -110,6 +110,19 @@ export interface UiActionServices {
   // The budget for automatic model calls (daemon's server.ts, ticket #553): read the limits, write them to config.json and
   // apply them at once. Only after Lead's session is built.
   autoBudget?: AutoBudgetService;
+  // 常设规则（工单 #634，standing-approvals.ts）：建规则时判断底线要的。daemon 交进来；没有时建规则被拒绝（还没有启动）。
+  standingApprovals?: StandingApprovalServices;
+}
+
+export interface StandingApprovalServices {
+  // 筛查一条命令（lead 的 hands.ts 的 screenForStanding）。认凭证路径的函数在 lead 包里，engine 拿不到，所以由 daemon 交进来。
+  screenHostCommand(input: { command: string; cwd: string; spendsMoney: boolean }): {
+    hits: ReadonlyArray<{ rule: string }>; logged: ReadonlyArray<{ rule: string }>;
+  };
+  // 一次连接写入的确认（connections hub 的 confirmation）。没有、或者已经从内存里删掉时为 null。
+  connectionConfirmation(id: string): { key: string; label: string; tool: string; state: string } | null;
+  // 这个连接的这个工具是不是声明了会删除或覆盖（MCP 注解 destructiveHint: true）。
+  isDestructiveTool(key: string, tool: string): boolean;
 }
 
 export interface AutoBudgetService {

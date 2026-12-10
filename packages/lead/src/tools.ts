@@ -34,9 +34,10 @@ import { AGENDA_FEED_NAME_PATTERN } from "@pi-lead-child/protocol";
 import { agendaEntriesByReminder, getAgendaEntry, getAgendaFeed, listAgendaEntries, listAgendaFeeds } from "@pi-lead-child/store";
 import { leadExternalText, leadSignalItemText } from "./envelope.js";
 import { signalAskFirst } from "./signal-write-floor.js";
+import { standingConnectionWrite, standingHostCommand, standingNote } from "./standing-approvals.js";
 import {
   checkRepositoryAccess, describeWatchSchedule, escalateInterventionToUser, findRepositoryCheckout, HOST_COMMAND_LIMITS,
-  hostCommandInputOf, isLiveUserTurn,
+  hostCommandInputOf, isLiveUserTurn, newHostCommandId,
   parseRepositorySpec, recordTicketRepository, recordTicketRepositoryClone, runRecordedHostCommand, startRepositoryClone, workspaceRepository,
   type RepositoryCheckout,
 } from "@pi-lead-child/engine";
@@ -3354,6 +3355,24 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
             } as Record<string, unknown>,
           };
         }
+        // 用户定过常设规则的同一类命令（工单 #634）：不发卡，按「用户点了确认」的路径直接跑。账本记 authority: standing 和规则编号。
+        const standing = standingHostCommand(db, deps, {
+          command: input.command, cwd: input.cwd, spendsMoney: input.spends_money === true, dataDir: deps.dataDir,
+        });
+        if (standing) {
+          const result = await runRecordedHostCommand(db, input, {
+            id: newHostCommandId(), turnId: null, turnOrigin: "standing_approval", via: "run_on_host", confirmationId: null,
+            screen: { verdict: standing.screen.verdict, rule: standing.screen.logged[0]?.rule ?? null },
+            spendsMoney: input.spends_money === true, authority: "standing", standingApprovalId: standing.rule.id,
+          }, { dataDir: deps.dataDir, signal });
+          return {
+            ...text(`${HOST_RUN_MARK}${standingNote(standing.rule, "跑了这条命令")}退出码 ${result.exitCode ?? "未知"}。\n${result.text}`),
+            details: {
+              exitCode: result.exitCode, timedOut: result.timedOut, aborted: result.aborted, outputPath: result.outputPath,
+              standingApprovalId: standing.rule.id,
+            } as Record<string, unknown>,
+          };
+        }
         const card = authorizationCardResult(db, deps, {
           tool: "run_on_host", code: "needs_authorization", input,
           label: "在你的 Mac 上跑一条命令（沙箱外）", where: "你的终端",
@@ -5230,7 +5249,10 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
  */
 export function createLeadToolset(deps: LeadDeps): ToolDefinition<any>[] {
   return applyLeadToolExposure(withUserActionWaits(deps, [
-    ...createLeadTools(deps), ...createGrantedLeadTools(deps), ...createConnectionTools(deps.connections, { askFirst: () => signalAskFirst(deps.db, deps) }), ...createSkillTools(deps),
+    ...createLeadTools(deps), ...createGrantedLeadTools(deps), ...createConnectionTools(deps.connections, {
+      askFirst: () => signalAskFirst(deps.db, deps),
+      standing: (connection, tool) => (deps.connections ? standingConnectionWrite(deps.db, deps, deps.connections, connection, tool) : null),
+    }), ...createSkillTools(deps),
   ]));
 }
 

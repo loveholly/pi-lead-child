@@ -18,15 +18,16 @@ export function hostCommandEntityKey(id: string): string {
 }
 
 // 这条命令凭哪一种一轮在沙箱外跑：用户本人在 Companion、plc、Slack 里给自己发的私信（凭证 origin channel_owner）开的一轮，
-// 用户在确认卡上点了「确认这一次」，或者不是用户本人正在发话的一轮（lead_turn：系统事件、跟进到点、外部消息叫醒的一轮。
+// 用户在确认卡上点了「确认这一次」，按用户的常设规则直接跑（standing_approval，带 standingApprovalId，工单 #634），
+// 或者不是用户本人正在发话的一轮（lead_turn：系统事件、跟进到点、外部消息叫醒的一轮。
 // 用户 2026-11-11：开关开着时命令在哪一轮都在沙箱外跑，「如果 bypass 都还要我审批，那 bypass 有啥意义呢」）。
 export const HOST_COMMAND_TURN_ORIGINS = [
-  "live_user_companion", "live_user_plc", "live_user_slack_self_dm", "confirmed_card", "lead_turn",
+  "live_user_companion", "live_user_plc", "live_user_slack_self_dm", "confirmed_card", "lead_turn", "standing_approval",
 ] as const;
 export type HostCommandTurnOrigin = typeof HOST_COMMAND_TURN_ORIGINS[number];
 export const HostCommandTurnOriginSchema = Type.Union([
   Type.Literal("live_user_companion"), Type.Literal("live_user_plc"), Type.Literal("live_user_slack_self_dm"), Type.Literal("confirmed_card"),
-  Type.Literal("lead_turn"),
+  Type.Literal("lead_turn"), Type.Literal("standing_approval"),
 ]);
 
 // 这一轮带着外部内容时，命令在沙箱外跑之前由决策模型判断一次（lead 的 host-command-judge.ts）。记下判断的结果：
@@ -61,6 +62,9 @@ export const HostCommandStartedPayloadSchema = Type.Object({
   judgement: Type.Optional(HostCommandJudgementSchema),
   via: HostCommandViaSchema,
   confirmationId: Nullable(Type.String()),
+  // 按用户的常设规则直接跑时（turnOrigin standing_approval）：authority 是 standing，规则的编号。别的情况不写。
+  authority: Type.Optional(Type.Literal("standing")),
+  standingApprovalId: Type.Optional(Type.Integer({ minimum: 1 })),
   // 脱敏后的命令，最多 400 字。
   command: Type.String({ maxLength: 400 }),
   cwd: Type.String(),

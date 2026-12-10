@@ -103,3 +103,4 @@ export {
   type HostPermissionCheck, type HostPermissionId, type HostPermissionProbes, type HostPermissions, type HostPermissionState,
 } from "./host-permissions.js";
 export * from "./host-commands/screen.js";
+export * from "./standing-approvals/index.js";

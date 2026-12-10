@@ -483,6 +483,28 @@ function lex(source: string): Token[] {
   return tokens;
 }
 
+/**
+ * 常设规则（standing-approvals/match.ts）用：命令是不是一条单独的简单命令，是的话返回它的词（去掉引号）。
+ * 不是时为 null：有 ;、&&、|、换行、括号、重定向，读不懂（$(…)、反引号、heredoc、没闭合的引号），或者程序名不是写死的文字
+ * （来自变量、~、或者是 NAME=value 的赋值）。参数里的变量写成 $NAME，~ 写成 ~。
+ */
+export function simpleCommandWords(command: string): string[] | null {
+  let tokens: Token[];
+  try {
+    tokens = lex(command);
+  } catch {
+    return null;
+  }
+  if (!tokens.length || tokens.some((token) => token.type !== "word")) return null;
+  const words = tokens as WordToken[];
+  const program = words[0]!;
+  if (program.segments.some((segment) => segment.kind !== "text")) return null;
+  const texts = words.map((word) => word.segments.map((segment) => (segment.kind === "text" ? segment.text
+    : segment.kind === "tilde" ? "~" : `$${segment.name}`)).join(""));
+  if (!texts[0] || /^[A-Za-z_][A-Za-z0-9_]*=/.test(texts[0])) return null;
+  return texts;
+}
+
 // ~ 只在词的开头、赋值的 = 后面和选项的 = 后面展开（--prefix=~/x 按展开算，多拦不少拦）。
 function tildeAllowed(segments: readonly Segment[]): boolean {
   if (segments.length === 0) return true;

@@ -28,6 +28,8 @@ import { AVAILABLE, unavailable } from "../ticket-actions/types.js";
 import { confirmationExternalContent, type ExternalContentSource, type RuleChangeConfirm, type RuleChangeOperation } from "./external-content.js";
 import { UiActionError, type UiActionDefinition, type UiActionRun, type UiActionServices, type UiActionTargetKind } from "./types.js";
 import { hostCommandInputOf, runRecordedHostCommand } from "./host-commands.js";
+import { noteStandingCardDecision } from "../standing-approvals/index.js";
+import { dataDir as defaultDataDir } from "@pi-lead-child/core";
 
 export const ruleChangeEntityKey = (id: string) => `rule_change:${id}`;
 
@@ -128,6 +130,14 @@ function dtoOf(record: RuleChangeRecord, now: Date): RuleChangeConfirmationDto {
 export function getRuleChangeConfirmation(db: Db, id: string, now: Date = new Date()): RuleChangeConfirmationDto | null {
   const record = recordOf(db, id);
   return record ? dtoOf(record, now) : null;
+}
+
+/** 一张确认卡存下的操作和它现在的状态（常设规则从卡上算规则的内容，standing-approvals.ts）。没有这张卡时为 null。 */
+export function ruleChangeStoredOperation(
+  db: Db, id: string, now: Date = new Date(),
+): { operation: RuleChangeOperation; state: RuleChangeConfirmationState } | null {
+  const record = recordOf(db, id);
+  return record ? { operation: record.request.operation, state: stateOf(record, now) } : null;
 }
 
 export interface RuleChangeConfirmationRequest {
@@ -381,6 +391,23 @@ function tellLead(db: Db, confirmation: RuleChangeConfirmationDto, next?: string
   });
 }
 
+// 熔断（工单 #634）：用户在 run_on_host 的卡上点了「不」，同一种类、只差一个字段的常设规则各记一次否决；点了确认时清零。
+// 记不下时不影响这张卡本身。
+function noteHostCommandDecision(
+  db: Db, operation: RuleChangeOperation, decision: RuleChangeDecision, id: string, services: UiActionServices | undefined, now: Date,
+): void {
+  if (operation.kind !== "lead_tool" || operation.tool !== "run_on_host") return;
+  try {
+    const command = hostCommandInputOf(operation.input);
+    noteStandingCardDecision(db, {
+      kind: "host_command", command: command.command, cwd: command.cwd, spendsMoney: command.spends_money === true,
+      screen: { hits: [], logged: [] }, dataDir: services?.dataDir ?? defaultDataDir(),
+    }, decision, `rule_change:${id}`, now);
+  } catch {
+    // 存下的参数坏了：卡照常决定，不记否决。
+  }
+}
+
 async function resolveRuleChange(
   run: UiActionRun<RuleChangeTarget, UiActionInputOf<"rule_change", "resolve">>,
 ): Promise<{ confirmation: RuleChangeConfirmationDto }> {
@@ -407,6 +434,7 @@ async function resolveRuleChange(
       occurredAt: env.now.toISOString(),
     });
   })();
+  noteHostCommandDecision(db, run.target.operation, decision, id, run.env.services, env.now);
   if (decision === "decline") {
     const declined = getRuleChangeConfirmation(db, id, env.now)!;
     tellLead(db, declined);

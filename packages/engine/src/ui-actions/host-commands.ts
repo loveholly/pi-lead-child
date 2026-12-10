@@ -205,6 +205,9 @@ export interface HostCommandRecord {
   externalContent?: string[];
   // 带着外部内容的一轮里，决策模型对这条命令的判断。
   judgement?: HostCommandJudgement;
+  // 按用户的常设规则直接跑时（工单 #634）：authority 是 standing，规则的编号。
+  authority?: "standing";
+  standingApprovalId?: number;
 }
 
 /** 新的沙箱外命令的编号。确认卡上跑的用卡的编号。 */

@@ -33,3 +33,25 @@ describe("performUserUiAction", () => {
     expect(getBinding(db, phone.id)?.status).toBe("revoked");
   });
 });
+
+// 常设规则（工单 #634）：页面的「以后同类都允许」和 Fairy 的 perform_action 调同一个操作定义。页面入口按卡上存下的操作建规则。
+describe("performUserUiAction for standing approvals", () => {
+  it("creates a rule from a write confirmation, and the rule shows up as active", async () => {
+    const { binding } = createLoopbackBinding(db, { name: "Mac 网页" });
+    const services = {
+      standingApprovals: {
+        screenHostCommand: () => ({ hits: [], logged: [] }),
+        connectionConfirmation: (id: string) => (id === "cfm_abcdefghijkl" ? { key: "notion", label: "Notion", tool: "update_page", state: "pending" } : null),
+        isDestructiveTool: () => false,
+      },
+    };
+    const done = await performUserUiAction({ db, services, log: () => {} }, {
+      target: { type: "standing_approvals", id: "lead" }, action: "create", input: { card: "cfm_abcdefghijkl" },
+      binding, scopes: ["approvals:respond"], source,
+    });
+    expect(done.authority).toBe("user");
+    expect(db.prepare("SELECT kind, summary, binding_id, revoked_at, paused_at FROM standing_approvals").all()).toEqual([
+      { kind: "connection_write", summary: "Notion 的 update_page 写入", binding_id: binding.id, revoked_at: null, paused_at: null },
+    ]);
+  });
+});

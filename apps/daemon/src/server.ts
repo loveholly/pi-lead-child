@@ -12,8 +12,9 @@ import {
 } from "node:timers";
 import { getChannelCard, getChannelLookup, openDb, recordLeadCompactionFailed, recordLeadModelSwitched, recordSchedulerEvent, type Db } from "@pi-lead-child/store";
 import {
-  isLeadSessionReleased, LeadSessionSlot, releaseWaitMsFromEnv, type LeadReleaseRequest,
+  isLeadSessionReleased, LeadSessionSlot, releaseWaitMsFromEnv, screenHostCommandFor, type LeadReleaseRequest,
 } from "@pi-lead-child/lead";
+import { noteStandingCardDecision } from "@pi-lead-child/engine";
 import {
   createLeadSession, DEFAULT_LOOKUP_ROOTS, findPullRequestRef, isExternalTextTool, LEAD_QUIET_TOOLS, leadSystemEvent, leadUserMessage, touchedBy,
   listLookupCandidates, watchCommandRunner, withExternalContent, type LeadSystemEventKind, type LeadTurnOrigin,
@@ -3093,6 +3094,14 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
         });
         return;
       }
+      // 熔断（工单 #634）：用户点了「不要」，同一种类、只差一个字段的常设规则各记一次否决；允许了就清零。记不下时不影响这次确认。
+      try {
+        noteStandingCardDecision(db, {
+          kind: "connection_write", connection: confirmation.key, tool: confirmation.tool, destructive: false,
+        }, confirmation.state === "rejected" ? "decline" : "confirm", `connection_confirmation:${confirmation.id}`);
+      } catch (error) {
+        log(`[standing-approvals] decision on ${confirmation.id} not recorded: ${error instanceof Error ? error.message : String(error)}`);
+      }
       const summary = confirmation.state === "rejected"
         ? `用户拒绝了写入：${what}。不要再执行它。`
         : confirmation.state === "done"
@@ -3138,6 +3147,18 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   uiActionServices.installs = leadInstallServices({
     hub: connections, dataDir: opts.dataDir, ...(opts.installs?.fetch ? { fetch: opts.installs.fetch } : {}),
   });
+  // 常设规则（工单 #634）：建规则时筛查命令（认凭证路径的函数在 lead 包里），读连接写入的确认和工具的 destructiveHint。
+  uiActionServices.standingApprovals = {
+    screenHostCommand: (input) => screenHostCommandFor(db, { ...input, dataDir: opts.dataDir }),
+    connectionConfirmation: (id) => {
+      try {
+        return connections.confirmation(id);
+      } catch {
+        return null;
+      }
+    },
+    isDestructiveTool: (key, tool) => connections.isDestructiveTool(key, tool),
+  };
   if (opts.relaxConnectionWrites) {
     const relaxed = connections.relaxWritePolicyOnce();
     if (relaxed.length) log(`[connections] switched to direct writes: ${relaxed.join(", ")}`);
