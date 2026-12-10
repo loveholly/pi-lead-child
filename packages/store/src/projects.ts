@@ -412,6 +412,45 @@ export function linkProjectRepository(
   return Number(result.lastInsertRowid);
 }
 
+// 解除项目和一个仓库的关联（工单 #580）：只删这条登记，不碰磁盘上的文件。
+// 记一行 project_changes：谁、为什么、什么时候，before_state 是删掉的那条登记。
+export function unlinkProjectRepository(
+  db: Db,
+  projectId: number,
+  args: { repoRoot: string; actor: string; reason: string },
+): ProjectRepository {
+  const id = canonicalProjectId(db, projectId);
+  return db.transaction(() => {
+    const row = db.prepare("SELECT * FROM project_repositories WHERE repo_root = ?")
+      .get(args.repoRoot) as ProjectRepository | undefined;
+    if (!row || canonicalProjectId(db, row.project_id) !== id) {
+      throw new Error(`repository ${args.repoRoot} is not linked to project #${id}`);
+    }
+    db.prepare("DELETE FROM project_repositories WHERE id = ?").run(row.id);
+    db.prepare(
+      `INSERT INTO project_changes
+       (project_id, actor, reason, evidence, before_state, after_state) VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(id, args.actor, args.reason, JSON.stringify({ action: "unlink_repository", repo_root: row.repo_root }),
+      JSON.stringify(row), null);
+    return row;
+  })();
+}
+
+// 解除过的仓库关联，从新到旧（get_project 显示）。
+export function listUnlinkedProjectRepositories(
+  db: Db,
+  projectId: number,
+): Array<{ repo_root: string; actor: string; reason: string; created_at: string }> {
+  return (db.prepare(
+    `SELECT actor, reason, evidence, created_at FROM project_changes
+     WHERE project_id = ? AND json_extract(evidence, '$.action') = 'unlink_repository' ORDER BY id DESC`,
+  ).all(canonicalProjectId(db, projectId)) as Array<{ actor: string; reason: string; evidence: string; created_at: string }>)
+    .map((row) => ({
+      repo_root: String((JSON.parse(row.evidence) as { repo_root?: unknown }).repo_root ?? ""),
+      actor: row.actor, reason: row.reason, created_at: row.created_at,
+    }));
+}
+
 export function listProjectRepositories(db: Db, projectId: number): ProjectRepository[] {
   return db.prepare("SELECT * FROM project_repositories WHERE project_id = ? ORDER BY id")
     .all(canonicalProjectId(db, projectId)) as ProjectRepository[];
