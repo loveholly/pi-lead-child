@@ -801,7 +801,7 @@ export interface WorktreeChanges {
 }
 
 /**
- * 隔离 worktree 所在的主仓库（#637）：git 的 common dir 所在的那个 checkout。
+ * 隔离 worktree 所在的主仓库（#637）：git 的 common dir 所在的那个 checkout。只在记下的 repo_root 打不开时用（repairWorktreeRepository）。
  * 记下的 repo_root 不一定是它：在父工单的 worktree 里再切的 worktree，记下的是父 worktree 的目录；
  * 父 worktree 删了以后，那个目录里的 git 命令全部失败，释放一直被拒成「还有没合并的改动」。
  * 依次试 worktree 自己的目录、记下的 repo_root、沿库里登记的父 worktree（path 等于 repo_root 的那一行）往上找，
@@ -841,12 +841,25 @@ async function mainCheckoutOf(dir: string): Promise<string | null> {
   }
 }
 
+// dir 自己就是一个能打开的 checkout（主仓库或 worktree）的顶层。
+async function openCheckout(dir: string): Promise<boolean> {
+  if (!existsSync(dir)) return false;
+  try {
+    return realpathOr(await git(["rev-parse", "--show-toplevel"], dir)) === realpathOr(dir);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * 记下的 repo_root 不是 worktree 的主仓库时改正它（#637），返回改正后的工作区。合并判断、释放、清理、合并、放弃
- * 都先经过这里，后面删 worktree 登记、删分支用的也是主仓库。找不到主仓库时原样返回：后面的 git 命令照样失败，按没合并处理。
+ * 记下的 repo_root 打不开时（嵌套 worktree 的父 worktree 已经删了），改成 worktree 的主仓库（#637），返回改正后的工作区。
+ * 合并判断、释放、清理、合并、放弃都先经过这里，后面删 worktree 登记、删分支用的也是改正后的仓库。
+ * 记下的 repo_root 还能打开时不改：父 worktree 还在时，「合并」要合进父工单的分支，「已经合并」也包括已经合进父分支；
+ * 判断基准照样是 origin 的默认分支（worktree 共用主仓库的 refs）。找不到主仓库时原样返回：后面的 git 命令照样失败，按没合并处理。
  */
 export async function repairWorktreeRepository(db: Db, workspace: Workspace): Promise<Workspace> {
   if (!workspace.git_worktree || !workspace.repo_root) return workspace;
+  if (await openCheckout(workspace.repo_root)) return workspace;
   const repository = await worktreeRepository(db, workspace);
   if (!repository || repository === realpathOr(workspace.repo_root)) return workspace;
   db.prepare("UPDATE workspaces SET repo_root=? WHERE id=?").run(repository, workspace.id);
@@ -864,7 +877,10 @@ async function comparisonBase(repoRoot: string): Promise<{ base: string; ref: st
       // origin 上没有这个分支：退回 HEAD。
     }
   }
-  return { base: "HEAD", ref: "HEAD" };
+  // 给人看的基准写当前分支名；分离 HEAD 时写 HEAD。
+  let current = "";
+  try { current = await git(["branch", "--show-current"], repoRoot); } catch { /* 写 HEAD */ }
+  return { base: current || "HEAD", ref: "HEAD" };
 }
 
 export async function worktreeChanges(workspace: Workspace): Promise<WorktreeChanges> {

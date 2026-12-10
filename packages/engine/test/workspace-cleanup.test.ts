@@ -1201,6 +1201,28 @@ describe("an isolated worktree in another repository or nested in a parent ticke
     expect(git(repo, "branch", "--list", child.branch!)).toBe("");
   });
 
+  // 父 worktree 还在时，记下的仓库就是它：合并进父工单的分支，不进用户 checkout 当前的分支（#637 返工）。
+  it("merges a nested worktree into its parent ticket's branch while the parent worktree is still there", async () => {
+    const { parent, childItem, child } = nested();
+    const childHead = git(child.path, "rev-parse", "HEAD");
+    finish(childItem);
+
+    await integrateIsolatedWorkspace(db, child.id, { actor: "user", reason: "merge into the parent ticket" });
+    expect(git(parent.path, "rev-list", "--count", `HEAD..${childHead}`)).toBe("0");
+    expect(git(repo, "rev-list", "--count", `HEAD..${childHead}`)).not.toBe("0");
+    expect(realpathSync(getWorkspace(db, child.id)!.repo_root!)).toBe(realpathSync(parent.path));
+  });
+
+  it("releases a nested worktree whose branch is already in its parent ticket's branch", async () => {
+    const { parent, childItem, child } = nested();
+    git(parent.path, "merge", "-q", "--ff-only", child.branch!);
+    finish(childItem);
+
+    const result = await performWorkspaceAction(db, { action: "release", workspaceId: child.id, readPullRequest: null });
+    expect(result).toMatchObject({ status: "released", workspace: { state: "released", merge_status: "merged" } });
+    expect(realpathSync(getWorkspace(db, child.id)!.repo_root!)).toBe(realpathSync(parent.path));
+  });
+
   it("names the repository, the base branch and the way out when the branch's closed pull request was redone", async () => {
     const itemId = codingTicket();
     const worktree = isolatedFor(itemId);
