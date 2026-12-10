@@ -302,6 +302,9 @@ interface CachedTool {
   description: string | null;
   inputSchema: Record<string, unknown>;
   readOnly: boolean;
+  // 服务器明确标了 destructiveHint: true（会删除或覆盖数据）。常设规则不能放这种写入（engine 的 standing-approvals 底线 F10）。
+  // 这一项加上以前缓存的工具没有它，下一次刷新工具清单时补上。
+  destructive?: boolean;
 }
 
 export interface ConnectionToolForAgent extends CachedTool {
@@ -1511,6 +1514,20 @@ export class ConnectionHub {
     }
   }
 
+  /**
+   * 这个连接的这个工具是不是声明了会删除或覆盖（destructiveHint: true）。只读的、连接或工具不存在的为 false：
+   * 常设规则只在要确认的写入上问它，那时工具一定存在。
+   */
+  isDestructiveTool(key: string, tool: string): boolean {
+    if (key === LOCAL_REPO_CONNECTION) return false;
+    try {
+      const found = this.#rowTools(this.#liveRow(key)).find((entry) => entry.name === tool);
+      return Boolean(found && !found.readOnly && found.destructive === true);
+    } catch {
+      return false;
+    }
+  }
+
   needsConfirmation(key: string, tool: string): boolean {
     const row = this.#liveRow(key);
     const found = this.#rowTools(row).find((entry) => entry.name === tool);
@@ -2111,6 +2128,7 @@ function toCachedTool(tool: McpTool): CachedTool {
     inputSchema: tool.inputSchema && typeof tool.inputSchema === "object" ? tool.inputSchema : { type: "object" },
     // 只有服务器明确标了只读的工具才算只读。没标的一律当作会写入。
     readOnly: tool.annotations?.readOnlyHint === true,
+    ...(tool.annotations?.destructiveHint === true ? { destructive: true } : {}),
   };
 }
 

@@ -43,6 +43,9 @@ import {
 } from "./agenda-feeds.js";
 import { REVIEW_ATTEMPT_ACTIONS, REVIEW_ATTEMPT_TARGET } from "./review-evidence.js";
 import { BUDGET_RAISE_ACTIONS, BUDGET_RAISE_TARGET } from "./budget-raise.js";
+import {
+  STANDING_APPROVAL_ACTIONS, STANDING_APPROVAL_TARGET, STANDING_APPROVALS_ACTIONS, STANDING_APPROVALS_TARGET,
+} from "./standing-approvals.js";
 import { SIGNAL_SOURCE_ACTIONS, SIGNAL_SOURCE_TARGET, SIGNAL_SOURCES_ACTIONS, SIGNAL_SOURCES_TARGET } from "./signal-sources.js";
 import { TOPIC_ACTIONS, TOPIC_TARGET, TOPICS_ACTIONS, TOPICS_TARGET } from "./topics.js";
 import { CHANNEL_CONNECTION_ACTIONS, CHANNEL_CONNECTION_TARGET } from "./channel-connections.js";
@@ -1290,6 +1293,8 @@ export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTa
   agenda_entry: AGENDA_ENTRY_TARGET,
   review_attempt: REVIEW_ATTEMPT_TARGET,
   budget_raise: BUDGET_RAISE_TARGET,
+  standing_approvals: STANDING_APPROVALS_TARGET,
+  standing_approval: STANDING_APPROVAL_TARGET,
 };
 
 export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<string, UiActionDefinition>> } = {
@@ -1361,4 +1366,7 @@ export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<s
   agenda_entry: AGENDA_ENTRY_ACTIONS,
   review_attempt: REVIEW_ATTEMPT_ACTIONS,
   budget_raise: BUDGET_RAISE_ACTIONS,
+  // 常设规则（工单 #634）：建和恢复只有用户本人能做，撤销你也能做。定义在 standing-approvals.ts。
+  standing_approvals: STANDING_APPROVALS_ACTIONS,
+  standing_approval: STANDING_APPROVAL_ACTIONS,
 };

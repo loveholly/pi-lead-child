@@ -48,7 +48,7 @@ describe("the v68 shadow conversations migration", () => {
   it("has the tables and the version in a new database", () => {
     const db = openDb(join(tempDir("plc-v68-fresh-"), "plc.db"));
     expect(db.prepare("SELECT name FROM schema_migrations WHERE version = 68").get()).toEqual({ name: "shadow-conversations-v1" });
-    expect(LATEST_SCHEMA_VERSION).toBe(68);
+    expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(68);
     expect(SCHEMA_MIGRATION_VERSIONS).toContain(68);
     for (const table of ["shadow_conversations", "shadow_work_entries"]) {
       expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)).toBeTruthy();

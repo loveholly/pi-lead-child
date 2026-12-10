@@ -10,6 +10,8 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { ConnectionError, type ConnectionHub } from "@pi-lead-child/connections";
 import { alignToCodePoint, estimateTokens, tokenSliceEnd } from "@pi-lead-child/core";
 import { userActionRequest, USER_ACTION_TARGETS, type UserActionRequest } from "@pi-lead-child/protocol";
+import type { StandingApprovalRow } from "@pi-lead-child/store";
+import { standingNote } from "./standing-approvals.js";
 
 // 连接工具一次结果的大小预算（spec D9）。2026-10-16：GitHub 连接的几次结果把 Lead 的上下文从约 12 万推到
 // 15 万 token，随后溢出，压缩跑了 70 分钟也失败了。超出预算时只给 Lead 前一段，结尾写明截断了多少、怎样取下一段和全文。
@@ -129,7 +131,13 @@ function failure(hub: ConnectionHub, error: unknown) {
 export function createConnectionTools(
   hub: ConnectionHub | undefined,
   // askFirst：这一轮里写入要先问用户时，返回原因（例如信号源的策略是先问用户，signal-write-floor.ts）；不用时为 null。
-  options: { resultBudget?: ConnectionResultBudget; askFirst?: () => { name: string; label: string } | null } = {},
+  // standing：要确认的写入在发卡之前查用户的常设规则（工单 #634，standing-approvals.ts）。命中时已经记下这一次使用，
+  // 返回规则；没有时为 null。信号源先问用户的写入（askFirst）不查：那是第 2 期的 signal_write。
+  options: {
+    resultBudget?: ConnectionResultBudget;
+    askFirst?: () => { name: string; label: string } | null;
+    standing?: (connection: string, tool: string) => StandingApprovalRow | null;
+  } = {},
 ): ToolDefinition<any>[] {
   if (!hub) return [];
   const budget = options.resultBudget ?? connectionResultBudget();
@@ -211,7 +219,11 @@ export function createConnectionTools(
           // 先看这一轮受不受限，受限时才查工具是不是只读：只读的照常直接执行。
           const asked = options.askFirst?.() ?? null;
           const signal_ = asked && !hub.isReadOnlyTool(params.connection, params.tool) ? asked : null;
+          let standing: StandingApprovalRow | null = null;
           if (signal_ || hub.needsConfirmation(params.connection, params.tool)) {
+            standing = signal_ ? null : options.standing?.(params.connection, params.tool) ?? null;
+          }
+          if (!standing && (signal_ || hub.needsConfirmation(params.connection, params.tool))) {
             const confirmation = hub.requestWrite(params.connection, params.tool, args, params.summary ?? "", { force: signal_ !== null });
             const action = userActionRequest({
               kind: "confirm_write",
@@ -230,8 +242,14 @@ export function createConnectionTools(
               user_action: action,
             }, { userAction: action });
           }
-          const result = await hub.callTool(params.connection, params.tool, args, { role: "lead", ...(signal ? { signal } : {}) });
-          const details = { connection: params.connection, tool: params.tool, isError: result.isError };
+          // 按常设规则直接写：和用户在卡上点了「允许」走同一条路（confirmed: true）。
+          const called = await hub.callTool(params.connection, params.tool, args, {
+            role: "lead", ...(standing ? { confirmed: true } : {}), ...(signal ? { signal } : {}),
+          });
+          const result = standing ? { ...called, text: `${standingNote(standing, "写入了")}\n${called.text}` } : called;
+          const details = {
+            connection: params.connection, tool: params.tool, isError: result.isError, ...(standing ? { standingApprovalId: standing.id } : {}),
+          };
           if (fitsBudget(result.text, budget) && !result.truncated) {
             return { content: [{ type: "text" as const, text: result.text }], details };
           }

@@ -30,6 +30,7 @@ import { CoreMemoryUpdateRequestSchema } from "./core-memory.ts";
 import { AddLocalMcpRequestSchema, AddRemoteMcpRequestSchema, InstallSkillRequestSchema } from "./lead-installs.ts";
 import { ReminderRescheduleRequestSchema } from "./reminders.ts";
 import { ReplyStyleExtractRequestSchema, ReplyStyleUpdateRequestSchema } from "./reply-style.ts";
+import { CreateStandingApprovalRequestSchema, ResumeStandingApprovalRequestSchema, RevokeStandingApprovalRequestSchema } from "./standing-approvals.ts";
 import { DisableHostBypassRequestSchema, EnableHostBypassRequestSchema } from "./host-bypass.ts";
 import { SignalSourceInputSchema, SignalSourceUpdateSchema } from "./signal-sources.ts";
 import { AgendaEntryPatchSchema, AgendaFeedInputSchema, AgendaFeedUpdateSchema, AgendaSnapshotSchema } from "./agenda-feeds.ts";
@@ -130,6 +131,8 @@ export const ActionPermissionSchema = Type.Union([
 //     编号是核查员的执行记录编号（attemptId）。
 //   budget_raise  One token budget raise that Lead made on its own (ticket #562, ticket-budget.ts): undo it.
 //     The id is the ledger row of the raise (the activityId of ticket_budget.changed).
+//   standing_approvals  常设规则的清单（工单 #621、#634，standing-approvals.ts）：从一张确认卡建一条规则。编号只有 lead。
+//   standing_approval  一条常设规则：撤销、恢复（被熔断暂停以后）。编号是规则的编号。
 export const UI_ACTION_TARGET_TYPES = [
   "runtime", "device", "approval", "decision", "channel_card", "channel_conversation", "channel_policy", "channel_handbook", "lead_model", "lead_context",
   "reminder", "workspace", "milestone", "rule_change", "lead_queue", "timer", "timer_request", "follow_up", "reply_style",
@@ -139,6 +142,7 @@ export const UI_ACTION_TARGET_TYPES = [
   "topics", "topic",
   "review_attempt",
   "budget_raise",
+  "standing_approvals", "standing_approval",
 ] as const;
 export type UiActionTargetType = typeof UI_ACTION_TARGET_TYPES[number];
 
@@ -534,6 +538,16 @@ export const UI_ACTION_INPUT_SCHEMAS = {
   budget_raise: {
     // Put the token budget back to the value before Lead's raise. Refused when the budget changed again after the raise.
     undo: Empty,
+  },
+  standing_approvals: {
+    // 从一张确认卡建一条常设规则：以后同一类操作不发卡，直接做。规则的内容从卡上存下的操作算出来。只有你本人能做。
+    create: CreateStandingApprovalRequestSchema,
+  },
+  standing_approval: {
+    // 撤销这条规则：以后同一类操作照旧发卡。你和 Lead 都能撤。
+    revoke: RevokeStandingApprovalRequestSchema,
+    // 恢复被熔断暂停的规则。只有你本人能做。
+    resume: ResumeStandingApprovalRequestSchema,
   },
 } as const satisfies Record<UiActionTargetType, Record<string, TSchema>>;
 

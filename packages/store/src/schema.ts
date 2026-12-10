@@ -1499,6 +1499,34 @@ CREATE TABLE IF NOT EXISTS shadow_work_entries (
 CREATE INDEX IF NOT EXISTS idx_shadow_work_entries_key ON shadow_work_entries(session_key, id);
 `;
 
+// 常设规则（工单 #621 方案 3.5 节，#634 第 1 期，migration v69，standing-approvals.ts）。用户在确认卡上点「以后同类都允许」时
+// 写一行；以后同一类操作发卡之前先查这张表。
+//   kind：固定的 5 种（protocol 的 STANDING_APPROVAL_KINDS）。match_json：匹配条件，每种一个严格的 schema。
+//   match_key：按键排序的 match_json，查规则时按它做相等比较。
+//   撤销不删行，只写 revoked_at：以前凭这条规则做过的事仍然能找到它。暂停写 paused_at，只有用户能恢复。
+// 不放 config.json，也不用 kv：要按种类查、要计数、要能列出来撤销。
+export const STANDING_APPROVALS_SCHEMA = `
+CREATE TABLE IF NOT EXISTS standing_approvals (
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind                TEXT NOT NULL CHECK (kind IN ('host_command','ticket_action_external','timer_request','connection_write','signal_write')),
+  match_json          TEXT NOT NULL CHECK (json_valid(match_json)),
+  match_key           TEXT NOT NULL CHECK (length(match_key) BETWEEN 2 AND 4000),
+  summary             TEXT NOT NULL CHECK (length(summary) BETWEEN 1 AND 300),
+  source_card         TEXT NOT NULL CHECK (length(source_card) BETWEEN 1 AND 100),
+  binding_id          INTEGER,
+  created_by          TEXT NOT NULL,
+  created_at          TEXT NOT NULL,
+  use_count           INTEGER NOT NULL DEFAULT 0 CHECK (use_count >= 0),
+  last_used_at        TEXT,
+  consecutive_vetoes  INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_vetoes >= 0),
+  paused_at           TEXT,
+  paused_reason       TEXT,
+  revoked_at          TEXT,
+  revoked_by          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_standing_approvals_match ON standing_approvals(kind, match_key);
+`;
+
 // 会话卡片上做成了的按钮（工单 #263，protocol 的 surface-actions.ts）：一行是一张卡（render_ui 调用）上的一个 Action 按钮。
 // 按钮的操作成功以后写；同一个按钮再做成一次时更新时刻。卡片打开时按 call_id 读，显示「已完成」。
 // 老库靠 CREATE IF NOT EXISTS 自然获得，无需 migrate。
@@ -2031,6 +2059,7 @@ ${SURFACE_ACTIONS_SCHEMA}
 ${AGENDA_ENTRIES_SCHEMA}
 ${TOPICS_SCHEMA}
 ${SHADOW_CONVERSATIONS_SCHEMA}
+${STANDING_APPROVALS_SCHEMA}
 `;
 
 export const CHECKPOINT_CONTROL_PLANE_SCHEMA = `

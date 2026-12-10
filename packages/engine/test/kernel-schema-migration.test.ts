@@ -1043,8 +1043,10 @@ describe("schema version", () => {
     // v67 (2026-11-12, one OAuth client per scope set): oauth_clients.scope (store/test/oauth-client-scope-migration.test.ts).
     // v68 (2026-11-27, shadow conversations, ticket #588): shadow_conversations, shadow_work_entries
     // (store/test/shadow-conversations.test.ts).
-    expect(LATEST_SCHEMA_VERSION).toBe(68);
-    expect(db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 68 });
+    // v69 (2026-12-09, standing approvals, tickets #621 and #634): standing_approvals
+    // (store/test/standing-approvals-migration.test.ts).
+    expect(LATEST_SCHEMA_VERSION).toBe(69);
+    expect(db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 69 });
   });
 });
 

@@ -204,6 +204,8 @@ describe("the rule-change flag in the catalog", () => {
       "signal_sources.create", "signal_source.update", "signal_source.pause", "signal_source.resume", "signal_source.delete",
       // External agenda feeds (2026-11-12): create, change, pause, resume, delete a feed. Snapshots and per-entry mutes do not.
       "agenda_feeds.create", "agenda_feed.update", "agenda_feed.pause", "agenda_feed.resume", "agenda_feed.delete",
+      // 常设规则（工单 #634）：建和恢复授予 Fairy 权力（user_direct）。撤销只收回权力，不改规则。
+      "standing_approvals.create", "standing_approval.resume",
     ]);
   });
 
