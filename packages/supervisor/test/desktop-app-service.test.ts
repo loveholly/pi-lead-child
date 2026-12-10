@@ -254,6 +254,108 @@ describe("the background service registered by the App (SMAppService)", () => {
     expect(f.host.loaded).toBe(true);
   });
 
+  // v1.17.0 (2026-12-10, system log and `launchctl print gui/<uid>/com.bytezard.plc.service`): the App has no Team ID, so
+  // the background item's code requirement (LWCR) pins the cdhash of the App's binary. An App update brings a new binary.
+  // Unregister and register keep the same background item and its old pin, so launchd kills the new binary at once:
+  // "OS_REASON_CODESIGNING | Launch Constraint Violation". launchd spawns again after ThrottleInterval (30 s); that spawn
+  // asks for a repair, which removes the item, and fails. Only a registration after that gets a new item and a new pin.
+  // The update waited 60 s for the supervisor and rolled back. Reproduced with a test App on macOS 27.2.1: re-registering
+  // at once does not help; re-registering after launchd's second spawn does, every time.
+  // The fake below follows those rules.
+  function pinnedAppService(env: ReturnType<typeof fakeHost>, o: { binary: string; pinned: string; running: boolean }) {
+    let item: { pin: string } | null = { pin: o.pinned };
+    let job: { runs: number; refused: boolean; waitedMs: number } | null = { runs: 1, refused: !o.running, waitedMs: 0 };
+    env.host.loaded = o.running;
+    const spawn = () => {
+      if (!job) return;
+      job.runs += 1;
+      job.waitedMs = 0;
+      if (item && item.pin === o.binary) {
+        job.refused = false;
+        env.host.loaded = true;
+        return;
+      }
+      // The second spawn after a refusal is launchd's repair: it removes the item, then fails too.
+      if (job.refused && job.runs >= 2) item = null;
+      job.refused = true;
+    };
+    const service: DesktopAppService = {
+      status: async () => (job ? "enabled" : "not_registered"),
+      unregister: async () => {
+        env.host.calls.push("app unregister");
+        job = null;
+        env.host.loaded = false;
+        return "not_registered";
+      },
+      register: async () => {
+        env.host.calls.push("app register");
+        item ??= { pin: o.binary };
+        job = { runs: 0, refused: false, waitedMs: 0 };
+        spawn();
+        return "enabled";
+      },
+    };
+    const launchctl = env.deps.takeover.launchctl;
+    env.deps.takeover.launchctl = async (args) => {
+      if (args[0] !== "print" || args[1] !== `gui/501/${APP_SERVICE_LABEL}`) return launchctl(args);
+      if (!job) return { ok: false, out: `Could not find service "${APP_SERVICE_LABEL}" in domain for user gui: 501` };
+      return {
+        ok: true,
+        out: job.refused
+          ? `\tstate = spawn scheduled\n\truns = ${job.runs}\n\tlast exit reason = OS_REASON_CODESIGNING\n\tjob state = spawn failed\n`
+          : `\tstate = running\n\truns = ${job.runs}\n\tlast exit code = (never exited)\n\tjob state = running\n`,
+      };
+    };
+    // Time passes only in sleep: launchd spawns a refused job again after ThrottleInterval.
+    env.deps.sleep = async (ms) => {
+      if (!job?.refused) return;
+      job.waitedMs += ms;
+      if (job.waitedMs >= 30_000) spawn();
+    };
+    env.deps.takeover.health = async () => {
+      env.host.calls.push("health");
+      if (!env.host.loaded) throw new Error("新的 supervisor 在 60 秒内没有开始监听");
+    };
+    return service;
+  }
+
+  describe("a new App binary while the background item still pins the old one", () => {
+    it("lets launchd drop the stale item and registers again when the update restarts the service", async () => {
+      const f = machine();
+      f.deps.appService = pinnedAppService(f, { binary: "cdhash-1.3.0", pinned: "cdhash-1.2.0", running: true });
+      openDb(join(f.runtime.dataDir, "plc.db")).close();
+      addRuntimeVersion(f.runtime.installRoot, "1.2.0");
+      writeFileSync(join(f.runtime.installRoot, "install-state.json"), JSON.stringify({ version: 1, outcome: "installed", installedVersion: "1.2.0" }));
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+      expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app unregister", "app register", "app unregister", "app register"]);
+      expect(f.host.events.find((event) => event.code === "app_service_stale_signature")).toMatchObject({
+        step: "takeover", state: "running", message: expect.stringContaining("about 30 seconds"),
+      });
+      expect(installState(f.runtime.installRoot)).toMatchObject({ outcome: "installed", installedVersion: "1.3.0" });
+    });
+
+    it("registers again when the service did not start after an App update that did not restart it", async () => {
+      // A web-only update swaps the App but keeps the old service process. After a restart of the Mac, launchd refuses the new
+      // binary; opening the App runs the install again.
+      const f = machine();
+      f.deps.appService = pinnedAppService(f, { binary: "cdhash-1.3.0", pinned: "cdhash-1.2.0", running: false });
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+      expect(launchdDone(f.host.events)).toMatchObject({ message: "The background service now runs as part of the Bytezard Lead app." });
+      expect(launchdDone(f.host.events)?.code).toBeUndefined();
+      expect(f.host.events.find((event) => event.code === "app_service_stale_signature")).toMatchObject({ step: "launchd" });
+      expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app unregister", "app register", "app unregister", "app register"]);
+      expect(existsSync(f.plistPath)).toBe(false);
+    });
+
+    it("keeps one registration when the new binary starts", async () => {
+      const f = machine();
+      f.deps.appService = pinnedAppService(f, { binary: "cdhash-1.3.0", pinned: "cdhash-1.3.0", running: false });
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+      expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app unregister", "app register"]);
+      expect(f.host.events.find((event) => event.code === "app_service_stale_signature")).toBeUndefined();
+    });
+  });
+
   describe("a new runtime version while the App runs the service", () => {
     function upgraded() {
       const f = machine();

@@ -72,6 +72,7 @@ export const desktopInstallMessages = defineMessages({
       appService: "Moving the background service into the Bytezard Lead app, so that macOS shows one name for it.",
       needsApproval: "Open System Settings > General > Login Items & Extensions and allow Bytezard Lead in the background. Bytezard Lead waits up to 5 minutes.",
       appServiceDone: "The background service now runs as part of the Bytezard Lead app.",
+      staleSignature: "macOS still knows the background service by the earlier version of the app, so it stopped the new version. macOS updates this in about 30 seconds. Bytezard Lead then starts the service again.",
       fallback: (reason: string) => `The background service could not move into the app, so it runs the earlier way: ${reason}`,
     },
     supervisor: {
@@ -164,6 +165,7 @@ export const desktopInstallMessages = defineMessages({
       appService: "正在把后台服务放进 Bytezard Lead 这个 App，这样 macOS 里只显示一个名字。",
       needsApproval: "请打开「系统设置 → 通用 → 登录项与扩展」，允许 Bytezard Lead 在后台运行。最多等 5 分钟。",
       appServiceDone: "后台服务现在作为 Bytezard Lead 的一部分运行。",
+      staleSignature: "macOS 还按旧版本的 App 认后台服务，所以停掉了新版本。macOS 大约 30 秒后更新这项记录，然后 Bytezard Lead 再启动一次服务。",
       fallback: (reason) => `后台服务没能放进 App，先按原来的方式运行：${reason}`,
     },
     supervisor: {

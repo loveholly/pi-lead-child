@@ -270,6 +270,52 @@ error: The specified item could not be found in the keychain.
 
 旧 plist 那一项在「登录项与扩展」里可能还留着（已经被改成 disabled）。旧 plist 文件删掉以后它应该会消失，这一点没有核实；留着时主人可以手动关掉或忽略。
 
+### v1.17.0 升级时 macOS 杀掉了新版本的服务（2026-12-10）
+
+主人从 1.16.4 升级到 1.17.0。macOS 弹出「Bytezard Lead quit unexpectedly」，安装记录的 takeover 一步是 `takeover_rolled_back`，原因是「新的 supervisor 在 60 秒内没有开始监听」。运行包回到了 1.16.4，数据没有变。
+
+崩溃报告的 parentProc 是 launchd，coalition 是 `com.bytezard.plc.service`，终止原因是 `CODESIGNING`、`Launch Constraint Violation`。系统日志（摘录）：
+
+```
+14:03:48.198 backgroundtaskmanagementd registerLaunchItem: found existing item: uuid=F5081CE9-…, identifier=8.com.bytezard.plc.service, disposition=[disabled, …]
+14:03:48.199 smd  getEffectiveDisposition: disposition=[enabled, allowed, notified], have LWCR=true
+14:03:48.224 launchd [gui/501/com.bytezard.plc.service [31949]] xpcproxy exited due to OS_REASON_CODESIGNING | Launch Constraint Violation … (Constraint not matched)
+14:03:48.224 launchd Requesting LWCR update on next spawn
+14:04:18.238 launchd Requesting repair LWCR update: runs=2
+14:04:18.288 backgroundtaskmanagementd invalidateLaunchItem: found item with UUID F5081CE9-…
+14:04:18.310 launchd Service could not initialize: Unable to get updated LWCR for (F5081CE9-…), error 0x16 - Invalid argument
+14:04:48.358 launchd Service could not initialize: copy_bundle_path(F5081CE9-…) … Invalid or missing Program/ProgramArguments
+14:04:48.528 backgroundtaskmanagementd registerLaunchItem: found existing item: uuid=FD40C9B7-… （回滚时注册）
+14:04:48.565 launchd Successfully spawned Bytezard Lead[33838]
+```
+
+`launchctl print gui/<uid>/com.bytezard.plc.service` 里的签名要求：
+
+```
+LWCR = {
+    "reqs" => { "cdhash" => { "$in" => [ … ] } }
+}
+```
+
+根因：**后台项目记的签名要求是 App 程序的 cdhash。** App 没有 Team ID，所以 macOS 不按证书认，而是按这一个程序的哈希认。每次 App 更新都换掉程序，cdhash 也跟着变。
+
+1. 注销再注册不会新建后台项目，会沿用原来那一项和旧的 cdhash。
+2. launchd 拉起新程序，macOS 按签名要求不符杀掉它。用户看到的「意外退出」就是这一次。
+3. 30 秒以后（ThrottleInterval），launchd 再拉一次并请求修复。修复删掉了这个后台项目，这一次也失败。
+4. 这时 60 秒已经快到了，接管回滚。回滚时注册，按当时的程序记下了新的 cdhash，所以服务又起来了。
+
+1.16.4 没有遇到这个问题，因为那一版换了新 label，后台项目是新建的。1.17.0 是第一次在同一个 label 上换 App 程序。
+
+用一个 ad-hoc 签名的测试 App（SMAppService 注册 agent，ThrottleInterval 30 秒）在 macOS 27.2.1 上复现，换了三个版本，结果一样：
+
+- 被拒绝时，`launchctl print` 里有 `last exit reason = OS_REASON_CODESIGNING`，properties 里有 `needs LWCR update`。
+- 被拒绝以后马上注销、注册，还是被拒绝。
+- 等 launchd 第二次拉起（`runs = 2`）以后再注销、注册，服务能起来。`launchctl kickstart` 绕不过节流，也要等到 30 秒。整个过程大约 33 秒。
+
+修法：desktop-install 每次用 App 注册服务以后，都看一次 launchd 有没有按签名拒绝新程序（`refreshStaleSignature`）。被拒绝时，安装页说明 macOS 大约 30 秒后更新记录，等 launchd 第二次拉起，再注销、注册一次。接管、回滚和 launchd 这一步的重新注册都走这里。回归测试在 `packages/supervisor/test/desktop-app-service.test.ts`，假的 SMAppService 按上面的规则运作。
+
+还没有解决的：只换前端、不重启服务的更新（update kind 是 none 或 web）也会换掉 App 程序。服务进程照旧跑着，但后台项目记的还是旧的 cdhash。重启 Mac 或者服务意外退出以后，launchd 拉不起服务，要等用户打开 App、安装再跑一次，才会按上面的办法恢复。
+
 ## 6. 交付说明（给用户）
 
 **升级到这一版时**
@@ -281,7 +327,7 @@ error: The specified item could not be found in the keychain.
 
 **以后再升级**
 
-签名身份不变（同一张证书、同一个 bundle id、同一个路径），隐私设置里不会再出现新条目，已经允许的不用再允许。运行包单独更新时更不会：后台服务拉起的程序是 App 本身，不在运行包的版本目录里。
+签名身份不变（同一张证书、同一个 bundle id、同一个路径），隐私设置里不会再出现新条目，已经允许的不用再允许。但「登录项」里的后台项目按 App 程序的 cdhash 认服务，每次 App 更新都要重新记一次。见上面「v1.17.0 升级时 macOS 杀掉了新版本的服务」。运行包单独更新时更不会：后台服务拉起的程序是 App 本身，不在运行包的版本目录里。
 
 **升级时注册失败怎么办（自动处理）**
 
