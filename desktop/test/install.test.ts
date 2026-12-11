@@ -11,6 +11,9 @@ import { execFile as realExecFile, type ExecFile, type SpawnLines } from "../src
 import { findBundledRuntime, unpackRuntime } from "../src/runtime-bundle.js";
 import { runtimeTarball } from "./fixtures.js";
 
+const FP_OLD = `${"a".repeat(40)}:${"c".repeat(64)}`;
+const FP_NEW = `${"b".repeat(40)}:${"c".repeat(64)}`;
+
 function setup() {
   const home = tempDir("plc-desktop-install-");
   const paths = shellPaths({ PLC_DATA_DIR: join(home, "Application Support", "Bytezard Lead") });
@@ -378,5 +381,37 @@ describe("the background service registered by the App", () => {
     const { paths } = setup();
     expect(desktopInstallArgs(paths, "en").args).not.toContain("--service");
     expect(desktopInstallArgs(paths, "en", true).args.slice(-2)).toEqual(["--service", "app"]);
+    expect(desktopInstallArgs(paths, "en", true, FP_NEW).args.slice(-4)).toEqual(["--service", "app", "--app-service-fingerprint", FP_NEW]);
+    expect(desktopInstallArgs(paths, "en", false, FP_NEW).args).not.toContain("--app-service-fingerprint");
+  });
+
+  // 2026-12-11: an App update with the same runtime opens the gateway at once and never runs desktop-install. When the App
+  // changed its service launcher (or plist), the running service kept the old registration, and launchd refused the new
+  // App at the next restart of the Mac. A changed fingerprint sends the App through desktop-install, which registers again.
+  it("runs desktop-install when the App's service fingerprint differs from the one it registered with", async () => {
+    const base = setup();
+    const paths = { ...base.paths, supervisorPlist: join(tempDir("plc-desktop-plist-"), "LaunchAgents", "com.bytezard.plc.supervisor.plist") };
+    await installed(paths, base.resources, "1.3.0");
+    const recordFingerprint = (fingerprint: string) => {
+      mkdirSync(join(paths.installStateFile, ".."), { recursive: true });
+      writeFileSync(paths.installStateFile, JSON.stringify({ version: 1, outcome: "installed", appServiceFingerprint: fingerprint }));
+    };
+    const app = { ...fakeAppService("enabled").service, fingerprint: () => FP_NEW };
+    recordFingerprint(FP_OLD);
+    expect(serviceUsesRuntime(paths, app, FP_NEW)).toBe(false);
+    expect(serviceUsesRuntime(paths, app, null)).toBe(true);
+    recordFingerprint(FP_NEW);
+    expect(serviceUsesRuntime(paths, app, FP_NEW)).toBe(true);
+
+    // Re-open with the same runtime: the old fingerprint sends the App through desktop-install with the new one.
+    recordFingerprint(FP_OLD);
+    const ops = fakeOps(HAPPY);
+    const progress = await runInstall(
+      { paths, bundled: findBundledRuntime(base.resources), locale: "en", execFile: exec().execFile, spawnLines: ops.spawnLines, daemonStatus: async () => ({ gatewayUrl: "http://127.0.0.1:47131" }), appService: app },
+      () => {},
+    );
+    expect(progress.stage).toBe("ready");
+    expect(ops.calls).toHaveLength(1);
+    expect(ops.calls[0]!.args.slice(-2)).toEqual(["--app-service-fingerprint", FP_NEW]);
   });
 });

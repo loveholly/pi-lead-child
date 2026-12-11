@@ -5,7 +5,10 @@
 //
 // desktop-install（运行包里的 ops.mjs，App 的子进程）不能自己调 SMAppService：它按行把请求写到 stdout，
 // App 在这里执行，把结果写回它的 stdin（packages/supervisor 的 app-service-link.ts 是另一头）。
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type * as ElectronModule from "electron";
 import { APP_SERVICE_LABEL } from "./paths.js";
 
@@ -19,6 +22,48 @@ export interface AppService {
   status(): AppServiceStatus;
   register(): AppServiceStatus;
   unregister(): AppServiceStatus;
+  /** 后台服务的指纹（serviceFingerprint）。算不出时为 null。 */
+  fingerprint?(): string | null;
+}
+
+/**
+ * 后台服务的启动器：plist 的 BundleProgram，App 包里的 Contents/MacOS/service-launcher（desktop/native/service-launcher.c）。
+ * 它只 exec App 自己的程序。macOS 按 BundleProgram 的 cdhash 认后台服务（App 没有 Team ID）；启动器的字节不随 App 的
+ * 版本变，App 更新以后 launchd 照样能拉起服务（docs/desktop/privacy-permissions.md，2026-12-11 实测）。
+ */
+export const SERVICE_LAUNCHER = "service-launcher";
+
+/** 后台服务指纹的样子，和 packages/supervisor 的 isAppServiceFingerprint 一样（壳不 import 后端的包）。 */
+const FINGERPRINT = /^[0-9a-f]{40,64}:[0-9a-f]{64}$/;
+
+export type RunCaptured = (file: string, args: string[]) => string;
+
+/** 运行一个命令，返回 stdout 和 stderr 合在一起（codesign -d 写在 stderr）。最多 8 秒。 */
+function runCaptured(file: string, args: string[]): string {
+  const result = spawnSync(file, args, { encoding: "utf8", timeout: 8_000, maxBuffer: 1024 * 1024 });
+  return `${result.stdout ?? ""}${result.stderr ?? ""}`;
+}
+
+/**
+ * 后台服务的指纹：plist 的 BundleProgram 的 cdhash，冒号，plist 的 SHA-256。contents 是 App 包的 Contents 目录。
+ * desktop-install 记下注册时的指纹；指纹变了（换了启动器、改了 plist），服务在跑也要重新注册，否则下一次 launchd 拉起
+ * 服务（例如重启 Mac）时 macOS 拒绝新程序。plist 读不了、BundleProgram 不在 Contents/MacOS/ 里、codesign 读不出 cdhash
+ * 时为 null。
+ */
+export function serviceFingerprint(
+  contents: string, read: (path: string) => Buffer = readFileSync, run: RunCaptured = runCaptured,
+): string | null {
+  try {
+    const plist = read(join(contents, "Library", "LaunchAgents", APP_SERVICE_PLIST));
+    const program = /<key>BundleProgram<\/key>\s*<string>([^<]+)<\/string>/.exec(plist.toString("utf8"))?.[1];
+    const name = program?.startsWith("Contents/MacOS/") ? program.slice("Contents/MacOS/".length) : "";
+    if (!/^[A-Za-z0-9 ._-]+$/.test(name) || name === "." || name === "..") return null;
+    const cdhash = /^CDHash=([0-9a-f]+)$/m.exec(run("/usr/bin/codesign", ["-d", "--verbose=3", join(contents, "MacOS", name)]))?.[1];
+    const fingerprint = `${cdhash ?? ""}:${createHash("sha256").update(plist).digest("hex")}`;
+    return FINGERPRINT.test(fingerprint) ? fingerprint : null;
+  } catch {
+    return null;
+  }
 }
 
 type LoginItemApp = Pick<typeof ElectronModule.app, "getLoginItemSettings" | "setLoginItemSettings">;
@@ -58,6 +103,7 @@ function defaultRun(file: string, args: string[]): string {
  */
 export function electronAppService(
   app: LoginItemApp, packaged: boolean, platform: NodeJS.Platform = process.platform, diagnose: () => string = smAppServiceLogReason,
+  fingerprint: () => string | null = () => serviceFingerprint(dirname(dirname(process.execPath))),
 ): AppService | null {
   if (!packaged || platform !== "darwin") return null;
   const options = { type: "agentService", serviceName: APP_SERVICE_PLIST } as const;
@@ -75,6 +121,7 @@ export function electronAppService(
       app.setLoginItemSettings({ ...options, openAtLogin: false });
       return status();
     },
+    fingerprint,
   };
 }
 

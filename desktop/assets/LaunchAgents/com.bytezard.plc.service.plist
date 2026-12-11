@@ -2,8 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   后台服务（工单 #541）。App 用 SMAppService 注册它（desktop/src/app-service.ts），打包时放在
-  Bytezard Lead.app/Contents/Library/LaunchAgents/。launchd 拉起 App 自己的程序（BundleProgram，相对 App 包），
-  当 Node 用，运行 Contents/Resources/agent-boot.cjs，它再拉起运行包里的 supervisor（desktop/src/agent-boot.ts）。
+  Bytezard Lead.app/Contents/Library/LaunchAgents/。launchd 拉起启动器（BundleProgram，相对 App 包），启动器 exec
+  App 自己的程序（desktop/native/service-launcher.c），参数是下面的 ProgramArguments。App 的程序当 Node 用，运行
+  Contents/Resources/agent-boot.cjs，它再拉起运行包里的 supervisor（desktop/src/agent-boot.ts）。
+  BundleProgram 不能直接写 App 的程序：macOS 按它的 cdhash 认后台服务，App 每次更新都换程序（v1.17.0）。
   这里不能写用户目录下的路径：同一个 App 给每个用户用。Label 是 packages/supervisor 的 APP_SERVICE_LABEL，
   和 ~/Library/LaunchAgents 里旧 plist 的 com.bytezard.plc.supervisor 不同：系统按 label 认后台项目，同一个 label 时
   v1.16.3 注册失败、退回旧 plist（工单 #541，docs/desktop/privacy-permissions.md）。
@@ -11,7 +13,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.bytezard.plc.service</string>
-  <key>BundleProgram</key><string>Contents/MacOS/Bytezard Lead</string>
+  <key>BundleProgram</key><string>Contents/MacOS/service-launcher</string>
   <key>ProgramArguments</key>
   <array>
     <string>Bytezard Lead</string>
