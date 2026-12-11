@@ -9,58 +9,50 @@
 //   - pi 能跑任何一家：看这次的模型；没指定时看 pi 自己的缺省模型（PLC_PI_MODEL，或者 pi 的 settings.json）。
 // 自动选型的每个入口都用这里：通道派活（代查）、派发（执行者、轻子 agent、后台检查开的子 agent）、核查员、选型建议、后台模型。
 import type { RuntimeId } from "@pi-lead-child/core";
-import { claudeDefaultModel } from "./claude.js";
-import { codexDefaultModel } from "./codex.js";
-import { piDefaultModel, piSettingsDefault } from "./pi.js";
-import type { RuntimeEnv } from "./types.js";
+import { runtimeAdapter, runtimeAdapters } from "./registry.js";
+import type { ModelFamilyDefinition, RuntimeEnv } from "./types.js";
 
 export const DISABLED_MODEL_FAMILIES_ENV = "PLC_DISABLED_MODEL_FAMILIES";
 
-export interface ModelFamily {
-  id: string;
-  // 给人看的名字。
-  label: string;
-  // 模型 id 的一段（小写）是不是这一家的。
-  matches: (segment: string) => boolean;
-}
+export type ModelFamily = ModelFamilyDefinition;
 
-// 一段以这些词开头、后面是分隔符或结尾（「gpt-6」「o3」「claude-sonnet」）；或者这一段就是这一家的 provider 名。
-const startsWithWord = (words: readonly string[]) => {
-  const pattern = new RegExp(`^(?:${words.join("|")})(?:[-._:]|\\d|$)`);
-  return (segment: string) => pattern.test(segment);
-};
-const family = (id: string, label: string, words: readonly string[], providers: readonly string[] = []): ModelFamily => {
-  const word = startsWithWord(words);
-  return { id, label, matches: (segment) => providers.includes(segment) || word(segment) };
-};
-
-// o 系列只认 o 加数字（o1、o3-mini、o4），不认 opus 这类。
-const OPENAI_O_SERIES = /^o\d+(?:[-._]|$)/;
-
-export const MODEL_FAMILIES: readonly ModelFamily[] = Object.freeze([
-  (() => {
-    const base = family("gpt", "GPT（OpenAI）", ["gpt", "chatgpt", "codex"], ["openai"]);
-    return { ...base, matches: (segment: string) => base.matches(segment) || OPENAI_O_SERIES.test(segment) };
-  })(),
-  family("claude", "Claude（Anthropic）", ["claude", "sonnet", "opus", "haiku"], ["anthropic"]),
-  family("gemini", "Gemini（Google）", ["gemini", "gemma"], ["google", "vertex"]),
-  family("deepseek", "DeepSeek", ["deepseek"]),
-  family("qwen", "Qwen（阿里）", ["qwen", "qwq"]),
-  family("kimi", "Kimi（Moonshot）", ["kimi", "moonshot"], ["moonshot"]),
-  family("glm", "GLM（智谱）", ["glm", "chatglm"], ["zhipu", "zai"]),
-  family("grok", "Grok（xAI）", ["grok"], ["xai"]),
-  family("llama", "Llama（Meta）", ["llama"], ["meta"]),
-  family("mistral", "Mistral", ["mistral", "mixtral", "codestral", "devstral"], ["mistral"]),
+// 没有 runtime 只跑它们的那几家。只跑一家的 runtime 在自己的 adapter 里声明那一家（models.nativeFamily），
+// 这里不写 runtime 的名字（spec D8：内核按 registry 读 adapter 的知识）。
+const OTHER_FAMILIES: readonly ModelFamily[] = Object.freeze([
+  { id: "gemini", label: "Gemini（Google）", words: ["gemini", "gemma"], providers: ["google", "vertex"] },
+  { id: "deepseek", label: "DeepSeek", words: ["deepseek"] },
+  { id: "qwen", label: "Qwen（阿里）", words: ["qwen", "qwq"] },
+  { id: "kimi", label: "Kimi（Moonshot）", words: ["kimi", "moonshot"], providers: ["moonshot"] },
+  { id: "glm", label: "GLM（智谱）", words: ["glm", "chatglm"], providers: ["zhipu", "zai"] },
+  { id: "grok", label: "Grok（xAI）", words: ["grok"], providers: ["xai"] },
+  { id: "llama", label: "Llama（Meta）", words: ["llama"], providers: ["meta"] },
+  { id: "mistral", label: "Mistral", words: ["mistral", "mixtral", "codestral", "devstral"], providers: ["mistral"] },
 ]);
 
-export const MODEL_FAMILY_IDS: readonly string[] = Object.freeze(MODEL_FAMILIES.map((entry) => entry.id));
+/** 所有认得的模型家族：先是各 adapter 声明的，再是其余的。每次现读 registry（测试可以登记自己的 adapter）。 */
+export function modelFamilies(): ModelFamily[] {
+  const declared = runtimeAdapters().flatMap((adapter) => (adapter.models.nativeFamily ? [adapter.models.nativeFamily] : []));
+  return [...declared, ...OTHER_FAMILIES].filter((family, index, all) => all.findIndex((other) => other.id === family.id) === index);
+}
+
+export function modelFamilyIds(): string[] {
+  return modelFamilies().map((family) => family.id);
+}
 
 export function isModelFamilyId(value: unknown): value is string {
-  return typeof value === "string" && MODEL_FAMILY_IDS.includes(value);
+  return typeof value === "string" && modelFamilyIds().includes(value);
 }
 
 export function modelFamilyLabel(id: string): string {
-  return MODEL_FAMILIES.find((entry) => entry.id === id)?.label ?? id;
+  return modelFamilies().find((family) => family.id === id)?.label ?? id;
+}
+
+// 一段（小写）是不是这一家的：这一家的 provider 名，以这一家的词开头、后面是分隔符、数字或结尾（「gpt-6」「claude-sonnet」），
+// 或者合这一家另外的认法。
+function belongsTo(family: ModelFamily, segment: string): boolean {
+  if (family.providers?.includes(segment)) return true;
+  if (family.pattern?.test(segment)) return true;
+  return family.words.some((word) => segment.startsWith(word) && /^(?:[-._:]|\d|$)/.test(segment.slice(word.length)));
 }
 
 /**
@@ -69,8 +61,9 @@ export function modelFamilyLabel(id: string): string {
  */
 export function modelFamilyOf(spec: string | null | undefined): string | null {
   const segments = (spec ?? "").trim().toLowerCase().split("/").filter(Boolean).reverse();
+  const families = modelFamilies();
   for (const segment of segments) {
-    const found = MODEL_FAMILIES.find((entry) => entry.matches(segment));
+    const found = families.find((family) => belongsTo(family, segment));
     if (found) return found.id;
   }
   return null;
@@ -94,20 +87,16 @@ export function modelFamilyDisabledReason(id: string): string {
   return `用户停用了 ${modelFamilyLabel(id)} 这一家的模型（设置 → 执行器 → 停用的模型家族）。`;
 }
 
-// 只能跑一家模型的 runtime。pi 能跑任何一家，不在这里。
-const NATIVE_FAMILY: Partial<Record<RuntimeId, string>> = { codex: "gpt", claude: "claude" };
-
 export function runtimeNativeModelFamily(runtime: RuntimeId): string | null {
-  return NATIVE_FAMILY[runtime] ?? null;
+  return runtimeAdapter(runtime).models.nativeFamily?.id ?? null;
 }
 
-/** 这次 Run 实际会用的模型：指定的；没指定时是这个 runtime 的缺省（环境变量，pi 还看它自己的 settings.json）。 */
+/** 这次 Run 实际会用的模型：指定的；没指定时是这个 runtime 的缺省（环境变量），再没有时是 CLI 自己会用的（adapter 说的）。 */
 export function effectiveRunModel(runtime: RuntimeId, model: string | null | undefined, env: RuntimeEnv = process.env): string | null {
   const chosen = model?.trim();
   if (chosen) return chosen;
-  if (runtime === "codex") return codexDefaultModel(env) ?? null;
-  if (runtime === "claude") return claudeDefaultModel(env) ?? null;
-  return piDefaultModel(env) ?? piSettingsDefault(env);
+  const rules = runtimeAdapter(runtime).models;
+  return rules.defaultModel(env) ?? rules.cliDefaultModel?.(env) ?? null;
 }
 
 /**

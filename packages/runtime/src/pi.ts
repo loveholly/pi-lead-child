@@ -533,7 +533,7 @@ export function piDefaultModel(env: RuntimeEnv = process.env): string | undefine
 // pi 的目录：`pi --list-models` 列出它的 provider 配置下可用的 provider/model 和是否支持 thinking，
 // `pi --help` 的 --thinking 说明列出档位（pi 1.1.0）。不调用 pi auth：那组命令会打印凭据。
 // pi 的 agent 目录（PI_CODING_AGENT_DIR，默认 ~/.pi/agent）里的 settings.json：只读默认模型那两项。
-export function piSettingsDefault(env: RuntimeEnv | undefined): string | null {
+function piSettingsDefault(env: RuntimeEnv | undefined): string | null {
   const dir = env?.PI_CODING_AGENT_DIR?.trim() || process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
   try {
     return parsePiSettingsDefault(readFileSync(join(dir, "settings.json"), "utf8"));
@@ -566,7 +566,8 @@ export const piAdapter: RuntimeAdapter<PiRuntimeOptions> = {
   // 能力只在 PiRuntime 里声明一次。
   capabilities: new PiRuntime().capabilities,
   // pi 按 provider 路由，模型名原样交给它。
-  models: { defaultModel: piDefaultModel, resolve: (model) => model },
+  // pi 能跑任何一家的模型，没有 nativeFamily。没指定模型时它读自己的 settings.json（工单 #647 按它判断落到哪一家）。
+  models: { defaultModel: piDefaultModel, cliDefaultModel: (env) => piSettingsDefault(env), resolve: (model) => model },
   reportsCost: true,
   classifyFailure: classifyPiFailure,
   // pi 装在项目自己的 node_modules 里。

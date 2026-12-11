@@ -71,7 +71,7 @@ import {
   type ModelFamilyEntry, type RuntimeSwitchService, type UiActionDefinition, type UiActionEnv,
   type UiActionRun, type UiActionTargetKind,
 } from "./types.js";
-import { isModelFamilyId, MODEL_FAMILY_IDS } from "@pi-lead-child/runtime";
+import { isModelFamilyId, modelFamilyIds } from "@pi-lead-child/runtime";
 
 // 正整数编号（字符串形式）。不是时返回 null：「01」「1.0」都不算。
 function positiveId(id: string): number | null {
@@ -178,7 +178,7 @@ function modelFamilySwitch(env: UiActionEnv): Required<Pick<RuntimeSwitchService
 const MODEL_FAMILY_TARGET: UiActionTargetKind<ModelFamilyTarget> = {
   type: "model_family",
   label: "模型家族",
-  idHint: MODEL_FAMILY_IDS.join("、"),
+  idHint: modelFamilyIds().join("、"),
   load(env, id) {
     if (!isModelFamilyId(id)) return null;
     return modelFamilySwitch(env).modelFamilies().find((entry) => entry.id === id) ?? null;

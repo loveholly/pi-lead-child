@@ -20,8 +20,8 @@
 // 谁停用的、为什么记在 config.json 的 runtimes.disabledBy（core 的 RuntimeDisabledBy）。线上的 RuntimeSettingsDto 不加字段：
 // 它是严格的契约，加字段旧客户端会失败。界面显示「Lead 停用：原因」留给后续的界面工单。
 import {
-  DISABLED_MODEL_FAMILIES_ENV, DISABLED_RUNTIMES_ENV, MODEL_FAMILIES, defaultReviewRuntime, disabledModelFamilies, disabledRuntimes,
-  isModelFamilyId, isRuntimeId, modelFamilyLabel, runtimeAdapters, runtimeDisplayName,
+  DISABLED_MODEL_FAMILIES_ENV, DISABLED_RUNTIMES_ENV, defaultReviewRuntime, disabledModelFamilies, disabledRuntimes,
+  isModelFamilyId, isRuntimeId, modelFamilies, modelFamilyLabel, runtimeAdapters, runtimeDisplayName,
 } from "@pi-lead-child/runtime";
 import {
   loadPlcConfig, writePlcConfig, type RuntimeDisabledBy, type RuntimeId, type RuntimeSwitchBy,
@@ -99,7 +99,7 @@ export class RuntimeSettings implements RuntimeSettingsService {
     } catch {
       // 读不出时按来历不明处理（用户停用的）。
     }
-    return MODEL_FAMILIES.map((family) => ({
+    return modelFamilies().map((family) => ({
       id: family.id, label: family.label, enabled: !disabled.has(family.id),
       disabledBy: disabled.has(family.id) ? who[family.id] ?? null : null,
     }));
@@ -137,7 +137,7 @@ export class RuntimeSettings implements RuntimeSettingsService {
         }
         current.add(request.family);
       }
-      const disabled = MODEL_FAMILIES.map((family) => family.id).filter((id) => current.has(id));
+      const disabled = modelFamilies().map((family) => family.id).filter((id) => current.has(id));
       for (const family of Object.keys(who)) if (!current.has(family)) delete who[family];
       const { disabledModelFamiliesBy: _who, ...rest } = runtimes;
       writePlcConfig({

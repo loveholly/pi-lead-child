@@ -1082,7 +1082,11 @@ export const claudeAdapter: RuntimeAdapter<ClaudeRuntimeOptions> = {
   // 能力只在 ClaudeRuntime 里声明一次。
   capabilities: new ClaudeRuntime().capabilities,
   // 模型名原样交给 CLI。带 provider 前缀的模型名由 preflight 的模型检查拒绝（profile 的模型目录）。
-  models: { defaultModel: claudeDefaultModel, resolve: (model) => model },
+  models: {
+    defaultModel: claudeDefaultModel, resolve: (model) => model,
+    // Claude Code 只跑 Anthropic 的模型（工单 #647）。别名 sonnet、opus、haiku 也算。
+    nativeFamily: { id: "claude", label: "Claude（Anthropic）", words: ["claude", "sonnet", "opus", "haiku"], providers: ["anthropic"] },
+  },
   reportsCost: true,
   classifyFailure: classifyClaudeFailure,
   locateExecutable: () => findRuntimeExecutable(claudeBin()),
