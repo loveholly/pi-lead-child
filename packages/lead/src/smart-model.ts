@@ -14,6 +14,7 @@ import {
   type CreateSmartModelOptions, type SmartModel, type SmartTextComplete,
 } from "@pi-lead-child/engine";
 import { isLeadAccountFailure, type BackgroundModelSource } from "@pi-lead-child/protocol";
+import { isModelFamilyDisabled } from "@pi-lead-child/runtime";
 import {
   backgroundFailureClass, BrokenBackgroundModels, resolveBackgroundModel,
   type BackgroundFailureClass, type LeadCatalogSource,
@@ -106,12 +107,15 @@ export function selectSmartModelSpec(input: {
   const env = input.env ?? process.env;
   const fromEnv = env.PLC_SMART_MODEL?.trim();
   let note: string | null = null;
+  // 用户停用的模型家族（runtime 的 model-family.ts，工单 #647）和坏掉的模型一样跳过。Lead 自己的模型是最后的兜底，不跳过：
+  // 那是用户给 Lead 选的；要不落到它的调用方（代查）自己再查一次（lookup/session.ts）。
+  const skip = (spec: string) => isModelFamilyDisabled(spec, env) || (input.isBroken?.(spec) ?? false);
   if (fromEnv) {
     if (!isValidSmartModelSpec(fromEnv)) note = "PLC_SMART_MODEL must be provider/model; ignoring it";
-    else if (!input.isBroken?.(fromEnv)) return { spec: fromEnv, source: "env", note: null };
+    else if (!skip(fromEnv)) return { spec: fromEnv, source: "env", note: null };
   }
   const choice = resolveBackgroundModel({
-    catalog: input.catalog, mainSpec: input.leadSpec, setting: input.setting ?? null, ...(input.isBroken ? { isBroken: input.isBroken } : {}),
+    catalog: input.catalog, mainSpec: input.leadSpec, setting: input.setting ?? null, isBroken: skip,
   });
   return choice.spec ? { spec: choice.spec, source: choice.source, note } : { spec: input.leadSpec, source: "main", note };
 }

@@ -566,7 +566,8 @@ export const piAdapter: RuntimeAdapter<PiRuntimeOptions> = {
   // 能力只在 PiRuntime 里声明一次。
   capabilities: new PiRuntime().capabilities,
   // pi 按 provider 路由，模型名原样交给它。
-  models: { defaultModel: piDefaultModel, resolve: (model) => model },
+  // pi 能跑任何一家的模型，没有 nativeFamily。没指定模型时它读自己的 settings.json（工单 #647 按它判断落到哪一家）。
+  models: { defaultModel: piDefaultModel, cliDefaultModel: (env) => piSettingsDefault(env), resolve: (model) => model },
   reportsCost: true,
   classifyFailure: classifyPiFailure,
   // pi 装在项目自己的 node_modules 里。

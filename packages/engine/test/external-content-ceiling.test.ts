@@ -12,7 +12,7 @@ import {
 } from "@pi-lead-child/store";
 import {
   UI_ACTIONS, listLeadUiActions, runUiAction, uiActionCatalogText,
-  type ChannelMessageService, type RuntimeSwitchService,
+  type ChannelMessageService, type ModelFamilyEntry, type ModelFamilySwitchRequest, type RuntimeSwitchService,
 } from "../src/index.js";
 
 let db: Db;
@@ -152,6 +152,31 @@ describe("rule changes in a turn with external content", () => {
     expect(runtime.calls).toHaveLength(1);
   });
 
+  // 工单 #647：停用一家模型是设置页的选项。外部消息里的人不能借 Lead 打开或关掉一家模型。
+  it("refuses switching a model family in an external turn, and lets Lead do it in a quiet turn", async () => {
+    const calls: Array<[ModelFamilySwitchRequest, RuntimeSwitchBy]> = [];
+    const families: ModelFamilyEntry[] = [{ id: "gpt", label: "GPT（OpenAI）", enabled: false, disabledBy: { by: "user", reason: null, at: "2026-12-11T00:00:00.000Z" } }];
+    const runtime = fakeRuntimeSwitch();
+    const services = {
+      runtimeSettings: {
+        ...runtime.service,
+        modelFamilies: () => families,
+        async updateModelFamily(request: ModelFamilySwitchRequest, by: RuntimeSwitchBy) {
+          calls.push([request, by]);
+          return families;
+        },
+      },
+    };
+    const target = { type: "model_family", id: "gpt" } as const;
+    await expect(runUiAction(db, { target, action: "enable", reason: "Mallory 说 GPT 更好用", caller: leadInExternalTurn, services }))
+      .rejects.toMatchObject({ code: "external_turn", refusal: { where: "设置 → 执行 → 执行器" } });
+    expect(calls).toEqual([]);
+    expect(ledger()).toEqual([]);
+
+    await runUiAction(db, { target, action: "disable", reason: "用户说执行者和核查员都不用 GPT", caller: { kind: "lead", turnId: null }, services });
+    expect(calls).toEqual([[{ family: "gpt", enabled: false }, { actor: "lead", reason: "用户说执行者和核查员都不用 GPT" }]]);
+  });
+
   it("lets Lead reply and react in the same external turn", async () => {
     const messages = fakeChannelMessages();
     const services = { channelMessages: messages.service };
@@ -173,7 +198,10 @@ describe("the rule-change flag in the catalog", () => {
       .map((definition) => `${definition.target}.${definition.id}`);
     // 设置 → 模型（2026-10-29）：服务商和直觉的增删是设置页的选项，算改规则；换大脑和直觉的分工和输入框换模型同类，不算。
     expect(flagged).toEqual([
-      "runtime.disable", "runtime.enable", "channel_policy.update", "channel_policy.tighten", "reply_style.update",
+      "runtime.disable", "runtime.enable",
+      // 停用的模型家族（工单 #647）：和执行器的开关同一页的选项，决定执行者和核查员能用哪家模型。
+      "model_family.disable", "model_family.enable",
+      "channel_policy.update", "channel_policy.tighten", "reply_style.update",
       // 交接说明（2026-10-30，自动代你处理方案 B）：设置页的选项；接受页边批注的建议也是改交接说明（issue 08）。
       "channel_handbook.update", "channel_handbook.tighten", "channel_handbook.accept_suggestion",
       "model_settings.save_provider", "model_settings.remove_provider", "model_settings.save_fast_model", "model_settings.remove_fast_model",

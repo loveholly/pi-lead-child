@@ -14,7 +14,7 @@ import type { Item } from "@pi-lead-child/core";
 import type { ConnectionHub } from "@pi-lead-child/connections";
 import { runItem, liveChildren } from "@pi-lead-child/engine";
 import {
-  agentTaskConnections, agentTaskPrompt, createAgentTaskRuntime, createClaudeAgentTaskRuntime, createLookupSessionFactory,
+  agentTaskConnections, agentTaskMaxDurationMs, agentTaskPrompt, DEFAULT_AGENT_TASK_MAX_DURATION_MS, createAgentTaskRuntime, createClaudeAgentTaskRuntime, createLookupSessionFactory,
   type AgentTaskRuntime, type AgentTaskToolLimits, type LookupSessionFactory,
 } from "@pi-lead-child/lead";
 import {
@@ -32,7 +32,15 @@ import {
 } from "@pi-lead-child/store";
 import { closeLookupItem } from "./lookup.js";
 
-export const DEFAULT_AGENT_TASK_TIMEOUT_MS = 20 * 60_000;
+// 派单器的超时：子 agent 自己的时长上限（lead 的 agentTaskMaxDurationMs，按意图分，工单 #647）再加 5 分钟收尾。
+// 子 agent 到了自己的上限会先停下、再给一回合交已有进展；派单器的超时只兜住它停不下来的情况。
+// 咨询和查进度是 15 + 5 = 20 分钟（和以前一样）；评审和 approve 是 30 + 5 = 35 分钟。
+export const AGENT_TASK_TIMEOUT_GRACE_MS = 5 * 60_000;
+export const DEFAULT_AGENT_TASK_TIMEOUT_MS = DEFAULT_AGENT_TASK_MAX_DURATION_MS + AGENT_TASK_TIMEOUT_GRACE_MS;
+
+export function agentTaskTimeoutMs(intent: AgentTaskRequest["intent"], maxDurationMs?: number): number {
+  return (maxDurationMs ?? agentTaskMaxDurationMs(intent)) + AGENT_TASK_TIMEOUT_GRACE_MS;
+}
 export const AGENT_TASK_FINISHED = "agent_task_finished";
 const RESTART_MESSAGE = "daemon 重启，子 agent 被打断";
 // 没有登记回调时最多留多少个结果（例如重启时找回来的，通道还没登记回调）。
@@ -87,6 +95,7 @@ interface RunningTask {
   itemId: number;
   callback: AgentTaskRequest["callback"];
   stop: "cancelled" | "timeout" | "shutdown" | null;
+  timeoutMs: number;
   timer: ReturnType<typeof setTimeout> | null;
   done: Promise<void>;
 }
@@ -171,7 +180,7 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
   const { db } = options;
   const now = options.now ?? (() => new Date());
   const log = options.log ?? (() => {});
-  const timeoutMs = options.timeoutMs ?? DEFAULT_AGENT_TASK_TIMEOUT_MS;
+  const timeoutOf = (intent: AgentTaskRequest["intent"]): number => options.timeoutMs ?? agentTaskTimeoutMs(intent, options.maxDurationMs);
   const sessionFactory = options.sessionFactory ?? createLookupSessionFactory({ dataDir: options.dataDir, log });
   const connections = agentTaskConnections(options.connections, db);
   const running = new Map<number, RunningTask>();
@@ -198,7 +207,7 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
   const stopRun = async (entry: RunningTask, reason: NonNullable<RunningTask["stop"]>): Promise<void> => {
     entry.stop ??= reason;
     const message = reason === "cancelled" ? "子 agent 被取消"
-      : reason === "timeout" ? `子 agent 超时（超过 ${Math.round(timeoutMs / 60_000)} 分钟）` : "daemon 停机，子 agent 被打断";
+      : reason === "timeout" ? `子 agent 超时（超过 ${Math.round(entry.timeoutMs / 60_000)} 分钟）` : "daemon 停机，子 agent 被打断";
     try {
       db.transaction(() => {
         const run = getRun(db, entry.runId);
@@ -289,6 +298,7 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
         ...(options.startBridge ? { startBridge: options.startBridge } : {}),
         inner: (options.runtimes ?? (fallbackRuntimes ??= createDefaultRuntimeRegistry())).get(choice.runtime),
       });
+    const timeoutMs = timeoutOf(request.intent);
     const bound = request.bound ?? DEFAULT_INTENT_GRANT_BOUNDS[request.intent];
     const { grant, dropped } = computeRunGrant({ intent: request.intent, scope: request.scope, bound, resolveLocalRepo: options.resolveLocalRepo, locale: "zh" });
     const labels = describeRunGrant(grant);
@@ -319,7 +329,7 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
       });
       return { itemId, runId };
     }).immediate();
-    const entry: RunningTask = { runId, itemId, callback: request.callback, stop: null, timer: null, done: Promise.resolve() };
+    const entry: RunningTask = { runId, itemId, callback: request.callback, stop: null, timeoutMs, timer: null, done: Promise.resolve() };
     running.set(runId, entry);
     entry.timer = setTimeout(() => { void stopRun(entry, "timeout"); }, timeoutMs);
     entry.timer.unref?.();

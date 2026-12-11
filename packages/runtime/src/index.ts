@@ -12,6 +12,7 @@ export * from "./launcher.js";
 export * from "./listen.js";
 export * from "./model.js";
 export * from "./model-discovery.js";
+export * from "./model-family.js";
 export * from "./output-cursor.js";
 export * from "./pi.js";
 export * from "./pi-events.js";

@@ -71,7 +71,7 @@ import { localIso, projectRoot, readTailLines, tildeHome } from "@pi-lead-child/
 import type { RuntimeId, Item, ItemPriority, ItemStage, Run, RunPurpose, VerificationPolicy, Workspace } from "@pi-lead-child/core";
 import type { AttachableLaunch } from "@pi-lead-child/runtime";
 import {
-  createDefaultRuntimeRegistry, createLocalRuntime, disabledRuntimes, findRuntimeAdapter, isRuntimeDisabled,
+  createDefaultRuntimeRegistry, createLocalRuntime, disabledRuntimes, findRuntimeAdapter, isRuntimeDisabled, runModelFamilyBlock,
   LOCAL_RUNTIME_ID, runtimeAdapter, runtimeDisabledReason, runtimeProfileOf, type RuntimeRegistry,
 } from "@pi-lead-child/runtime";
 import type { RuntimeProfile } from "@pi-lead-child/runtime";
@@ -753,6 +753,13 @@ export function spawnItemChild(
     });
   }
   const spec = runModelFor({ explicit: explicitModel, role, runtime: runtimeId, item: t, reviewer });
+  // 用户停用的模型家族（runtime 的 model-family.ts，工单 #647）：轻子 agent、后台检查开的子 agent 都从这里起，不经派发 gate，
+  // 所以在这里挡。runtime 没停用也要看这次的模型（或者它的缺省模型），例如 pi 经代理跑 GPT。
+  const familyBlock = deps.childPi ? null : runModelFamilyBlock(runtimeId, spec ?? null);
+  if (familyBlock) {
+    throw new Error(`${familyBlock}这次是 ${runtimeId}${spec ? ` 的 ${spec}` : " 的缺省模型"}。`
+      + "换一个别家的模型（model）或者别的 runtime 再派；不确定换哪个时用 suggest_route。");
+  }
   const effort = runEffortFor(deps.db, {
     explicit: opts.effort, itemId: t.id, role, purpose: role === "reviewer" ? "review" : t.purpose ?? "execution",
     runtime: runtimeId, model: spec, reviewer,

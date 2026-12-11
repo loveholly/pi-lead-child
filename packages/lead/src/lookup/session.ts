@@ -14,7 +14,10 @@ import {
   createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
   type ExtensionFactory, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { leadModelCatalog, loadLeadModelConfig, registerLeadProviders, resolveLeadModel, selectedLeadModelSpec } from "../model-config.js";
+import { DISABLED_MODEL_FAMILIES_ENV, isModelFamilyDisabled, modelFamilyDisabledReason, modelFamilyOf } from "@pi-lead-child/runtime";
+import {
+  leadModelCatalog, loadLeadModelConfig, registerLeadProviders, resolveLeadModel, selectedLeadModelSpec, type LeadCatalogModel,
+} from "../model-config.js";
 import { registeredLeadCatalog, selectSmartModelSpec } from "../smart-model.js";
 import type { LeadBackgroundJobs } from "../background-jobs.js";
 import { installToolAbortGuard } from "../tool-abort-guard.js";
@@ -129,6 +132,34 @@ export async function createIsolatedLookupSession(input: {
 // 目录说的更小时用目录的。
 export const LOOKUP_MAX_OUTPUT_TOKENS = 32_000;
 
+/** 代查找不到能用的模型：用户停用的模型家族把目录里的模型都挡掉了。 */
+export class LookupModelUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LookupModelUnavailableError";
+  }
+}
+
+/**
+ * 代查最后用的模型（工单 #647）。selectSmartModelSpec 已经跳过了停用的家族，只有它兜底到 Lead 自己的模型时还可能落到停用的一家：
+ * 这时改用目录里第一个不属于停用家族的模型（有价格的按价格从低到高）。一个都没有就报错，不悄悄用停用的那一家。
+ */
+export function lookupModelSpec(
+  chosen: string, catalog: readonly LeadCatalogModel[], env: Record<string, string | undefined> = process.env,
+): string {
+  if (!isModelFamilyDisabled(chosen, env)) return chosen;
+  const price = (model: LeadCatalogModel) => (model.price ? model.price.input + model.price.output : Number.POSITIVE_INFINITY);
+  const allowed = catalog.map((model, index) => ({ model, index }))
+    .filter(({ model }) => !isModelFamilyDisabled(`${model.provider}/${model.id}`, env))
+    .sort((a, b) => price(a.model) - price(b.model) || a.index - b.index);
+  const first = allowed[0]?.model;
+  if (first) return `${first.provider}/${first.id}`;
+  const family = modelFamilyOf(chosen);
+  throw new LookupModelUnavailableError(
+    `${family ? modelFamilyDisabledReason(family) : ""}Lead 的模型目录里没有别家的模型，子 agent 没有模型可用。`,
+  );
+}
+
 /**
  * daemon 用的会话工厂：ModelRuntime 建一次，代查之间复用（工单 04：每次新建要跑一次模型发现）。登记 Lead 的 provider
  * （config.json），模型按 SmartModel 的选法：PLC_SMART_MODEL，否则按价格自动选的便宜模型（background-model.ts），否则 Lead 自己的模型。
@@ -159,14 +190,16 @@ export function createLookupSessionFactory(input: {
       leadSpec: selectedLeadModelSpec(config, env),
     });
     if (choice.note) input.log?.(`[lookup] ${choice.note}`);
-    const { model } = await resolveLeadModel(modelRuntime, choice.spec);
-    return { key, modelRuntime, model, spec: choice.spec };
+    const spec = lookupModelSpec(choice.spec, catalog.length ? catalog : registeredLeadCatalog(config, modelRuntime), env);
+    const { model } = await resolveLeadModel(modelRuntime, spec);
+    return { key, modelRuntime, model, spec };
   };
   return async (request) => {
     const config = loadLeadModelConfig(input.dataDir, env);
     // 配置的指纹：只在内存里比较，不记下来（配置里可能有密钥的引用）。
     const key = createHash("sha256").update(JSON.stringify({
       config, smart: env.PLC_SMART_MODEL ?? null, lead: env.PLC_LEAD_MODEL ?? null,
+      families: env[DISABLED_MODEL_FAMILIES_ENV] ?? null,
     })).digest("hex");
     if (!prepared || preparedKey !== key) {
       preparedKey = key;

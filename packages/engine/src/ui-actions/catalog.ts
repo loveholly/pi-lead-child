@@ -68,9 +68,10 @@ import {
   UiActionError,
   type ChannelCardActionService, type ChannelMessageService, type ChannelPolicyTestService, type FollowUpEntry, type FollowUpQueueService,
   type LeadModelService, type LeadQueueService,
-  type RuntimeSwitchService, type UiActionDefinition, type UiActionEnv,
+  type ModelFamilyEntry, type RuntimeSwitchService, type UiActionDefinition, type UiActionEnv,
   type UiActionRun, type UiActionTargetKind,
 } from "./types.js";
+import { isModelFamilyId, modelFamilyIds } from "@pi-lead-child/runtime";
 
 // 正整数编号（字符串形式）。不是时返回 null：「01」「1.0」都不算。
 function positiveId(id: string): number | null {
@@ -163,6 +164,66 @@ const RUNTIME_ACTIONS = {
     detail: (run) => runtimeDetail(run.target, true),
   },
 } satisfies Record<string, UiActionDefinition<RuntimeTarget, Record<string, never>>>;
+
+// ── 停用的模型家族（设置 → 执行器，工单 #647）──────────────────────────────────────────────────
+
+export type ModelFamilyTarget = ModelFamilyEntry;
+
+function modelFamilySwitch(env: UiActionEnv): Required<Pick<RuntimeSwitchService, "modelFamilies" | "updateModelFamily">> {
+  const service = env.services.runtimeSettings;
+  if (!service?.modelFamilies || !service.updateModelFamily) throw new UiActionError("unavailable", "执行器设置还没有启动");
+  return { modelFamilies: service.modelFamilies.bind(service), updateModelFamily: service.updateModelFamily.bind(service) };
+}
+
+const MODEL_FAMILY_TARGET: UiActionTargetKind<ModelFamilyTarget> = {
+  type: "model_family",
+  label: "模型家族",
+  idHint: modelFamilyIds().join("、"),
+  load(env, id) {
+    if (!isModelFamilyId(id)) return null;
+    return modelFamilySwitch(env).modelFamilies().find((entry) => entry.id === id) ?? null;
+  },
+  name: (target) => `模型家族 ${target.label}`,
+  describe: (target) => ({
+    id: target.id, label: target.label, enabled: target.enabled,
+    ...(target.disabledBy ? { disabledBy: target.disabledBy.by, disabledReason: target.disabledBy.reason } : {}),
+  }),
+};
+
+const modelFamilyForLead = (_run: unknown, result: unknown) => ({
+  disabled: (result as ModelFamilyEntry[]).filter((entry) => !entry.enabled).map((entry) => entry.id),
+});
+
+// 和执行器的开关同一类：设置页的选项，改规则的操作，外部的一轮里 Lead 做不了。
+const MODEL_FAMILY_ACTIONS = {
+  disable: {
+    target: "model_family", id: "disable", label: "停用一家模型", scope: "tickets:create",
+    permission: "lead_allowed", changesRules: true, external: false, irreversible: false,
+    where: "设置 → 执行 → 执行器",
+    hint: "用户说不要用某一家的模型（例如「执行者和核查员都不用 GPT」）时用。停用以后，自动选模型的入口都跳过这一家："
+      + "通道派活的子 agent、派发（执行者、轻子 agent、后台检查开的子 agent）、核查员、选型建议、后台模型；"
+      + "经别的 runtime 或代理的同一家也算（例如 pi 的 magpie/*/gpt-*），只能跑这一家的执行器（GPT 对 Codex）也不再选。"
+      + "reason 写用户的原话或原因。",
+    defaultReason: "在设置页停用",
+    available: () => AVAILABLE,
+    run: (run) => modelFamilySwitch(run.env).updateModelFamily({ family: run.target.id, enabled: false }, runtimeSwitchBy(run.by, run.reason)),
+    forLead: modelFamilyForLead,
+    detail: (run) => ({ family: run.target.id, enabled: false, wasEnabled: run.target.enabled }),
+  },
+  enable: {
+    target: "model_family", id: "enable", label: "启用一家模型", scope: "tickets:create",
+    permission: (target) => runtimeEnablePermission(!target.enabled, target.disabledBy),
+    permissionNote: "你自己停用的你可以自己判断；用户停用的属于用户，你也可以启用，reason 写凭什么",
+    changesRules: true, external: false, irreversible: false,
+    where: "设置 → 执行 → 执行器",
+    hint: "重新启用一家停用的模型。",
+    defaultReason: "在设置页启用",
+    available: () => AVAILABLE,
+    run: (run) => modelFamilySwitch(run.env).updateModelFamily({ family: run.target.id, enabled: true }, runtimeSwitchBy(run.by, run.reason)),
+    forLead: modelFamilyForLead,
+    detail: (run) => ({ family: run.target.id, enabled: true, wasEnabled: run.target.enabled }),
+  },
+} satisfies Record<string, UiActionDefinition<ModelFamilyTarget, Record<string, never>>>;
 
 // ── 设备（设置 → 设备 → 已配对设备）───────────────────────────────────────────────────────────
 
@@ -1256,6 +1317,7 @@ const FOLLOW_UP_ACTIONS = {
 
 export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTargetKind<any> } = {
   runtime: RUNTIME_TARGET,
+  model_family: MODEL_FAMILY_TARGET,
   device: DEVICE_TARGET,
   approval: APPROVAL_TARGET,
   decision: DECISION_TARGET,
@@ -1309,6 +1371,7 @@ export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTa
 
 export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<string, UiActionDefinition>> } = {
   runtime: RUNTIME_ACTIONS,
+  model_family: MODEL_FAMILY_ACTIONS,
   device: DEVICE_ACTIONS,
   approval: APPROVAL_ACTIONS,
   decision: DECISION_ACTIONS,

@@ -594,7 +594,11 @@ export const codexAdapter: RuntimeAdapter<CodexRuntimeOptions> = {
   displayName: "Codex",
   // 能力只在 CodexRuntime 里声明一次。
   capabilities: new CodexRuntime().capabilities,
-  models: { defaultModel: codexDefaultModel, resolve: nativeCodexModel },
+  models: {
+    defaultModel: codexDefaultModel, resolve: nativeCodexModel,
+    // Codex 只跑 OpenAI 的模型（工单 #647：停用 GPT 这一家时，Codex 也不能用）。o 系列只认 o 加数字，不认 opus 这类。
+    nativeFamily: { id: "gpt", label: "GPT（OpenAI）", words: ["gpt", "chatgpt", "codex"], providers: ["openai"], pattern: /^o\d+(?:[-._]|$)/ },
+  },
   reportsCost: false,
   classifyFailure: classifyCodexFailure,
   locateExecutable: () => findRuntimeExecutable(codexBin()),

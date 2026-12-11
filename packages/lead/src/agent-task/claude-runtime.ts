@@ -18,7 +18,7 @@ import {
 } from "@pi-lead-child/runtime";
 import { agentTaskSystemPrompt } from "./prompt.js";
 import { verifyAgentTaskResult, type AgentTaskVerification } from "./provenance.js";
-import { DEFAULT_AGENT_TASK_MAX_DURATION_MS, type AgentTaskRunOutcome, type AgentTaskRuntime } from "./runtime.js";
+import { agentTaskMaxDurationMs, agentTaskWrapUpMs, type AgentTaskRunOutcome, type AgentTaskRuntime } from "./runtime.js";
 import { createAgentTaskTools, type AgentTaskConnections, type AgentTaskToolLimits, type AgentTaskToolState } from "./tools.js";
 
 // Claude Code 里 MCP 工具的名字带服务器名（claude.ts 的 TOOL_CHANNEL_SERVER）。提示词里的工具名是不带前缀的，这里补一句。
@@ -85,10 +85,16 @@ export function createClaudeAgentTaskRuntime(options: {
         void handle?.interrupt(reason).catch(() => {});
       };
 
+      // 时长上限按意图（runtime.ts 的 agentTaskMaxDurationMs，工单 #647）。快到时工具结果里提醒它交已有进展；
+      // Claude Code 是子进程，到点以后不能像进程内的会话那样再给一回合，所以只靠这个提醒。
+      const maxDurationMs = options.maxDurationMs ?? agentTaskMaxDurationMs(options.intent);
+      const startedAt = Date.now();
       const { tools, state } = createAgentTaskTools({
         runId: request.runId, connections: options.connections,
         ...(options.limits ? { limits: options.limits } : {}),
         onLimitExceeded: () => stop("子 agent 用完了工具调用的次数还在继续调用"),
+        remainingMs: () => maxDurationMs - (Date.now() - startedAt),
+        wrapUpMs: agentTaskWrapUpMs(maxDurationMs),
       });
       toolState = state;
       let bridge: TaskToolBridge | null = null;
@@ -139,7 +145,6 @@ export function createClaudeAgentTaskRuntime(options: {
           })),
         });
         const server = agentTaskMcpServer();
-        const maxDurationMs = options.maxDurationMs ?? DEFAULT_AGENT_TASK_MAX_DURATION_MS;
         handle = await inner.start({
           ...request,
           workdir: scratchDir,
@@ -149,7 +154,7 @@ export function createClaudeAgentTaskRuntime(options: {
           agentTask: {
             systemPrompt: [agentTaskSystemPrompt({
               ownerName: options.ownerName, intent: options.intent, grantLabels: options.connections.grant(request.runId)?.labels ?? [],
-              replyStyle: options.replyStyle ?? "",
+              replyStyle: options.replyStyle ?? "", maxDurationMinutes: Math.round(maxDurationMs / 60_000),
             }), "", TOOL_NAME_NOTE].join("\n"),
           },
         });

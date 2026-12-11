@@ -30,8 +30,33 @@ import {
   AGENT_TASK_TOOL_NAMES, createAgentTaskTools, type AgentTaskConnections, type AgentTaskToolLimits, type AgentTaskToolState,
 } from "./tools.js";
 
-// 一次运行最长多久。派单器另有自己的超时。
+// 一次运行最长多久。派单器另有自己的超时（apps/daemon 的 agent-tasks.ts：这里的上限再加 5 分钟收尾）。
+// 按意图分（工单 #647，2026-12-11）：评审、approve 一个大 PR 要分段读完 diff，15 分钟不够（一次 approve 评审跑满 900 秒被停掉）；
+// 咨询和查进度照旧 15 分钟。
 export const DEFAULT_AGENT_TASK_MAX_DURATION_MS = 15 * 60_000;
+export const AGENT_TASK_MAX_DURATION_MS_BY_INTENT: Readonly<Record<GrantIntent, number>> = Object.freeze({
+  code_review: 30 * 60_000,
+  approve: 30 * 60_000,
+  knowledge: DEFAULT_AGENT_TASK_MAX_DURATION_MS,
+  progress: DEFAULT_AGENT_TASK_MAX_DURATION_MS,
+});
+
+export function agentTaskMaxDurationMs(intent: GrantIntent): number {
+  return AGENT_TASK_MAX_DURATION_MS_BY_INTENT[intent] ?? DEFAULT_AGENT_TASK_MAX_DURATION_MS;
+}
+
+// 离上限还剩这么多时，下一次工具结果前面提醒子 agent 交已有进展（上限的 1/5，至少 1 分钟、最多 5 分钟）。
+export function agentTaskWrapUpMs(maxDurationMs: number): number {
+  return Math.min(5 * 60_000, Math.max(60_000, Math.round(maxDurationMs / 5)));
+}
+
+// 到了上限还没交结果：停下这一回合，再给一回合这么长的时间只交已有进展（只给一次）。
+export const AGENT_TASK_FINAL_WRAP_UP_MS = 90_000;
+export const AGENT_TASK_WRAP_UP_PROMPT = [
+  "时间到了，这次运行到了时长上限，你刚才的工作被停下了。",
+  "不要再读任何东西。现在就用 submit_result 交你已经查到的：found 写 partial（什么都没查到写 no），",
+  "answer 写已经确认的结论，caveats 写哪些没看完。这是最后一次机会，不交就什么都交不回去。",
+].join("\n");
 
 // 一条回复写到输出上限（stopReason=length）时，回复里的工具调用没有执行，回合就结束了。没交结果时告诉它被截断了，
 // 让它拆小接着做，最多这么多次（2026-11-02：评审 agent 在一次调用里写整份评审，Run #222、#223 都这样结束）。
@@ -134,6 +159,12 @@ export function createAgentTaskRuntime(options: {
       let continuations = 0;
       // 这一回合因为输出上限结束、还没交结果：先不定结局，running 里接着做。
       let continuePending = false;
+      // 到了时长上限、还没交结果：先不定结局，running 里再给一回合只交已有进展（只给一次）。
+      let timedOut = false;
+      let wrapUpUsed = false;
+      let wrapUpPending = false;
+      const maxDurationMs = options.maxDurationMs ?? agentTaskMaxDurationMs(options.intent);
+      const startedAt = now().getTime();
 
       const dispose = (): void => {
         if (disposed) return;
@@ -190,6 +221,8 @@ export function createAgentTaskRuntime(options: {
         runId: request.runId, connections: options.connections,
         ...(options.limits ? { limits: options.limits } : {}),
         onLimitExceeded: () => stop({ limit: "子 agent 用完了工具调用的次数还在继续调用" }),
+        remainingMs: () => maxDurationMs - (now().getTime() - startedAt),
+        wrapUpMs: agentTaskWrapUpMs(maxDurationMs),
       });
       toolState = state;
 
@@ -199,7 +232,7 @@ export function createAgentTaskRuntime(options: {
           runId: request.runId,
           systemPrompt: agentTaskSystemPrompt({
             ownerName: options.ownerName, intent: options.intent, grantLabels: options.connections.grant(request.runId)?.labels ?? [],
-            replyStyle: options.replyStyle ?? "",
+            replyStyle: options.replyStyle ?? "", maxDurationMinutes: Math.round(maxDurationMs / 60_000),
           }),
           tools,
         });
@@ -213,6 +246,12 @@ export function createAgentTaskRuntime(options: {
 
       // 回合结束：写到输出上限、还没交结果、还能接着做时，先不定结局。
       const roundEnded = (llmError: string | null): void => {
+        if (timedOut && !wrapUpUsed && !toolState?.submitted && !terminal && interruptReason === null && limitReason === null) {
+          wrapUpPending = true;
+          return;
+        }
+        // 收尾的那一回合也没交：按时长上限失败，不说成「没交结果」。
+        if (wrapUpUsed && !toolState?.submitted && interruptReason === null) limitReason ??= durationLimit;
         if (llmError === null && lastStopReason === "length" && !toolState?.submitted && !terminal
           && interruptReason === null && limitReason === null && continuations < AGENT_TASK_MAX_CONTINUATIONS) {
           continuePending = true;
@@ -241,14 +280,48 @@ export function createAgentTaskRuntime(options: {
           stop({});
         }
       });
-      const maxDurationMs = options.maxDurationMs ?? DEFAULT_AGENT_TASK_MAX_DURATION_MS;
-      timer = setTimeout(() => stop({ limit: `子 agent 超过了 ${Math.round(maxDurationMs / 1000)} 秒的时长上限` }), maxDurationMs);
+      const durationLimit = `子 agent 超过了 ${Math.round(maxDurationMs / 1000)} 秒的时长上限`;
+      timer = setTimeout(() => {
+        if (terminal) return;
+        // 已经交了结果、或者收尾那一回合已经给过：照旧停下。否则停下这一回合，running 里再给一回合交已有进展。
+        if (toolState?.submitted || wrapUpUsed) {
+          stop({ limit: durationLimit });
+          return;
+        }
+        timedOut = true;
+        void session?.abort().catch(() => {});
+      }, maxDurationMs);
       timer.unref?.();
 
+      // 收尾的那一回合：只给 AGENT_TASK_FINAL_WRAP_UP_MS，到点还没交就按时长上限失败。
+      const wrapUp = async (): Promise<void> => {
+        wrapUpPending = false;
+        wrapUpUsed = true;
+        timedOut = false;
+        lastStopReason = null;
+        queue.push(events.event({ type: "runtime.stderr", text: "the run hit its time limit; one last round to submit the progress so far\n" }));
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => stop({ limit: durationLimit }), AGENT_TASK_FINAL_WRAP_UP_MS);
+        timer.unref?.();
+        mapNative = createMapper(false);
+        await session!.prompt(AGENT_TASK_WRAP_UP_PROMPT);
+      };
       const running = (async () => {
         try {
-          await session!.prompt(request.prompt);
-          while (continuePending && !terminal) {
+          try {
+            await session!.prompt(request.prompt);
+          } catch (promptError) {
+            // 到点被我们停下的：不算失败，下面给收尾的一回合。
+            if (!timedOut) throw promptError;
+            if (!toolState?.submitted) wrapUpPending = true;
+          }
+          while ((continuePending || wrapUpPending) && !terminal) {
+            if (wrapUpPending || timedOut) {
+              continuePending = false;
+              if (!wrapUpUsed && !toolState?.submitted) await wrapUp();
+              else wrapUpPending = false;
+              continue;
+            }
             continuePending = false;
             continuations += 1;
             lastStopReason = null;
@@ -257,8 +330,15 @@ export function createAgentTaskRuntime(options: {
               text: `the reply hit the output limit; continuing (${continuations}/${AGENT_TASK_MAX_CONTINUATIONS})\n`,
             }));
             mapNative = createMapper(false);
-            await session!.prompt(AGENT_TASK_CONTINUE_PROMPT);
+            try {
+              await session!.prompt(AGENT_TASK_CONTINUE_PROMPT);
+            } catch (promptError) {
+              if (!timedOut) throw promptError;
+              if (!toolState?.submitted) wrapUpPending = true;
+            }
           }
+          // 到点时这一回合刚好结束（没有排上收尾）：还没交结果就按时长上限失败。
+          if (timedOut && !toolState?.submitted) limitReason ??= durationLimit;
         } catch (promptError) {
           if (!terminal && interruptReason === null && limitReason === null) {
             const message = promptError instanceof Error ? promptError.message : String(promptError);

@@ -5,7 +5,8 @@ import type { Db } from "@pi-lead-child/store";
 import { getItem } from "@pi-lead-child/store";
 import type { RuntimeId } from "@pi-lead-child/core";
 import {
-  isRuntimeDisabled, runtimeAdapter, runtimeAdapters, runtimeDisabledReason, runtimeIds,
+  disabledModelFamilies, isRuntimeDisabled, modelFamilyLabel, runModelFamilyBlock, runtimeBlockedByModelFamily,
+  runtimeAdapter, runtimeAdapters, runtimeDisabledReason, runtimeIds,
 } from "@pi-lead-child/runtime";
 import type { RuntimeCapabilities } from "@pi-lead-child/runtime";
 
@@ -94,14 +95,18 @@ export function probeChildRuntimeCatalog(options: RuntimeCatalogProbe = {}): Run
 }
 
 // 这个 runtime 是不是被用户停用了：目录里记着的，或者环境变量里现在的。
+// 用户停用的模型家族（runtime 的 model-family.ts，工单 #647）也算：只能跑那一家的 runtime（Codex 在 GPT 停用时）。
+// pi 能跑任何一家，不在这里算：它的缺省模型属于停用的一家时，自动选择跳过它（healthyEntries）；指定了模型的派发
+// 由派发 gate 按 runtime 加模型再查一次（dispatch.ts 的 disabledHold，lead 的 spawnItemChild）。
 export function catalogEntryDisabled(entry: RuntimeCatalogEntry, env: RuntimeCatalogEnv = process.env): boolean {
-  return entry.disabled === true || isRuntimeDisabled(entry.id, env);
+  return entry.disabled === true || isRuntimeDisabled(entry.id, env) || runtimeBlockedByModelFamily(entry.id, env) !== null;
 }
 
 // 能用的条目：可执行文件在、没被用户停用。核查员按能不能做可执行只读核查排序，能做的在前（2026-10-20）：
 // 以前做不了的直接排除，Codex 停用以后就没有核查员可选了。
 function healthyEntries(catalog: RuntimeCatalog, role: "executor" | "reviewer", env: RuntimeCatalogEnv): RuntimeCatalogEntry[] {
-  const usable = catalog.entries.filter((entry) => entry.available && !catalogEntryDisabled(entry, env));
+  const usable = catalog.entries.filter((entry) => entry.available && !catalogEntryDisabled(entry, env)
+    && runModelFamilyBlock(entry.id, null, env) === null);
   if (role !== "reviewer") return usable;
   return [
     ...usable.filter((entry) => entry.capabilities.executableReadOnlyReview),
@@ -133,7 +138,11 @@ export function selectChildRuntime(input: SelectChildRuntimeInput = {}): SelectC
     const pinned = source === "requested";
     // 用户停用的 runtime：点名它是错误，要调用方改派（停用是用户的决定，不替他换）；环境变量给的默认值跳过它。
     const disabled = entry ? catalogEntryDisabled(entry, env) : false;
-    if (disabled && pinned) throw new Error(`runtime '${requested}' is disabled: ${runtimeDisabledReason(requested)}`);
+    if (disabled && pinned) {
+      const reason = isRuntimeDisabled(requested, env) || entry?.disabled === true
+        ? runtimeDisabledReason(requested) : runtimeBlockedByModelFamily(requested, env) ?? runtimeDisabledReason(requested);
+      throw new Error(`runtime '${requested}' is disabled: ${reason}`);
+    }
     const usable = entry?.available && !disabled && (pinned || !input.unavailable?.(entry.id) || reachable.length === 0);
     if (entry && usable) {
       return {
@@ -220,7 +229,16 @@ export function formatRuntimeCatalogForLead(
     "编码任务优先 Codex / Claude Code。任何 runtime 都能当核查员：能跑命令的优先；不能跑命令的核查员只读代码和交付记录，"
       + "证据里会写明没有实际运行。核查员不可用时系统自动换下一个，也可以用 ticket_action 的 change_reviewer 换。",
     "当前目录来自本机可执行文件探活；派发前可用 get_runtime_health 再核对一次。",
+    ...modelFamilyLines(),
   ].join("\n");
+}
+
+// 用户停用的模型家族（工单 #647）：Lead 选模型时就避开，不等派发 gate 挂起。
+function modelFamilyLines(env: RuntimeCatalogEnv = process.env): string[] {
+  const families = disabledModelFamilies(env);
+  if (!families.length) return [];
+  return [`用户停用的模型家族：${families.map(modelFamilyLabel).join("、")}。派活、核查、后台检查都不要选这几家的模型，`
+    + "经别的 runtime 或代理的也一样（例如 pi 的 magpie/*/gpt-*）；点名它们的派发会被挂起。"];
 }
 
 export function resolveDispatchRuntime(input: {

@@ -165,10 +165,29 @@ export interface AgentRuntime {
 // 环境变量表。目录和默认模型读它，测试可以注入自己的表。
 export type RuntimeEnv = Record<string, string | undefined>;
 
+// 一家模型（工单 #647）：怎样从模型 id 的一段认出它。model-family.ts 用它。
+export interface ModelFamilyDefinition {
+  id: string;
+  // 给人看的名字。
+  label: string;
+  // 一段（小写）以这些词开头、后面是分隔符、数字或结尾，就算这一家。
+  words: readonly string[];
+  // 一段就是这些 provider 名，也算这一家。
+  providers?: readonly string[];
+  // 词以外的认法（例如 OpenAI 的 o 系列：o1、o3-mini）。
+  pattern?: RegExp;
+}
+
 // 模型目录与校验（spec D8）。
 export interface RuntimeModelRules {
   // 没有指定模型时用的模型。返回 undefined 时，由 CLI 自己决定。
   defaultModel(env?: RuntimeEnv): string | undefined;
+  // defaultModel 没给时，CLI 自己会用的模型（例如 pi 读它的 settings.json）。不知道时为 null。
+  // 停用的模型家族（model-family.ts，工单 #647）按它判断一次不指定模型的 Run 会落到哪一家。
+  cliDefaultModel?(env?: RuntimeEnv): string | null;
+  // 这个 runtime 只能跑的那一家模型（Codex 只跑 GPT）。能跑任何一家的 runtime（pi）不写。
+  // 家族的名字和认法由 adapter 声明，内核不按 runtime 的名字写分支（spec D8）。
+  nativeFamily?: ModelFamilyDefinition;
   // 把派发里的模型名换成 CLI 接受的名字。模型名已经去掉首尾空白，并且不为空。
   // 模型不属于这个 runtime 时抛错，这样在创建 Run 之前就拒绝它。
   resolve(model: string): string;

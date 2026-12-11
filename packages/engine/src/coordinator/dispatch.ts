@@ -13,7 +13,7 @@ import { createCoordinator } from "./service.js";
 import { persistSelectedRuntime, selectChildRuntime } from "../runtime-catalog.js";
 import { runEffortFor, runModelFor, runProfileChoice } from "./run-choice.js";
 import { typedFailure } from "@pi-lead-child/runtime";
-import { defaultRuntimeProfile, findRuntimeAdapter, isRuntimeDisabled, runtimeDisabledReason } from "@pi-lead-child/runtime";
+import { defaultRuntimeProfile, findRuntimeAdapter, isRuntimeDisabled, runModelFamilyBlock, runtimeDisabledReason } from "@pi-lead-child/runtime";
 import { runtimeProfileHash, type RuntimeProfile } from "@pi-lead-child/runtime";
 import { preflightAllowsClaim, type RuntimePreflight } from "../pipeline/preflight.js";
 import { runtimeSuspensionReason, unavailableIncident, unavailableProfileIncident } from "@pi-lead-child/store";
@@ -655,10 +655,16 @@ export function createDispatcher(
   // 用户停用的 runtime（2026-10-19）：点名它的请求保持 pending，写明原因，叫醒 Lead 一次。
   // 不自动换 runtime：换成哪一个是 Lead 的事（manager.ts 记着 2026-10-15 的用户决定）。用户重新启用后照常派发。
   // 原因只在变化时写一次，所以每个 tick 重复检查不会刷活动。
+  // 用户停用的模型家族（runtime 的 model-family.ts，工单 #647）同样挂起：runtime 没停用，但这次的模型（或者它的缺省模型）
+  // 属于停用的一家，例如 pi 经代理跑 GPT。改派时换一个别家的模型，或者换 runtime。
   const disabledHold = (row: DispatchRequestRow): boolean => {
-    const { runtime } = dispatchTarget(row);
-    if (!isRuntimeDisabled(runtime)) return false;
-    const reason = `${runtimeDisabledReason(runtime)}派发请求 #${row.id} 挂起，等改派到别的 runtime，或者在设置里重新启用。`;
+    const { runtime, model } = dispatchTarget(row);
+    const runtimeOff = isRuntimeDisabled(runtime);
+    const familyBlock = runtimeOff ? null : runModelFamilyBlock(runtime, model ?? null);
+    if (!runtimeOff && familyBlock === null) return false;
+    const reason = runtimeOff
+      ? `${runtimeDisabledReason(runtime)}派发请求 #${row.id} 挂起，等改派到别的 runtime，或者在设置里重新启用。`
+      : `${familyBlock}派发请求 #${row.id}（${runtime}${model ? `/${model}` : " 的缺省模型"}）挂起，等改派到别家的模型或别的 runtime。`;
     if (row.suspended_reason === reason && row.suspended_incident_id === null) return true;
     db.transaction(() => {
       db.prepare(
@@ -676,11 +682,15 @@ export function createDispatcher(
         dedupScope: `runtime-disabled:request:${row.id}`,
         severity: "attention",
         source: "structural",
-        summary: `工单 #${row.item_id} 的派发请求 #${row.id}（${row.role}）点名了被停用的 ${runtime}，已挂起。`,
+        summary: runtimeOff
+          ? `工单 #${row.item_id} 的派发请求 #${row.id}（${row.role}）点名了被停用的 ${runtime}，已挂起。`
+          : `工单 #${row.item_id} 的派发请求 #${row.id}（${row.role}）的模型属于用户停用的模型家族，已挂起。`,
         payload: {
           kind: "dispatch_runtime_disabled", wakeLead: true, needsUser: false,
           dispatchRequestId: row.id, runtime, role: row.role, purpose: row.purpose,
-          nextStep: disabledNextStep(row, runtime),
+          ...(runtimeOff ? {} : { model: model ?? null, modelFamilyBlocked: true }),
+          nextStep: runtimeOff ? disabledNextStep(row, runtime)
+            : "用 recover_ticket_run 或 set_run_profile 给这张工单换一个别家的模型（或者别的 runtime）；不确定换哪个时用 suggest_route。",
         },
         lossless: true,
       });
@@ -752,9 +762,11 @@ export function createDispatcher(
   const switchReviewer = (row: DispatchRequestRow): void => {
     if (row.role !== "reviewer") return;
     const { runtime, model } = dispatchTarget(row);
-    const disabled = isRuntimeDisabled(runtime);
+    // 用户的决定（停用执行器、停用模型家族）和停用一样处理：换过去以后不等它恢复。
+    const familyBlock = runModelFamilyBlock(runtime, model ?? null);
+    const disabled = isRuntimeDisabled(runtime) || familyBlock !== null;
     const blocked = disabled
-      ? runtimeDisabledReason(runtime).replace(/。$/, "")
+      ? (isRuntimeDisabled(runtime) ? runtimeDisabledReason(runtime) : familyBlock!).replace(/。$/, "")
       : (() => {
           let incident: ReturnType<typeof unavailableIncident>;
           try {
@@ -775,7 +787,7 @@ export function createDispatcher(
       if (!chosen || (next.model ?? null) === (row.model ?? null)) return;
     }
     const usable = reviewerUnavailableReason(db, next.runtime, { ...choice, ...(next.model ? { model: next.model } : {}) }) === null;
-    if (!usable && !(disabled && !isRuntimeDisabled(next.runtime))) return;
+    if (!usable && !(disabled && !isRuntimeDisabled(next.runtime) && runModelFamilyBlock(next.runtime, next.model) === null)) return;
     const switched = db.transaction((): boolean => {
       const changed = db.prepare(
         `UPDATE dispatch_requests

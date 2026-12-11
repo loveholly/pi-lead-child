@@ -20,7 +20,8 @@
 // 谁停用的、为什么记在 config.json 的 runtimes.disabledBy（core 的 RuntimeDisabledBy）。线上的 RuntimeSettingsDto 不加字段：
 // 它是严格的契约，加字段旧客户端会失败。界面显示「Lead 停用：原因」留给后续的界面工单。
 import {
-  DISABLED_RUNTIMES_ENV, defaultReviewRuntime, disabledRuntimes, isRuntimeId, runtimeAdapters, runtimeDisplayName,
+  DISABLED_MODEL_FAMILIES_ENV, DISABLED_RUNTIMES_ENV, defaultReviewRuntime, disabledModelFamilies, disabledRuntimes,
+  isModelFamilyId, isRuntimeId, modelFamilies, modelFamilyLabel, runtimeAdapters, runtimeDisplayName,
 } from "@pi-lead-child/runtime";
 import {
   loadPlcConfig, writePlcConfig, type RuntimeDisabledBy, type RuntimeId, type RuntimeSwitchBy,
@@ -30,6 +31,7 @@ import {
   KERNEL_RUNTIME_IDS, type KernelRuntimeId, type RuntimeSettingsDto, type RuntimeSettingsRequest,
 } from "@pi-lead-child/protocol";
 import type { RuntimeSettingsService } from "@pi-lead-child/gateway";
+import type { ModelFamilyEntry, ModelFamilySwitchRequest } from "@pi-lead-child/engine";
 
 export interface RuntimeSettingsOptions {
   dataDir: string;
@@ -58,13 +60,100 @@ export class RuntimeSwitchRefused extends Error {
 export class RuntimeSettings implements RuntimeSettingsService {
   private readonly env: Record<string, string | undefined>;
   private readonly before: string | undefined;
+  private readonly familiesBefore: string | undefined;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: RuntimeSettingsOptions) {
     this.env = options.env ?? process.env;
     this.before = this.env[DISABLED_RUNTIMES_ENV];
+    this.familiesBefore = this.env[DISABLED_MODEL_FAMILIES_ENV];
     const configured = this.configured();
     if (configured) this.apply(configured);
+    const families = this.configuredFamilies();
+    if (families) this.applyFamilies(families);
+  }
+
+  // config.json 的 runtimes.disabledModelFamilies（工单 #647）。和 runtimes.disabled 一样：没有这一项时不碰环境变量。
+  private configuredFamilies(): string[] | null {
+    let list: unknown;
+    try {
+      list = loadPlcConfig(this.options.dataDir).runtimes?.disabledModelFamilies;
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(list)) return null;
+    return list.filter((value, index, all): value is string => isModelFamilyId(value) && all.indexOf(value) === index);
+  }
+
+  private applyFamilies(disabled: readonly string[]): void {
+    if (disabled.length) this.env[DISABLED_MODEL_FAMILIES_ENV] = disabled.join(",");
+    else delete this.env[DISABLED_MODEL_FAMILIES_ENV];
+  }
+
+  // 每一家模型：停用了没有、谁停用的。设置操作（engine 的 ui-actions catalog.ts 的 model_family）读它。
+  modelFamilies(): ModelFamilyEntry[] {
+    const disabled = new Set(disabledModelFamilies(this.env));
+    let who: Record<string, RuntimeDisabledBy> = {};
+    try {
+      who = loadPlcConfig(this.options.dataDir).runtimes?.disabledModelFamiliesBy ?? {};
+    } catch {
+      // 读不出时按来历不明处理（用户停用的）。
+    }
+    return modelFamilies().map((family) => ({
+      id: family.id, label: family.label, enabled: !disabled.has(family.id),
+      disabledBy: disabled.has(family.id) ? who[family.id] ?? null : null,
+    }));
+  }
+
+  // 停用或启用一家模型。和 update 同一个队列；谁能拨由操作层判断（和执行器同一条：用户停用的只有用户本人能启用，
+  // Lead 代用户启用时核对那一轮）。
+  updateModelFamily(request: ModelFamilySwitchRequest, by: RuntimeSwitchBy = { actor: "user" }): Promise<ModelFamilyEntry[]> {
+    const next = this.queue.then(() => {
+      if (!isModelFamilyId(request.family)) throw new RuntimeSwitchRefused(`没有这一家模型：${request.family}`);
+      const label = modelFamilyLabel(request.family);
+      if (by.actor === "lead") {
+        if (!by.reason.trim()) throw new RuntimeSwitchRefused(`Lead ${request.enabled ? "启用" : "停用"} ${label} 要写原因。`);
+        const entry = this.modelFamilies().find((family) => family.id === request.family);
+        if (request.enabled && by.onBehalfOf && entry && !entry.enabled && entry.disabledBy?.by !== "lead") {
+          try {
+            if (!this.options.userTurn) throw new Error("没有办法核对用户这一轮");
+            this.options.userTurn(by.onBehalfOf.sourceTurnId);
+          } catch (error) {
+            throw new RuntimeSwitchRefused(`Lead 说是代用户启用 ${label}，但那一轮不是用户本人当前的一轮（${error instanceof Error ? error.message : String(error)}）。`);
+          }
+        }
+      }
+      const file = loadPlcConfig(this.options.dataDir);
+      const current = new Set(disabledModelFamilies(this.env));
+      const runtimes = file.runtimes ?? {};
+      const who: Record<string, RuntimeDisabledBy> = { ...runtimes.disabledModelFamiliesBy };
+      if (request.enabled) {
+        current.delete(request.family);
+        delete who[request.family];
+      } else {
+        const wasDisabled = current.has(request.family);
+        if (by.actor === "user" || !wasDisabled || who[request.family]?.by === "lead") {
+          who[request.family] = { by: by.actor, reason: by.actor === "lead" ? by.reason.trim() : null, at: new Date().toISOString() };
+        }
+        current.add(request.family);
+      }
+      const disabled = modelFamilies().map((family) => family.id).filter((id) => current.has(id));
+      for (const family of Object.keys(who)) if (!current.has(family)) delete who[family];
+      const { disabledModelFamiliesBy: _who, ...rest } = runtimes;
+      writePlcConfig({
+        ...file,
+        runtimes: { ...rest, disabledModelFamilies: disabled, ...(Object.keys(who).length ? { disabledModelFamiliesBy: who } : {}) },
+      }, this.options.dataDir);
+      this.applyFamilies(disabled);
+      this.options.log?.(`runtime settings: model family ${request.family} ${request.enabled ? "enabled" : "disabled"} by ${by.actor}`
+        + `${by.actor === "lead" ? ` (${by.reason.trim()})` : ""}; disabled families=[${disabled.join(",")}]`);
+      this.options.publish?.(RUNTIME_SETTINGS_RESOURCE);
+      // 挂起的核查请求马上换核查员，重新启用以后挂起的请求马上放行。
+      this.options.onChange?.();
+      return this.modelFamilies();
+    });
+    this.queue = next.catch(() => undefined);
+    return next;
   }
 
   // config.json 的 runtimes.disabled。没有这一项、或者读不了 config.json 时返回 null。
@@ -191,5 +280,7 @@ export class RuntimeSettings implements RuntimeSettingsService {
   close(): void {
     if (this.before === undefined) delete this.env[DISABLED_RUNTIMES_ENV];
     else this.env[DISABLED_RUNTIMES_ENV] = this.before;
+    if (this.familiesBefore === undefined) delete this.env[DISABLED_MODEL_FAMILIES_ENV];
+    else this.env[DISABLED_MODEL_FAMILIES_ENV] = this.familiesBefore;
   }
 }
