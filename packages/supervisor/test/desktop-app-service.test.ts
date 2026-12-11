@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openDb } from "@pi-lead-child/store";
 import {
-  LEGACY_PLIST_BACKUP, runDesktopInstall, type AppServiceStatus, type DesktopAppService,
+  isAppServiceFingerprint, LEGACY_PLIST_BACKUP, runDesktopInstall, type AppServiceStatus, type DesktopAppService,
 } from "../src/deploy/desktop-install.js";
 import { APP_SERVICE_LABEL, desktopPlistOptions, LAUNCHD_LABEL, plistContent } from "../src/deploy/launchd.js";
 import { addRuntimeVersion, fakeHost, installedRuntime, installState, type Runtime } from "./desktop-fixtures.js";
@@ -279,7 +279,15 @@ describe("the background service registered by the App (SMAppService)", () => {
       if (job.refused && job.runs >= 2) item = null;
       job.refused = true;
     };
-    const service: DesktopAppService = {
+    const service: DesktopAppService & { launchdStartsItAgain(): boolean } = {
+      // The Mac restarts (or the service exits): launchd starts the registered job again, with the item's pin as it is now.
+      launchdStartsItAgain: () => {
+        if (!job) return false;
+        env.host.loaded = false;
+        job = { runs: 0, refused: false, waitedMs: 0 };
+        spawn();
+        return env.host.loaded;
+      },
       status: async () => (job ? "enabled" : "not_registered"),
       unregister: async () => {
         env.host.calls.push("app unregister");
@@ -353,6 +361,99 @@ describe("the background service registered by the App (SMAppService)", () => {
       expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
       expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app unregister", "app register"]);
       expect(f.host.events.find((event) => event.code === "app_service_stale_signature")).toBeUndefined();
+    });
+  });
+
+  // 2026-12-11: an App update that does not restart the service (update kind none or web, or the same runtime version) left
+  // the background item pinned to the earlier BundleProgram. The service kept running in the old process; the next time
+  // launchd started it (a restart of the Mac), macOS refused the new program until the App ran the install again.
+  // BundleProgram is now a launcher whose bytes do not change between versions. When it (or the plist) does change, the App's
+  // fingerprint of the service changes, and the install registers again even though the service runs.
+  describe("the fingerprint of the App's background service", () => {
+    const OLD = `${"a".repeat(40)}:${"c".repeat(64)}`;
+    const NEW = `${"b".repeat(40)}:${"c".repeat(64)}`;
+    const recorded = (f: ReturnType<typeof machine>, fingerprint?: string) => writeFileSync(
+      join(f.runtime.installRoot, "install-state.json"),
+      JSON.stringify({ version: 1, outcome: "installed", installedVersion: "1.3.0", ...(fingerprint ? { appServiceFingerprint: fingerprint } : {}) }),
+    );
+
+    it("registers again when the App's launcher changed, so the next start by launchd runs the new App", async () => {
+      const f = machine();
+      const app = pinnedAppService(f, { binary: "launcher-b", pinned: "launcher-a", running: true });
+      f.deps.appService = app;
+      f.deps.appServiceFingerprint = NEW;
+      recorded(f, OLD);
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+      expect(f.host.events.filter((event) => event.step === "launchd" && event.state === "running").map((event) => event.message))
+        .toContainEqual(expect.stringContaining("registers the service again"));
+      expect(f.host.events.find((event) => event.code === "app_service_stale_signature")).toMatchObject({ step: "launchd" });
+      expect(installState(f.runtime.installRoot)).toMatchObject({ appServiceFingerprint: NEW });
+      expect(app.launchdStartsItAgain()).toBe(true);
+    });
+
+    it("registers again the first time the App gives a fingerprint (an App from before the launcher)", async () => {
+      const f = machine();
+      const app = pinnedAppService(f, { binary: "launcher-a", pinned: "app-1.17.0", running: true });
+      f.deps.appService = app;
+      f.deps.appServiceFingerprint = NEW;
+      recorded(f);
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+      expect(installState(f.runtime.installRoot)).toMatchObject({ appServiceFingerprint: NEW });
+      expect(app.launchdStartsItAgain()).toBe(true);
+    });
+
+    it("leaves the running service alone when the fingerprint is the one it registered with", async () => {
+      const f = machine();
+      const app = pinnedAppService(f, { binary: "launcher-a", pinned: "launcher-a", running: true });
+      f.deps.appService = app;
+      f.deps.appServiceFingerprint = NEW;
+      recorded(f, NEW);
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+      expect(launchdDone(f.host.events)).toMatchObject({ code: "launchd_unchanged" });
+      expect(f.host.calls.filter((call) => call.startsWith("app ") || call === "stop")).toEqual([]);
+      expect(app.launchdStartsItAgain()).toBe(true);
+    });
+
+    it("compares nothing when the App gives no fingerprint (an earlier App)", async () => {
+      const f = machine();
+      f.deps.appService = pinnedAppService(f, { binary: "launcher-a", pinned: "launcher-a", running: true });
+      recorded(f, OLD);
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+      expect(launchdDone(f.host.events)).toMatchObject({ code: "launchd_unchanged" });
+      expect(installState(f.runtime.installRoot)).toMatchObject({ appServiceFingerprint: OLD });
+    });
+
+    it("records the fingerprint when the update's restart registered the service, and does not register a second time", async () => {
+      const f = machine();
+      f.deps.appService = fakeAppService(f, { initial: "enabled" });
+      f.deps.appServiceFingerprint = NEW;
+      f.host.loaded = true;
+      openDb(join(f.runtime.dataDir, "plc.db")).close();
+      addRuntimeVersion(f.runtime.installRoot, "1.2.0");
+      writeFileSync(join(f.runtime.installRoot, "install-state.json"), JSON.stringify({ version: 1, outcome: "installed", installedVersion: "1.2.0" }));
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+      expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app unregister", "app register"]);
+      expect(launchdDone(f.host.events)).toMatchObject({ code: "launchd_unchanged" });
+      expect(installState(f.runtime.installRoot)).toMatchObject({ appServiceFingerprint: NEW });
+    });
+
+    it("forgets the fingerprint when the service goes back to the plist", async () => {
+      const f = machine({ legacy: true });
+      f.deps.appService = fakeAppService(f, { registerFails: "SMAppService said no" });
+      f.deps.appServiceFingerprint = NEW;
+      writeFileSync(join(f.runtime.installRoot, "install-state.json"),
+        JSON.stringify({ version: 1, outcome: "installed", installedVersion: "1.3.0", appServiceFingerprint: OLD }));
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true });
+      expect(launchdDone(f.host.events)).toMatchObject({ code: "app_service_fallback" });
+      expect(installState(f.runtime.installRoot).appServiceFingerprint).toBeUndefined();
+    });
+
+    it("accepts only a cdhash and a SHA-256 in hex", () => {
+      expect(isAppServiceFingerprint(NEW)).toBe(true);
+      expect(isAppServiceFingerprint(`${"b".repeat(64)}:${"c".repeat(64)}`)).toBe(true);
+      expect(isAppServiceFingerprint(`${"b".repeat(40)}:${"c".repeat(63)}`)).toBe(false);
+      expect(isAppServiceFingerprint(`${"B".repeat(40)}:${"c".repeat(64)}`)).toBe(false);
+      expect(isAppServiceFingerprint(`--root:${"c".repeat(64)}`)).toBe(false);
     });
   });
 

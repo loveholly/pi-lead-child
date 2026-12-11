@@ -314,7 +314,33 @@ LWCR = {
 
 修法：desktop-install 每次用 App 注册服务以后，都看一次 launchd 有没有按签名拒绝新程序（`refreshStaleSignature`）。被拒绝时，安装页说明 macOS 大约 30 秒后更新记录，等 launchd 第二次拉起，再注销、注册一次。接管、回滚和 launchd 这一步的重新注册都走这里。回归测试在 `packages/supervisor/test/desktop-app-service.test.ts`，假的 SMAppService 按上面的规则运作。
 
-还没有解决的：只换前端、不重启服务的更新（update kind 是 none 或 web）也会换掉 App 程序。服务进程照旧跑着，但后台项目记的还是旧的 cdhash。重启 Mac 或者服务意外退出以后，launchd 拉不起服务，要等用户打开 App、安装再跑一次，才会按上面的办法恢复。
+这个修法只管需要重启服务的更新。不重启服务的更新（update kind 是 none 或 web，或者运行包版本没变，App 打开时直接跳过 desktop-install）也会换掉 App 程序。服务进程照旧跑着，后台项目记的还是旧的 cdhash。重启 Mac 或者 supervisor 自己退出以后，launchd 拉不起服务，要等用户打开 App。
+
+#### BundleProgram 改成不随版本变的启动器（2026-12-11）
+
+plist 的 BundleProgram 不再是 App 的程序，改成 `Contents/MacOS/service-launcher`（`desktop/native/service-launcher.c`）。它只 exec App 的程序，参数和环境原样传下去。
+
+用测试 App 在 macOS 27.2 上试过（BundleProgram 是一个 exec 主程序的启动器，KeepAlive，ThrottleInterval 10 秒）：
+
+| 换了什么 | 结果 |
+|---|---|
+| 主程序和 Info.plist 换了，启动器的字节不变 | launchd 再拉起时服务照常起来，跑的是新主程序 |
+| 只换启动器 | `job state = spawn failed`，properties 里有 `needs LWCR update` |
+| 用 `codesign --force --deep` 签两个版本的 App | 启动器的 cdhash 一样，`Info.plist=not bound` |
+
+所以 macOS 只核对 launchd 拉起的那个程序，exec 以后的程序换了不管。exec 以后进程就是 App 的程序，「本地网络」按 TN3179 照旧算在 Bytezard Lead 名下。这一点按文档推测，没有在真的 App 上测过，发版以后按下面「发版以后由用户升级来验证」的第 3 条核对。
+
+启动器的字节要稳定。`desktop/scripts/build.mjs` 编它时固定参数，最低系统版本和 SDK 版本都写死成 13.0，去掉调试信息（里面有临时文件名）。同一套 clang 和 ld 编两次，结果一样。clang 或 ld 换了版本（例如发版机器换了 Xcode）时，字节还是会变。
+
+兜底用指纹：App 算出后台服务的指纹（启动器的 cdhash，加 plist 的 SHA-256），desktop-install 注册成功以后记进 install-state.json 的 `appServiceFingerprint`。
+
+- App 打开时，指纹和记下的不同，就不直接打开，而是跑 desktop-install，带上 `--app-service-fingerprint`。
+- desktop-install 发现指纹变了，服务在跑也重新注册一次。这时被按签名拒绝，就走上面的办法，服务停大约 30 秒。
+- 第一次升级到带启动器的版本时没有记录，也会重新注册一次。之后只有启动器或者 plist 变了才会。
+- 接管时已经用这份 App 注册过，就直接记下，launchd 一步不再注册第二次。退回旧 plist 时删掉记录。
+- 旧 App 不给指纹时不比较，和以前一样。
+
+回归测试：`packages/supervisor/test/desktop-app-service.test.ts` 的「the fingerprint of the App's background service」，`desktop/test/install.test.ts`、`desktop/test/app-service.test.ts`。
 
 ## 6. 交付说明（给用户）
 
@@ -327,7 +353,7 @@ LWCR = {
 
 **以后再升级**
 
-签名身份不变（同一张证书、同一个 bundle id、同一个路径），隐私设置里不会再出现新条目，已经允许的不用再允许。但「登录项」里的后台项目按 App 程序的 cdhash 认服务，每次 App 更新都要重新记一次。见上面「v1.17.0 升级时 macOS 杀掉了新版本的服务」。运行包单独更新时更不会：后台服务拉起的程序是 App 本身，不在运行包的版本目录里。
+签名身份不变（同一张证书、同一个 bundle id、同一个路径），隐私设置里不会再出现新条目，已经允许的不用再允许。「登录项」里的后台项目按 BundleProgram（启动器）的 cdhash 认服务。启动器不变时，App 更新不用重新注册；变了时 App 自己重新注册一次。见上面「v1.17.0 升级时 macOS 杀掉了新版本的服务」。运行包单独更新时更不会：后台服务拉起的程序是 App 本身，不在运行包的版本目录里。
 
 **升级时注册失败怎么办（自动处理）**
 

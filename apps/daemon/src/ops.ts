@@ -6,10 +6,11 @@
 //                  显式启动在维护进行中也被拒绝（退出码 3）
 //   stop           没有 supervisor 时停 daemon，并在 supervisor-state.json 里记下"用户停的"
 //   install        安装 launchd 常驻 supervisor（开发安装；运行包里运行时不查 AM_API_KEY）
-//   desktop-install --root <安装根>/current [--locale en|zh] [--progress-json] [--service app]
+//   desktop-install --root <安装根>/current [--locale en|zh] [--progress-json] [--service app [--app-service-fingerprint <指纹>]]
 //                  桌面版：一条命令装好 launchd 服务并等到健康，按行输出 JSON 进度（supervisor 的 desktop-install.ts）。
 //                  --service app：后台服务由 App 用 SMAppService 注册（工单 #541），注册经 stdin/stdout 交给 App
-//                  （supervisor 的 app-service-link.ts）
+//                  （supervisor 的 app-service-link.ts）。--app-service-fingerprint：App 算的后台服务指纹，和上次注册时
+//                  不同就重新注册（supervisor 的 desktop-install.ts 的 appServiceFingerprint）
 //                  遇到存量安装时自动迁移、接管（设计第 12 节）；PLC_KEEP_DEV_INSTALL=1 时保留开发安装
 //   login-shell-path  读登录 shell 的 PATH，写进 <数据目录>/login-shell-path.json。App 每次打开时运行
 //   selfcheck      运行包自检：能加载 better-sqlite3，能读 release.json。换版本以前对新版本运行
@@ -41,7 +42,7 @@ import {
 import {
   activeLaunchdLabel, AGENT_BINARY, agentStatus, appServiceLink, formatServiceIdentity, resetLegacyPrivacy, serviceIdentity, autoStartRefusal, bootstrapAgent, installAgentBinary, itemsBlockingMaintenance,
   launchAgentsDir, launchctl, runDataDirMigration, socketListening, SUPERVISOR_WAIT_MS, buildsFreshReal, ensureRunningTimeoutMs, hasReleaseManifest, plistPath as launchdPlistPath,
-  KEEP_DEV_INSTALL_ENV, preRenamePlistPaths, readReleaseManifest, runDesktopInstall, loadSupervisorState, saveSupervisorState, dbProbesReal, distFreshReal, formatChecks, installAgent, keychainSecretExists,
+  KEEP_DEV_INSTALL_ENV, isAppServiceFingerprint, preRenamePlistPaths, readReleaseManifest, runDesktopInstall, loadSupervisorState, saveSupervisorState, dbProbesReal, distFreshReal, formatChecks, installAgent, keychainSecretExists,
   plistContent, plistPath, resolveDaemonOnlyKey, resolveKeyReal, runDoctor, supervisorListening, supervisorRequest, supervisorSockPath,
   uninstallAgent, uninstallHindsightService, type BuildOutput, type DoctorProbes, type SupervisorStatus,
 } from "@pi-lead-child/supervisor";
@@ -57,7 +58,7 @@ import {
 import { formatSchedTrace, readTraceLogLines, readTraceSessionEntries, SCHED_TRACE_ID, schedTrace, unitsOf } from "./sched-trace.js";
 
 const PROJECT_ROOT = projectRoot();
-const USAGE = "usage: ops.mjs start [--auto] | stop | install | desktop-install --root <dir> [--locale en|zh] [--progress-json] [--service app] | login-shell-path | selfcheck | migrate-data-dir [--locale en|zh] [--follow] | identity [--json] | uninstall | doctor | lead-model | lead-use <provider/model> | ledger-guard status|uninstall | sched-trace <unit_…|turn_…> [--log <file>]...";
+const USAGE = "usage: ops.mjs start [--auto] | stop | install | desktop-install --root <dir> [--locale en|zh] [--progress-json] [--service app [--app-service-fingerprint <fingerprint>]] | login-shell-path | selfcheck | migrate-data-dir [--locale en|zh] [--follow] | identity [--json] | uninstall | doctor | lead-model | lead-use <provider/model> | ledger-guard status|uninstall | sched-trace <unit_…|turn_…> [--log <file>]...";
 const SCHED_TRACE_USAGE = "usage: plc sched trace <unit_…|turn_…> [--log <file>]...";
 // start --auto 被 supervisor 拒绝（plc 的 daemon-link.ts 认这个退出码）。
 const AUTO_START_REFUSED = 3;
@@ -320,7 +321,9 @@ async function desktopInstall(args: string[]): Promise<number> {
   const root = flagValue(args, "--root");
   const locale = flagValue(args, "--locale") ?? "en";
   const serviceMode = flagValue(args, "--service");
-  if (!root || !isLocale(locale) || (serviceMode !== undefined && serviceMode !== "app")) { console.error(USAGE); return 2; }
+  const fingerprint = flagValue(args, "--app-service-fingerprint");
+  if (!root || !isLocale(locale) || (serviceMode !== undefined && serviceMode !== "app")
+    || (fingerprint !== undefined && (serviceMode !== "app" || !isAppServiceFingerprint(fingerprint)))) { console.error(USAGE); return 2; }
   // 接管途中 App 退出时，读进度的管道断了，写 stdout 会出 EPIPE：不能因此停在一半（设计第 12.6 节）。
   process.stdout.on("error", () => {});
   const home = homedir();
@@ -387,6 +390,7 @@ async function desktopInstall(args: string[]): Promise<number> {
       }),
     },
     ...(appService ? { appService, cleanupLegacyIdentity: async () => { await resetLegacyPrivacy(); } } : {}),
+    ...(fingerprint ? { appServiceFingerprint: fingerprint } : {}),
   });
   if (appService) process.stdin.destroy();
   return result.ok ? 0 : 1;

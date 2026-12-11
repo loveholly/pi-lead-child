@@ -99,6 +99,11 @@ const APP_SERVICE_SPAWN_POLL_MS = 250;
 export const APP_SERVICE_REPAIR_WAIT_MS = 45_000;
 const APP_SERVICE_REPAIR_POLL_MS = 1_000;
 
+/** 后台服务指纹的样子：启动器的 cdhash（十六进制，SHA-1 40 位或 SHA-256 64 位），冒号，plist 的 SHA-256。 */
+export function isAppServiceFingerprint(value: string): boolean {
+  return /^[0-9a-f]{40,64}:[0-9a-f]{64}$/.test(value);
+}
+
 /** SMAppService 的状态（Electron 的 getLoginItemSettings 的 status，连字符换成下划线）。 */
 export type AppServiceStatus = "enabled" | "requires_approval" | "not_registered" | "not_found";
 
@@ -161,6 +166,12 @@ export interface DesktopInstallDeps {
   };
   /** 后台服务由 App 注册（工单 #541）。不给时照旧写 ~/Library/LaunchAgents 里的 plist（开发机、旧 App）。 */
   appService?: DesktopAppService;
+  /**
+   * App 算的后台服务指纹：plist 的 BundleProgram（App 包里的启动器）的 cdhash 加 plist 的哈希（desktop/src/app-service.ts
+   * 的 serviceFingerprint）。和上次注册时记下的不同，就重新注册一次，即使服务在跑：macOS 按注册时那个程序的 cdhash 认
+   * 后台服务，不重新注册，下次 launchd 拉起服务（例如重启 Mac）时就会拒绝新程序。不给时（旧 App、开发机）不比较。
+   */
+  appServiceFingerprint?: string;
   /** 切到 App 注册以后，清掉旧身份（com.bytezard.plc.agent 等）留下的隐私授权。尽力而为，失败不影响安装。 */
   cleanupLegacyIdentity?(): Promise<void>;
   /** 测试注入：等用户在「登录项」里批准的时间（缺省 APP_SERVICE_APPROVAL_WAIT_MS）。 */
@@ -195,6 +206,8 @@ interface InstallState {
   serviceVersion?: string;
   /** 上一次换版本是哪种更新（诊断用）。 */
   lastUpdate?: UpdateKind;
+  /** 上一次 App 注册后台服务时的指纹（DesktopInstallDeps.appServiceFingerprint）。退回旧 plist 时删掉。 */
+  appServiceFingerprint?: string;
   /** 这次装好以后删掉的旧版本（诊断用）。 */
   prunedVersions?: string[];
   startedAt: string;
@@ -330,6 +343,7 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
     ...(typeof previousState?.installedVersion === "string" ? { installedVersion: previousState.installedVersion } : {}),
     ...(typeof previousState?.previousVersion === "string" ? { previousVersion: previousState.previousVersion } : {}),
     ...(typeof previousState?.serviceVersion === "string" ? { serviceVersion: previousState.serviceVersion } : {}),
+    ...(typeof previousState?.appServiceFingerprint === "string" ? { appServiceFingerprint: previousState.appServiceFingerprint } : {}),
   };
   // 安装状态写不下（例如磁盘满了）不挡住安装：进度行照样输出，App 靠它显示。
   const saveState = () => {
@@ -437,6 +451,8 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
       const result = await takeOver(deps, found, root, (event) => emit(event), viaApp);
       if (!result.ok) throw takeoverFailure(m, result, upgrading);
       restarted = true;
+      // 接管用这份 App 注册过：launchd 一步不用为了指纹再注册一次。
+      if (viaApp && deps.appServiceFingerprint) state.appServiceFingerprint = deps.appServiceFingerprint;
       emit({ step, state: "done", message: upgrading ? m.upgrade.done(manifest.version) : m.takeover.done });
     }
 
@@ -457,7 +473,7 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
     mkdirSync(logDir, { recursive: true });
     const content = plistContent(desktopPlistOptions(deps.root, logDir));
     if (deps.appService) {
-      if (await switchToAppService(deps, deps.appService, content, (event) => emit(event))) restarted = true;
+      if (await switchToAppService(deps, deps.appService, content, state, (event) => emit(event))) restarted = true;
     } else {
       const previous = existsSync(deps.plistPath) ? readFileSync(deps.plistPath, "utf8") : null;
       if (previous === content && await deps.launchd.loaded() && await deps.supervisor.waitUntilAvailable(1_000)) {
@@ -544,30 +560,34 @@ async function bootstrapLegacy(deps: DesktopInstallDeps, content: string): Promi
 /**
  * launchd 一步，后台服务由 App 注册（工单 #541）。返回 true 表示这一次（重新）启动了后台服务。
  *
- * 已经是 App 注册的、没有旧 plist、服务在跑：什么都不动。否则：
+ * 已经是 App 注册的、没有旧 plist、服务在跑、指纹和上次注册时一样：什么都不动。否则：
  *   1. 有旧 plist 时先备份到 <安装根>/supervisor.legacy.plist（停旧任务会删掉它）；
  *   2. 停掉在跑的服务；已经注册过的先注销（重新注册才会按新的 App 拉起）；
  *   3. 注册，等 supervisor.sock。要用户在「登录项」里批准时，告诉用户去哪里点，最多等 5 分钟；
- *   4. 成功：删掉备份，清掉旧身份留下的隐私授权；
+ *   4. 成功：删掉备份，记下指纹，清掉旧身份留下的隐私授权；
  *   5. 失败：注销，把旧 plist 放回去（没有旧 plist 时按现在的运行包写一份）、bootstrap。服务照旧起来，安装接着做，
  *      这一步记 app_service_fallback 和原因。下次换版本时再试。
  */
 async function switchToAppService(
-  deps: DesktopInstallDeps, service: DesktopAppService, legacyContent: string, emit: (event: DesktopInstallEvent) => void,
+  deps: DesktopInstallDeps, service: DesktopAppService, legacyContent: string, state: Pick<InstallState, "appServiceFingerprint">,
+  emit: (event: DesktopInstallEvent) => void,
 ): Promise<boolean> {
   const m = desktopInstallMessages(deps.locale);
   const step = "launchd" as const;
   const legacyExists = existsSync(deps.plistPath);
   const before = await service.status().catch(() => "not_found" as AppServiceStatus);
+  // App 换了启动器或者 plist（指纹变了）：服务在跑也要重新注册，见 DesktopInstallDeps.appServiceFingerprint。
+  const fingerprint = deps.appServiceFingerprint;
+  const changed = fingerprint !== undefined && state.appServiceFingerprint !== fingerprint;
   // App 注册的服务有自己的 label（APP_SERVICE_LABEL），状态可信：已注册、没有旧 plist、supervisor 在回答，就什么都不动。
-  if (!legacyExists && before === "enabled" && await deps.supervisor.waitUntilAvailable(1_000)) {
+  if (!legacyExists && before === "enabled" && !changed && await deps.supervisor.waitUntilAvailable(1_000)) {
     emit({ step, state: "done", code: "launchd_unchanged", message: m.launchd.unchanged });
     return false;
   }
   const backup = join(deps.installRoot, LEGACY_PLIST_BACKUP);
   mkdirSync(deps.installRoot, { recursive: true });
   if (legacyExists) writeFileSync(backup, readFileSync(deps.plistPath));
-  emit({ step, state: "running", message: m.launchd.appService });
+  emit({ step, state: "running", message: !legacyExists && before === "enabled" && changed ? m.launchd.appServiceChanged : m.launchd.appService });
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   // 等 launchd 卸载完旧任务：print 找不到这个 label 为止。等不到也接着注册，注册失败时会说原因。
   const waitUnloaded = async () => {
@@ -617,10 +637,12 @@ async function switchToAppService(
     const legacy = existsSync(backup) ? readFileSync(backup, "utf8") : legacyContent;
     await bootstrapLegacy(deps, legacy);
     rmSync(backup, { force: true });
+    delete state.appServiceFingerprint;
     emit({ step, state: "done", code: "app_service_fallback", message: m.launchd.fallback(reason) });
     return true;
   }
   rmSync(backup, { force: true });
+  if (fingerprint !== undefined) state.appServiceFingerprint = fingerprint;
   await deps.cleanupLegacyIdentity?.().catch(() => {});
   emit({ step, state: "done", message: m.launchd.appServiceDone });
   return true;
