@@ -1,6 +1,6 @@
 # 本机遥测设计：调用耗时和 token 落盘到数据目录
 
-状态：方案，等用户确认。这一轮只有文档，没有改代码。
+状态：方案，用户在 12-11 确认了第 10 节的 4 个决定。这一轮只有文档，没有改代码。
 
 PLC 的行号按 master 97ab76d。pi 的行号按 npm 上 1.9.1 的包（`@earendil-works/<包名>@1.9.1` 的 `dist/` 下），因为 pi 在另一张单上升级到 1.9.1，本设计按升级以后的接口写。
 
@@ -99,7 +99,7 @@ plc.run                          一次执行或核查（根）
 | --- | --- |
 | `plc.lead.turn` | `plc.turn.origin`（user、external、system，按 `packages/lead/src/turn-origin.ts` 的回合来源），`plc.model` |
 | `plc.run` | `plc.run.id`，`plc.ticket.id`，`plc.run.role`（executor 或 reviewer），`plc.runtime`（pi、claude、codex），`plc.model`，`plc.run.outcome`（completed、failed、stopped），`plc.error.code` |
-| `pi.ai.request` | 和 `AI_TELEMETRY_SCHEMA` 一致：`provider`、`api`、`model`、`reasoning`、`stop`、`usage.input`、`usage.output`、`usage.cache_read`、`usage.cache_write`、`cost.total`、`response.id`。PLC 再加：`plc.attempt`（第几次尝试，从 1 起），`plc.error.code`，`plc.timing` |
+| `pi.ai.request` | 和 `AI_TELEMETRY_SCHEMA` 一致：`provider`、`api`、`model`、`reasoning`、`stop`、`usage.input`、`usage.output`、`usage.cache_read`、`usage.cache_write`、`cost.total`、`response.id`（服务商的响应编号，不含内容，找服务商查问题时用）。PLC 再加：`plc.attempt`（第几次尝试，从 1 起），`plc.error.code`，`plc.timing` |
 | `plc.tool` | `plc.tool.name`，`plc.tool.is_error`，`plc.timing` |
 | `plc.model.call` | `plc.purpose`（judge、compaction），以及和 `pi.ai.request` 一样的模型和 token 属性 |
 | 事件 `plc.retry` | `plc.attempt`，`plc.retry.delay_ms`，`plc.error.code` |
@@ -127,7 +127,7 @@ plc.run                          一次执行或核查（根）
 
 ### 4.2 文件格式
 
-- 文件名：`spans-YYYY-MM-DD.jsonl`，日期是 trace 结束时的 UTC 日期。一天的文件超过 64 MB 时，接着写 `spans-YYYY-MM-DD.1.jsonl`、`.2.jsonl`。
+- 文件名：`spans-YYYY-MM-DD.jsonl`，日期是 trace 结束时的本地日期，按用户这台机器当时的时区算，所以每天在本地零点换新文件。文件里的时间戳照 OTLP 的规则写 UTC 纳秒，不受时区影响。一天的文件超过 64 MB 时，接着写 `spans-YYYY-MM-DD.1.jsonl`、`.2.jsonl`。
 - 一行是一条完整的 trace，内容是一个 OTLP `ExportTraceServiceRequest` 的 JSON 编码（OTLP/HTTP JSON 的请求体）。
 - 每行可以原样 POST 到 Jaeger 或 Tempo 的 `/v1/traces`，不用转换。导入脚本只是逐行发送。
 
@@ -183,9 +183,16 @@ OTLP JSON 的规则照标准：`traceId` 是 32 位十六进制，`spanId` 是 1
    - trace 里有慢的部分：`plc.sample.reason = slow`。
 4. 都不满足时丢掉。
 
-这里的「错误」是：模型调用 `stop = error`，执行失败，Lead 回合失败。工具返回 `isError` 不算：工具出错很常见（例如 grep 没找到），算进去的话几乎每条 trace 都会被留下。
+这里的「错误」是下面任何一种：
 
-「慢」按下面的阈值判断，任何一个超了就算：
+- 模型调用 `stop = error`。
+- 工具调用出错（`tool_execution_end.isError`，或 Claude Code、Codex 的工具结果标了出错）。
+- 执行失败。
+- Lead 回合失败。
+
+工具出错很常见（例如 grep 没找到），所以被保留的 trace 会比 10% 多不少。磁盘占用仍然受第 6 节的总量上限管。
+
+「慢」按下面的阈值判断，任何一个超了就算。一次执行超过 30 分钟、单次模型调用超过 60 秒，是用户确认过的：
 
 | 对象 | 缺省阈值 |
 | --- | --- |
@@ -216,6 +223,7 @@ OTLP JSON 的规则照标准：`traceId` 是 32 位十六进制，`spanId` 是 1
 
 - 缺省保留 14 天，总量 500 MB，先到哪个就按哪个删。
 - 删的单位是整个文件，从最旧的删起。当天正在写的文件不删。
+- 「14 天」按文件名里的本地日期算。
 - daemon 启动时检查一次，以后每小时一次，换新文件时再检查一次。
 - 可配的范围：保留天数 1 到 90 天，总量 50 MB 到 5,000 MB。
 
@@ -225,7 +233,7 @@ OTLP JSON 的规则照标准：`traceId` 是 32 位十六进制，`spanId` 是 1
 
 查询按 AGENTS.md 的「UI Actions」规则做：daemon 里一个查询函数，CLI 走 HTTP 路由调它，Lead 走只读工具调它。
 
-- 函数只读 `telemetry/` 下的 JSONL 文件。先按文件名里的日期挑文件，再逐行读，按条件过滤。
+- 函数只读 `telemetry/` 下的 JSONL 文件。先按文件名里的日期挑文件，再逐行读，按条件过滤。文件名是本地日期，时区可能变过，所以挑文件时前后各多挑一天，再按 span 里的 UTC 时间戳精确过滤。
 - 缺省只看最近 7 天。每次最多返回 50 行。
 - 结果里写明当前的采样率，并说明没被采样的 trace 不在里面。
 
@@ -290,9 +298,11 @@ plc telemetry status
 
 前三步依赖 pi 升级到 1.9.1。第 4 到 6 步不依赖。
 
-## 10. 需要用户确认的点
+## 10. 已确认的决定
 
-1. 工具出错不算「错误」，不会让 trace 一律保留（第 5.1 节）。要不要改成算？
-2. 慢阈值的缺省值（第 5.1 节的表）合适吗？特别是「一次执行超过 30 分钟算慢」。
-3. 文件按 UTC 日期分，在 UTC+8 的早上 8 点换新文件。要不要改成按本地日期？
-4. `response.id`（服务商的响应编号）记不记？它不含内容，找服务商查问题时有用；pi-ai 的字段里有它。本设计按「记」写。
+用户在 12-11 确认了下面 4 点，上面各节已经按它们写：
+
+1. 工具调用出错算错误，所在的 trace 一律保留（第 5.1 节）。
+2. 慢阈值：一次执行超过 30 分钟算慢，单次模型调用超过 60 秒也算慢（第 5.1 节）。工具调用 120 秒、Lead 回合 120 秒的阈值保持建议值。
+3. 文件按本地日期分，按用户这台机器的时区，不按 UTC（第 4.2、6、7.1 节）。
+4. 记录服务商的 `response.id`（第 3.2 节）。
