@@ -2,16 +2,16 @@
 
 状态：方案，等用户确认。这一轮只有文档，没有改代码。
 
-本文里「Fairy」是用户给 Lead 起的名字。代码、路径、标识符里仍然叫 Lead。PLC 的行号按 master 97ab76d。pi 的行号按 npm 上 1.9.1 的包（`@earendil-works/<包名>@1.9.1` 的 `dist/` 下），因为 pi 在另一张单上升级到 1.9.1，本设计按升级以后的接口写。
+PLC 的行号按 master 97ab76d。pi 的行号按 npm 上 1.9.1 的包（`@earendil-works/<包名>@1.9.1` 的 `dist/` 下），因为 pi 在另一张单上升级到 1.9.1，本设计按升级以后的接口写。
 
 ## 1. 结论
 
-- PLC 自己记 trace：每个 Fairy 回合、每次执行（含核查员的执行）是一条 trace，模型调用和工具调用是它下面的 span。
+- PLC 自己记 trace：每个 Lead 回合、每次执行（含核查员的执行）是一条 trace，模型调用和工具调用是它下面的 span。
 - 数据写进数据目录下的 `telemetry/`，按天一个 JSONL 文件。每行是一条完整的 trace，格式是 OTLP/JSON，可以直接导进 Jaeger 或 Grafana Tempo。
-- 采样按整条 trace 决定，缺省 10%。出错的和慢的 trace 一律保留。Fairy 回合、执行者、核查员三类各有采样率，在设置页改。
+- 采样按整条 trace 决定，缺省 10%。出错的和慢的 trace 一律保留。Lead 回合、执行者、核查员三类各有采样率，在设置页改。
 - 只记数字和类别：模型、耗时、token、重试次数、错误类别、工具名、执行和工单编号。不记提示词、模型回复、工具参数和结果，也不记错误原文。
 - 缺省保留 14 天或 500 MB，先到哪个就从最旧的文件删起。两个值都能改。
-- 查询有两个入口，调同一个函数：`plc telemetry` 命令，和 Fairy 的只读工具 `query_telemetry`。
+- 查询有两个入口，调同一个函数：`plc telemetry` 命令，和 Lead 的只读工具 `query_telemetry`。
 
 核实时发现一点和任务说明的前提不一样：**pi 1.9.1 的 Lead 会话和 pi 执行者开箱都拿不到 pi-ai 的 `pi.ai.request` span**（第 2.2 节）。但会话事件里有同样的数据，所以 PLC 自己按 pi-ai 的字段名建 span，粒度仍然是每次模型调用。Claude Code 和 Codex 执行者不走 pi，只能记粗粒度的数据。
 
@@ -53,9 +53,9 @@ pi 1.9.1 的会话事件里已经有一次模型调用需要的全部数字：
 
 ### 2.4 三条路径对比
 
-结论：Fairy 回合和 pi 执行者能记到每次模型调用；Claude Code 和 Codex 执行者只能记到整次执行和工具调用的到达时间。
+结论：Lead 回合和 pi 执行者能记到每次模型调用；Claude Code 和 Codex 执行者只能记到整次执行和工具调用的到达时间。
 
-| 数据 | Fairy 回合 | pi 执行者、pi 核查员 | Claude Code 执行者 | Codex 执行者 |
+| 数据 | Lead 回合 | pi 执行者、pi 核查员 | Claude Code 执行者 | Codex 执行者 |
 | --- | --- | --- | --- | --- |
 | 怎么拿到 | 进程内 `session.subscribe`（`apps/daemon/src/server.ts:4054`） | 子进程 `pi --mode rpc`（`packages/runtime/src/pi.ts:262-264`），pi 把每个会话事件写到 stdout（`pi-coding-agent/dist/modes/rpc/rpc-mode.js:240-241`），daemon 在 `pi-events.ts` 里读 | 子进程 `claude --output-format stream-json`（`packages/runtime/src/claude.ts:651`） | 子进程 `codex exec --json`（`packages/runtime/src/codex.ts:482`） |
 | 每次模型调用一个 span | 有 | 有 | 没有 | 没有 |
@@ -67,7 +67,7 @@ pi 1.9.1 的会话事件里已经有一次模型调用需要的全部数字：
 | 整次执行的耗时和 token | 有 | 有 | 有：`result` 的 `duration_ms`、`duration_api_ms`、`num_turns`、`modelUsage`、`total_cost_usd`。PLC 现在只解析用量，耗时字段要新加 | 有 |
 | HTTP 状态码 | 没有 | 没有 | 没有 | 没有 |
 
-Fairy 在会话外还有两处模型调用：判断模型（`packages/lead/src/smart-model.ts:304`）和分块压缩（`packages/lead/src/compaction-chunks.ts:340`）。它们是 PLC 自己的调用点，PLC 在调用点外面包一个 span。
+Lead 在会话外还有两处模型调用：判断模型（`packages/lead/src/smart-model.ts:304`）和分块压缩（`packages/lead/src/compaction-chunks.ts:340`）。它们是 PLC 自己的调用点，PLC 在调用点外面包一个 span。
 
 HTTP 状态码只有扩展事件 `after_provider_response` 有（`extensions/types.d.ts:736`），RPC 输出里没有。第一版不记。以后需要时，可以在 PLC 给 pi 执行者加载的扩展里接这个事件。
 
@@ -78,7 +78,7 @@ HTTP 状态码只有扩展事件 `after_provider_response` 有（`extensions/typ
 ### 3.1 trace 的形状
 
 ```text
-plc.lead.turn                    一个 Fairy 回合（根）
+plc.lead.turn                    一个 Lead 回合（根）
 ├─ pi.ai.request                 一次模型调用
 │  └─ event: plc.retry           一次重试
 ├─ plc.tool                      一次工具调用
@@ -168,7 +168,7 @@ OTLP JSON 的规则照标准：`traceId` 是 32 位十六进制，`spanId` 是 1
 ### 4.3 写入
 
 - daemon 里只有一个写入者。trace 结束、采样决定保留以后，把整行追加到当天的文件。
-- 写盘失败不影响执行和 Fairy 回合。失败只记一个计数，`plc telemetry status` 显示它。
+- 写盘失败不影响执行和 Lead 回合。失败只记一个计数，`plc telemetry status` 显示它。
 - 进程退出时，内存里还没结束的 trace 按「未完成」写出（根 span 标 `plc.partial = true`），只写已经采样保留的和已经出错的。
 
 ## 5. 采样
@@ -183,7 +183,7 @@ OTLP JSON 的规则照标准：`traceId` 是 32 位十六进制，`spanId` 是 1
    - trace 里有慢的部分：`plc.sample.reason = slow`。
 4. 都不满足时丢掉。
 
-这里的「错误」是：模型调用 `stop = error`，执行失败，Fairy 回合失败。工具返回 `isError` 不算：工具出错很常见（例如 grep 没找到），算进去的话几乎每条 trace 都会被留下。
+这里的「错误」是：模型调用 `stop = error`，执行失败，Lead 回合失败。工具返回 `isError` 不算：工具出错很常见（例如 grep 没找到），算进去的话几乎每条 trace 都会被留下。
 
 「慢」按下面的阈值判断，任何一个超了就算：
 
@@ -191,14 +191,14 @@ OTLP JSON 的规则照标准：`traceId` 是 32 位十六进制，`spanId` 是 1
 | --- | --- |
 | 一次模型调用 | 60 秒 |
 | 一次工具调用 | 120 秒 |
-| 一个 Fairy 回合 | 120 秒 |
+| 一个 Lead 回合 | 120 秒 |
 | 一次执行 | 30 分钟 |
 
 ### 5.2 采样率
 
 | 类别 | 根 span | 缺省 |
 | --- | --- | --- |
-| Fairy 回合 | `plc.lead.turn` | 10% |
+| Lead 回合 | `plc.lead.turn` | 10% |
 | 执行者 | `plc.run`，role = executor | 10% |
 | 核查员 | `plc.run`，role = reviewer | 10% |
 
@@ -223,7 +223,7 @@ OTLP JSON 的规则照标准：`traceId` 是 32 位十六进制，`spanId` 是 1
 
 ### 7.1 一个函数，两个入口
 
-查询按 AGENTS.md 的「UI Actions」规则做：daemon 里一个查询函数，CLI 走 HTTP 路由调它，Fairy 走只读工具调它。
+查询按 AGENTS.md 的「UI Actions」规则做：daemon 里一个查询函数，CLI 走 HTTP 路由调它，Lead 走只读工具调它。
 
 - 函数只读 `telemetry/` 下的 JSONL 文件。先按文件名里的日期挑文件，再逐行读，按条件过滤。
 - 缺省只看最近 7 天。每次最多返回 50 行。
@@ -242,12 +242,12 @@ plc telemetry trace <traceId>
 plc telemetry status
 ```
 
-- `slowest`：最慢的模型调用（或工具调用）。每行写：耗时、模型或工具名、所属的 Fairy 回合或执行、工单号、`plc.timing`。
-- `tokens`：最费 token 的回合。Fairy 回合按回合加总；执行按执行里的每一轮模型调用加总（pi 执行者），Claude Code 和 Codex 按整次执行。每行写：input、output、缓存读、缓存写、成本。
+- `slowest`：最慢的模型调用（或工具调用）。每行写：耗时、模型或工具名、所属的 Lead 回合或执行、工单号、`plc.timing`。
+- `tokens`：最费 token 的回合。Lead 回合按回合加总；执行按执行里的每一轮模型调用加总（pi 执行者），Claude Code 和 Codex 按整次执行。每行写：input、output、缓存读、缓存写、成本。
 - `trace`：用 `@earendil-works/pi-telemetry/render` 的 `renderTrace()` 画一条 trace 的调用树。
 - `status`：总开关、三个采样率、慢阈值、保留设置、现在占多少 MB、有几天的文件、写盘失败的次数。
 
-### 7.3 Fairy 的只读工具
+### 7.3 Lead 的只读工具
 
 工具名 `query_telemetry`。参数：`query`（slowest、tokens、trace、status 之一），`run_id`，`ticket_id`，`since`，`kind`，`limit`（最多 50）。返回的内容和命令一样。
 
@@ -274,7 +274,7 @@ plc telemetry status
 ### 8.2 设置页和操作
 
 - 设置页加一节「诊断」，放总开关、三个采样率、四个慢阈值、两个保留值，以及 `status` 里的占用和天数。界面文字放进 `*.messages.ts`，中英两份（`docs/i18n.md`）；样式按 `docs/design/` 的规则。
-- 操作 `telemetry_settings.set`：页面路由和 Fairy 的 `perform_action` 调同一个定义。它是设置页的选项，所以 `changesRules: true`：Fairy 在自己的回合里可以改，读过外部内容的回合里被拒，返回确认卡。
+- 操作 `telemetry_settings.set`：页面路由和 Lead 的 `perform_action` 调同一个定义。它是设置页的选项，所以 `changesRules: true`：Lead 在自己的回合里可以改，读过外部内容的回合里被拒，返回确认卡。
 - 操作 `telemetry_settings.summary`：只读，给设置页和 `plc telemetry status` 用。
 
 ## 9. 实现步骤
@@ -282,7 +282,7 @@ plc telemetry status
 用户确认以后按下面的顺序做，每步自带测试：
 
 1. 写入器、采样、轮转和设置的存储。用假时钟和临时目录测：采样决定、错误和慢的 trace 一律保留、按天和按总量删文件、OTLP JSON 的格式。
-2. Fairy 回合：从 `session.subscribe` 建 span，包住判断模型和分块压缩的调用点。
+2. Lead 回合：从 `session.subscribe` 建 span，包住判断模型和分块压缩的调用点。
 3. pi 执行者和 pi 核查员：从 `pi-events.ts` 收到的 RPC 事件建 span，和第 2 步用同一个构建器。
 4. Claude Code 和 Codex 执行者：整次执行的 span，工具 span 标 `observed`；解析 Claude `result` 的耗时字段。
 5. 查询函数、HTTP 路由、`plc telemetry` 命令、`query_telemetry` 工具。
