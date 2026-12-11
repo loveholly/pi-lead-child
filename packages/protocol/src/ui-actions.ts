@@ -133,8 +133,9 @@ export const ActionPermissionSchema = Type.Union([
 //     The id is the ledger row of the raise (the activityId of ticket_budget.changed).
 //   standing_approvals  常设规则的清单（工单 #621、#634，standing-approvals.ts）：从一张确认卡建一条规则。编号只有 lead。
 //   standing_approval  一条常设规则：撤销、恢复（被熔断暂停以后）。编号是规则的编号。
+//   model_family  一家模型（工单 #647）：停用、启用。编号是家族（gpt、claude、gemini……，runtime 的 model-family.ts）。
 export const UI_ACTION_TARGET_TYPES = [
-  "runtime", "device", "approval", "decision", "channel_card", "channel_conversation", "channel_policy", "channel_handbook", "lead_model", "lead_context",
+  "runtime", "model_family", "device", "approval", "decision", "channel_card", "channel_conversation", "channel_policy", "channel_handbook", "lead_model", "lead_context",
   "reminder", "workspace", "milestone", "rule_change", "lead_queue", "timer", "timer_request", "follow_up", "reply_style",
   "model_settings", "memory_settings", "core_memory", "core_memory_change", "memory_fact", "setup_hint",
   "widget_board", "widget", "channel_connection", "channel_subscriptions", "connections", "connection", "skills", "skill", "host_bypass",
@@ -163,6 +164,13 @@ const CardOnly = StrictObject(CardVersion);
 export const UI_ACTION_INPUT_SCHEMAS = {
   runtime: {
     // 停用：派发、选核查员、选型建议和自动换人都跳过它。
+    disable: Empty,
+    // 启用。
+    enable: Empty,
+  },
+  // 一家模型（工单 #647，runtime 的 model-family.ts）：编号是家族（gpt、claude、gemini……）。
+  model_family: {
+    // 停用：自动选模型的入口（代查、派发、核查员、选型建议、后台模型）都跳过这一家，经别的 runtime 或代理的也一样。
     disable: Empty,
     // 启用。
     enable: Empty,

@@ -12,7 +12,7 @@ export function agentTaskConnections(hub: Pick<ConnectionHub, "searchTools" | "c
       inputSchema: tool.inputSchema, ...(tool.allowedBy ? { allowedBy: tool.allowedBy } : {}),
     })),
     call: (runId, input, signal) => hub.callTool(input.connection, input.tool, input.arguments, {
-      role: "executor", runId, ...(signal ? { signal } : {}),
+      role: "executor", runId, ...(signal ? { signal } : {}), ...(input.maxChars ? { maxChars: input.maxChars } : {}),
     }),
     grant: (runId) => {
       const record = getRunGrant(db, runId);

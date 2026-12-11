@@ -10,6 +10,7 @@ import type { Run, RuntimeId, TypedFailure } from "@pi-lead-child/core";
 import { piAdapter, type PiRuntimeOptions } from "./pi.js";
 import { codexAdapter, type CodexRuntimeOptions } from "./codex.js";
 import { claudeAdapter, type ClaudeRuntimeOptions } from "./claude.js";
+import { runModelFamilyBlock, runtimeBlockedByModelFamily } from "./model-family.js";
 import {
   classifyHostFailure, matchProviderFailure, residualFailureCode, storedFailure, typedFailure,
   type FailureEvidence,
@@ -124,8 +125,16 @@ export function pickAgentTaskRuntime(
       reasons.push(runtimeDisabledReason(runtime));
       continue;
     }
+    // 用户停用的模型家族（model-family.ts，工单 #647）：Claude Code 只跑 Claude；pi 的模型由进程内会话的工厂选，
+    // 工厂按同一份名单跳过停用的家族（lead 的 lookup/session.ts）。
+    const model = runtime === claudeAdapter.id ? input.model ?? AGENT_TASK_CLAUDE_DEFAULTS.model : null;
+    const blocked = runtime === claudeAdapter.id ? runModelFamilyBlock(runtime, model, env) : runtimeBlockedByModelFamily(runtime, env);
+    if (blocked) {
+      reasons.push(blocked);
+      continue;
+    }
     return runtime === claudeAdapter.id
-      ? { runtime, model: input.model ?? AGENT_TASK_CLAUDE_DEFAULTS.model, effort: input.effort ?? AGENT_TASK_CLAUDE_DEFAULTS.effort }
+      ? { runtime, model, effort: input.effort ?? AGENT_TASK_CLAUDE_DEFAULTS.effort }
       : { runtime, model: null, effort: null };
   }
   throw new AgentTaskRuntimeUnavailableError(reasons);

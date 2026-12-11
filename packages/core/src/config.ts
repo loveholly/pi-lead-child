@@ -286,7 +286,12 @@ export interface PlcConfigFile {
   // 执行器（设置页「执行器」，2026-10-19）：disabled 是停用的 runtime id。daemon 启动时和设置改了以后
   // 把它写进 PLC_DISABLED_RUNTIMES（apps/daemon 的 runtime-settings.ts），内核从环境变量读。手改这里要重启 daemon。
   // disabledBy（2026-10-22，Lead 也能停用）：谁停用的、为什么、什么时候。没有这一项的停用当作用户停用的。
-  runtimes?: { disabled?: string[]; disabledBy?: Record<string, RuntimeDisabledBy> };
+  // disabledModelFamilies（工单 #647）：停用的模型家族（gpt、claude……，runtime 的 model-family.ts），写进
+  // PLC_DISABLED_MODEL_FAMILIES。disabledModelFamiliesBy 和 disabledBy 一样记谁停用的。
+  runtimes?: {
+    disabled?: string[]; disabledBy?: Record<string, RuntimeDisabledBy>;
+    disabledModelFamilies?: string[]; disabledModelFamiliesBy?: Record<string, RuntimeDisabledBy>;
+  };
   // 外部通道。daemon 启动时读一次，改了要重启 daemon。
   channels?: PlcChannelsConfig;
 }

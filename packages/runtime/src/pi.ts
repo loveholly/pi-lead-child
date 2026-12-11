@@ -533,7 +533,7 @@ export function piDefaultModel(env: RuntimeEnv = process.env): string | undefine
 // pi 的目录：`pi --list-models` 列出它的 provider 配置下可用的 provider/model 和是否支持 thinking，
 // `pi --help` 的 --thinking 说明列出档位（pi 1.1.0）。不调用 pi auth：那组命令会打印凭据。
 // pi 的 agent 目录（PI_CODING_AGENT_DIR，默认 ~/.pi/agent）里的 settings.json：只读默认模型那两项。
-function piSettingsDefault(env: RuntimeEnv | undefined): string | null {
+export function piSettingsDefault(env: RuntimeEnv | undefined): string | null {
   const dir = env?.PI_CODING_AGENT_DIR?.trim() || process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent");
   try {
     return parsePiSettingsDefault(readFileSync(join(dir, "settings.json"), "utf8"));

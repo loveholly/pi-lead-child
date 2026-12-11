@@ -17,7 +17,7 @@ import type { Actor, Item, RuntimeId } from "@pi-lead-child/core";
 import type { Db, ReviewerChooser, RuntimeIncident } from "@pi-lead-child/store";
 import { addActivity, getItem, getReviewerSetting, runtimeIncidentTitle, unavailableIncident } from "@pi-lead-child/store";
 import {
-  defaultRuntimeProfile, isRuntimeDisabled, isRuntimeId, reviewRuntimeOrder, runtimeDisabledReason, runtimeDisplayName,
+  defaultRuntimeProfile, isRuntimeDisabled, isRuntimeId, reviewRuntimeOrder, runModelFamilyBlock, runtimeDisabledReason, runtimeDisplayName,
   type RuntimeEnv, type RuntimeProfile,
 } from "@pi-lead-child/runtime";
 import { runModelFor } from "./run-choice.js";
@@ -55,6 +55,9 @@ export function reviewerUnavailableReason(
 ): string | null {
   const env = options.env ?? process.env;
   if (isRuntimeDisabled(runtime, env)) return runtimeDisabledReason(runtime);
+  // 用户停用的模型家族（runtime 的 model-family.ts，工单 #647）：核查员的模型（没指定时是这个 runtime 的缺省）属于停用的一家。
+  const familyBlock = runModelFamilyBlock(runtime, options.model === undefined ? reviewerModel(runtime) : options.model, env);
+  if (familyBlock) return familyBlock;
   if (!db) return null;
   let profile: RuntimeProfile;
   try {
@@ -81,6 +84,11 @@ export function reviewerOptions(db: Db | null, options: ReviewerChoiceOptions = 
   });
 }
 
+// 用户的决定挡住了这个 runtime 当核查员：停用了它，或者它的缺省模型属于停用的模型家族。
+function userBlocked(runtime: RuntimeId, env: RuntimeEnv): boolean {
+  return isRuntimeDisabled(runtime, env) || runModelFamilyBlock(runtime, reviewerModel(runtime), env) !== null;
+}
+
 // 选一个核查员：第一个能用的；都不能用时第一个没停用的；都停用了时第一个。
 // 给了 avoid（执行者的 runtime，D3）时，每一档里先找和它不同的，没有再用它。
 // 配置里点名的核查员（PLC_REVIEW_RUNTIME）是明确的选择，先于「避开执行者」：它在这一档里就用它。
@@ -99,7 +107,7 @@ export function pickReviewRuntime(
     ?? all.find((option) => ok(option) && option.runtime !== options.avoid)
     ?? all.find(ok);
   return (first((option) => option.available)
-    ?? first((option) => !isRuntimeDisabled(option.runtime, env))
+    ?? first((option) => !userBlocked(option.runtime, env))
     ?? all[0]!).runtime;
 }
 
@@ -154,7 +162,10 @@ export function itemReviewer(db: Db, itemId: number, options: ReviewerChoiceOpti
   const replaced = { runtime: setting.runtime, model: setting.model, reason: unusable };
   if (setting.model && reviewerUnavailableReason(db, setting.runtime, options) === null) return chosen(null, null, replaced);
   const others = reviewerOptions(db, options).filter((option) => option.runtime !== setting.runtime);
-  if (!isRuntimeDisabled(setting.runtime, options.env ?? process.env) && !others.some((option) => option.available)) {
+  const env = options.env ?? process.env;
+  const byUser = isRuntimeDisabled(setting.runtime, env)
+    || runModelFamilyBlock(setting.runtime, setting.model ?? reviewerModel(setting.runtime), env) !== null;
+  if (!byUser && !others.some((option) => option.available)) {
     return chosen(setting.model, setting.effort, null);
   }
   return system([setting.runtime], replaced);

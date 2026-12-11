@@ -1544,7 +1544,8 @@ export class ConnectionHub {
   // 它只能收窄：带清单的 Run 还要过库里的清单。
   async callTool(
     key: string, toolName: string, args: Record<string, unknown>,
-    options: { role: ConnectionRole; confirmed?: boolean; signal?: AbortSignal; runId?: number | null; grant?: RunGrant },
+    // maxChars：结果最多留多少字（缺省 6 万）。代查的子 agent 要分段读完大的结果（例如大 PR 的 diff，工单 #647），给得更大。
+    options: { role: ConnectionRole; confirmed?: boolean; signal?: AbortSignal; runId?: number | null; grant?: RunGrant; maxChars?: number },
   ): Promise<ConnectionCallResult> {
     const grant = options.runId ? getRunGrant(this.#db, options.runId) : null;
     if (options.grant) this.#checkCallerGrant(options.grant, key, toolName, args);
@@ -1564,7 +1565,7 @@ export class ConnectionHub {
     const context = this.#callContext(row, key, tool, args, options, null);
     const problem = await this.#guardProblem(context);
     if (problem) throw new ConnectionError("forbidden", `plc 的 ${row.label} 守卫拒绝了这次调用：${problem}`, key, GUARD_REFUSAL_NEXT);
-    const result = await this.#invoke(row, tool, args, options.signal);
+    const result = await this.#invoke(row, tool, args, options.signal, options.maxChars);
     return { text: result.text, truncated: result.truncated, isError: result.isError };
   }
 
@@ -1583,7 +1584,7 @@ export class ConnectionHub {
   // 带清单的 Run 的一次调用：清单 → 硬性底线 → 守卫 → 调用 → 记账。每一步拒绝都记一条审计。
   async #callGranted(
     record: RunGrantRecord, key: string, toolName: string, args: Record<string, unknown>,
-    options: { role: ConnectionRole; signal?: AbortSignal; runId?: number | null },
+    options: { role: ConnectionRole; signal?: AbortSignal; runId?: number | null; maxChars?: number },
   ): Promise<ConnectionCallResult> {
     const { runId, itemId, grant } = record;
     const ledger = this.runReads(runId);
@@ -1639,7 +1640,7 @@ export class ConnectionHub {
     const callId = audit({ access, decision: "allowed", ruleId: rule.id, target });
     let result: ConnectionCallResult;
     try {
-      result = await this.#invoke(row, tool, args, options.signal);
+      result = await this.#invoke(row, tool, args, options.signal, options.maxChars);
     } catch (error) {
       settleRunToolCall(this.#db, callId, { outcome: "failed", reason: error instanceof Error ? error.message : String(error) });
       throw error;
@@ -1697,11 +1698,13 @@ export class ConnectionHub {
     }
   }
 
-  async #invoke(row: ConnectionRow, tool: CachedTool, args: Record<string, unknown>, signal?: AbortSignal): Promise<ConnectionCallResult> {
+  async #invoke(
+    row: ConnectionRow, tool: CachedTool, args: Record<string, unknown>, signal?: AbortSignal, maxChars?: number,
+  ): Promise<ConnectionCallResult> {
     const started = this.#now();
     try {
       const result = await this.#withAuthRetry(row.id, () => this.#client(row.id).callTool(tool.name, args, signal));
-      const { text, truncated } = contentText(result);
+      const { text, truncated } = contentText(result, maxChars);
       updateConnection(this.#db, row.id, { last_used_at: iso(this.#now()), last_ok_at: iso(this.#now()) });
       addConnectionEvent(this.#db, row.id, "tool_called", `${tool.name} ${tool.readOnly ? "read" : "write"} ${result.isError ? "error" : "ok"} ${this.#now() - started}ms`);
       return { text, truncated, isError: result.isError };

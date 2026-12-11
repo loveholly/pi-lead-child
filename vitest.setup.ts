@@ -37,6 +37,8 @@ delete process.env.PLC_SOL_PI_ENTRY;
 // 同理，用户在设置里停用的 runtime（PLC_DISABLED_RUNTIMES）会被 plc 的执行器继承。测试不能跟着用户的开关变：
 // 设了 codex 以后，runtime-disabled.test.ts 有两条失败（2026-10-19 发布评审）。要它的测试自己用 vi.stubEnv 设置。
 delete process.env.PLC_DISABLED_RUNTIMES;
+// 停用的模型家族（PLC_DISABLED_MODEL_FAMILIES，工单 #647）也一样：用户停用了 GPT 时，选核查员、选型建议的测试会跟着变。
+delete process.env.PLC_DISABLED_MODEL_FAMILIES;
 // 测试里的后台删除用 utility 的 I/O 优先级（core 的 host-jobs.ts）。缺省的 taskpolicy -b 在机器忙的时候很慢：
 // 并发跑测试文件时，一个后台删除拖过了测试文件的结束，文件结束时删临时目录的这一步超时（2026-11-09）。
 // 要测缺省优先级的测试（core 的 host-jobs.test.ts）自己去掉它。

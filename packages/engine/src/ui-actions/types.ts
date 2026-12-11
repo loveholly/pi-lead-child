@@ -49,6 +49,23 @@ export interface RuntimeSwitchService {
   // 这个执行器是谁停用的。没停用、或者来历不明时为 null（按用户停用的处理）。
   disabledBy(runtime: RuntimeId): RuntimeDisabledBy | null;
   update(request: RuntimeSettingsRequest, by: RuntimeSwitchBy): Promise<RuntimeSettingsDto>;
+  // 停用的模型家族（工单 #647，runtime 的 model-family.ts）。没有时操作报「还没有启动」。
+  modelFamilies?(): ModelFamilyEntry[];
+  updateModelFamily?(request: ModelFamilySwitchRequest, by: RuntimeSwitchBy): Promise<ModelFamilyEntry[]>;
+}
+
+// 一家模型的开关（工单 #647）。
+export interface ModelFamilyEntry {
+  id: string;
+  label: string;
+  enabled: boolean;
+  // 谁停用的。没停用、或者来历不明时为 null（按用户停用的处理）。
+  disabledBy: RuntimeDisabledBy | null;
+}
+
+export interface ModelFamilySwitchRequest {
+  family: string;
+  enabled: boolean;
 }
 
 // 操作层要的服务。它们在 daemon 里建（engine 不 import daemon），由两个入口各自交进来，是同一个对象。

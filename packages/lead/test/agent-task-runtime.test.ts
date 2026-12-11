@@ -240,6 +240,58 @@ describe("the agent task runtime", () => {
     expect(outcome.error).toBe("子 agent 的回复写到了输出上限，接着做了 2 次还是没交结果");
   });
 
+  // 工单 #647：评审一个大 PR 的子 agent 跑满时长上限被停掉，什么都没交回去。现在到点先停下这一回合，再给一回合只交已有进展。
+  function slowConnections(h: ConnectionHub) {
+    const real = agentTaskConnections(h, db);
+    return {
+      ...real,
+      // 读一个很大的 diff：一直读不完，直到被停下。
+      call: (_runId: number, _input: unknown, signal?: AbortSignal) => new Promise<never>((_resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("never aborted")), 10_000);
+        signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")); }, { once: true });
+      }),
+    };
+  }
+
+  it("hands back the progress so far when the time limit hits, in one last round", async () => {
+    const h = await hub();
+    const { itemId, runId } = grantedRun("approve", { pullRequest: PR });
+    const wrapUp: string[] = [];
+    const { factory } = fauxFactory([
+      call("github", "get_pull_request_diff", { owner: "Acme", repo: "x", pullNumber: 101 }),
+      (context) => {
+        const last = context.messages.at(-1) as { role: string; content: unknown };
+        wrapUp.push(typeof last.content === "string" ? last.content : JSON.stringify(last.content));
+        return fauxAssistantMessage([fauxToolCall("submit_result", {
+          found: "partial", answer: "diff 太大，只看完了前半", sources: [], checked: [], caveats: ["后半没看"], replyDraft: "draft",
+        } as never)], { stopReason: "toolUse" });
+      },
+      fauxAssistantMessage("交了"),
+    ]);
+    const runtime = createAgentTaskRuntime({
+      intent: "approve", ownerName: "Leo", connections: slowConnections(h), sessionFactory: factory, maxDurationMs: 300,
+    });
+    const { exit, outcome } = await runToEnd(runtime, runId, itemId);
+    expect(wrapUp).toEqual([expect.stringContaining("时间到了")]);
+    expect(exit).toMatchObject({ ok: true });
+    expect(outcome).toMatchObject({ error: null, result: expect.objectContaining({ found: "partial", caveats: ["后半没看"] }) });
+  });
+
+  it("fails on the time limit when the last round does not submit either", async () => {
+    const h = await hub();
+    const { itemId, runId } = grantedRun("approve", { pullRequest: PR });
+    const { factory } = fauxFactory([
+      call("github", "get_pull_request_diff", { owner: "Acme", repo: "x", pullNumber: 101 }),
+      fauxAssistantMessage("我还想再看看"),
+    ]);
+    const runtime = createAgentTaskRuntime({
+      intent: "approve", ownerName: "Leo", connections: slowConnections(h), sessionFactory: factory, maxDurationMs: 300,
+    });
+    const { exit, outcome } = await runToEnd(runtime, runId, itemId);
+    expect(exit).toMatchObject({ ok: false, errorCode: "agent_task_limit" });
+    expect(outcome.error).toMatch(/时长上限/);
+  });
+
   // 代回复风格（2026-10-28）：子 agent 的草稿信心够时由系统自动代发，所以它也要按用户的风格写。
   it("gives the sub-agent the user's reply style for its reply draft, and nothing when it is empty", async () => {
     const h = await hub();

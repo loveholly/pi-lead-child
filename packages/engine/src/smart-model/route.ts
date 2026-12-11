@@ -9,9 +9,12 @@
 // runtime 的名字、模型和能力全部来自目录数据（runtime-catalog、model-catalog），这里不写任何 runtime 的名字。
 import type { RuntimeId } from "@pi-lead-child/core";
 import { redactAndCap } from "@pi-lead-child/protocol";
-import { findRuntimeAdapter, runtimeDisabledReason } from "@pi-lead-child/runtime";
+import {
+  findRuntimeAdapter, isModelFamilyDisabled, isRuntimeDisabled, modelFamilyDisabledReason, modelFamilyOf, runtimeBlockedByModelFamily,
+  runtimeDisabledReason,
+} from "@pi-lead-child/runtime";
 import { ModelChoiceError, validateModelChoice, type ModelCatalog } from "../model-catalog.js";
-import { catalogEntryDisabled, type RuntimeCatalog } from "../runtime-catalog.js";
+import type { RuntimeCatalog } from "../runtime-catalog.js";
 import { errorText } from "./deadline.js";
 import { LLM_BACKEND } from "./llm.js";
 import { SMART_MODEL_LIMITS } from "./questions.js";
@@ -95,8 +98,10 @@ export function routeCandidates(input: RouteCandidatesInput): { candidates: Rout
       excluded.push({ runtime: entry.id, reason: entry.reason ?? "executable not found" });
       continue;
     }
-    if (catalogEntryDisabled(entry)) {
-      excluded.push({ runtime: entry.id, reason: runtimeDisabledReason(entry.id) });
+    // 停用的模型家族（工单 #647）：只能跑这一家的 runtime 整个排除；pi 按每个模型排除，别家的模型照样进候选。
+    const familyBlock = runtimeBlockedByModelFamily(entry.id);
+    if (isRuntimeDisabled(entry.id) || entry.disabled === true || familyBlock) {
+      excluded.push({ runtime: entry.id, reason: familyBlock && !isRuntimeDisabled(entry.id) && entry.disabled !== true ? familyBlock : runtimeDisabledReason(entry.id) });
       continue;
     }
     const runtimeReason = verdictReason(input.runtimeUnavailable?.(entry.id) ?? null, "unavailable in the runtime health ledger");
@@ -109,6 +114,11 @@ export function routeCandidates(input: RouteCandidatesInput): { candidates: Rout
     const models: string[] = [];
     for (const model of listed.filter((value, index, all) => all.indexOf(value) === index)) {
       if (model.length > SMART_MODEL_LIMITS.maxOptionChars - entry.id.length - 1) continue;
+      const family = modelFamilyOf(model);
+      if (family && isModelFamilyDisabled(model)) {
+        excluded.push({ runtime: entry.id, model, reason: modelFamilyDisabledReason(family) });
+        continue;
+      }
       const modelReason = verdictReason(input.modelUnavailable?.(entry.id, model) ?? null, "unavailable in the runtime health ledger");
       if (modelReason) {
         excluded.push({ runtime: entry.id, model, reason: modelReason });
@@ -117,7 +127,7 @@ export function routeCandidates(input: RouteCandidatesInput): { candidates: Rout
       if (models.length < MODELS_PER_RUNTIME) models.push(model);
     }
     if (listed.length > 0 && models.length === 0) {
-      excluded.push({ runtime: entry.id, reason: "every listed model is unavailable in the runtime health ledger" });
+      excluded.push({ runtime: entry.id, reason: "every listed model is unavailable (runtime health ledger or a disabled model family)" });
       continue;
     }
     candidates.push({ runtime: entry.id, models });
