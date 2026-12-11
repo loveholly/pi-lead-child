@@ -87,6 +87,7 @@ export * from "./signal-sources.js";
 export * from "./agenda-feeds.js";
 export * from "./busy-placement.js";
 export * from "./wake-pace.js";
+export * from "./telemetry-settings.js";
 export * from "./lead-shadow.js";
 export * from "./shadow-conversations.js";
 export * from "./standing-approvals.js";

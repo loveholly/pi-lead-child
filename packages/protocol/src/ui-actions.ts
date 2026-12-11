@@ -39,6 +39,7 @@ import {
 } from "./topics.ts";
 import { SetBusyPlacementRequestSchema } from "./busy-placement.ts";
 import { SetWakePaceRequestSchema } from "./wake-pace.ts";
+import { SetTelemetrySettingsRequestSchema, TelemetryQueryRequestSchema } from "./telemetry.ts";
 import { SetAutoBudgetRequestSchema } from "./auto-budget.ts";
 import { SetLeadShadowRequestSchema } from "./lead-shadow.ts";
 import { SetBackgroundModelRequestSchema } from "./background-model.ts";
@@ -120,6 +121,10 @@ export const ActionPermissionSchema = Type.Union([
 //     auto-budget.ts). Written to config.json, applied at once. The id is always "lead".
 //   lead_shadow  The background shadow: mode, model, sources and gather window (user 2026-11-19, lead-shadow.ts). The id is always "lead".
 //   background_model  The model that background work uses (user 2026-11-20, background-model.ts). The id is always "lead".
+//   telemetry_settings  Local telemetry: switch, sample rates, slow thresholds, retention (docs/telemetry-design.md,
+//     telemetry.ts). The id is always "lead".
+//   telemetry  The local telemetry files: query them (slowest calls, turns that used the most tokens, one trace, status).
+//     The id is always "lead".
 //   signal_sources  信号源的清单（用户 2026-11-12，signal-sources.ts）：通过对话把一个连接接进事件体系。建、试跑。编号只有 signals。
 //   signal_source  一个信号源：改（规则、策略、间隔、命令）、暂停、恢复、马上跑一次、删。编号是信号源的名字。
 //   agenda_feeds  External agenda feeds (agenda-feeds.ts): create one. The id is always "agenda".
@@ -143,6 +148,7 @@ export const UI_ACTION_TARGET_TYPES = [
   "review_attempt",
   "budget_raise",
   "standing_approvals", "standing_approval",
+  "telemetry_settings", "telemetry",
 ] as const;
 export type UiActionTargetType = typeof UI_ACTION_TARGET_TYPES[number];
 
@@ -476,6 +482,17 @@ export const UI_ACTION_INPUT_SCHEMAS = {
     // The background shadow: mode (off, shadow, on), model (null: the main session's), sources, gather window in seconds.
     // Changes rules: not in a turn that read external content.
     set: SetLeadShadowRequestSchema,
+  },
+  telemetry_settings: {
+    // Only the fields to change: switch, sample rates (whole percent), slow thresholds (ms), retention (days, MB).
+    // Changes rules: not in a turn that read external content.
+    set: SetTelemetrySettingsRequestSchema,
+    // The settings and what is on disk now. Read-only.
+    summary: Empty,
+  },
+  telemetry: {
+    // Slowest calls, turns that used the most tokens, one trace as a call tree, or status. Read-only.
+    query: TelemetryQueryRequestSchema,
   },
   background_model: {
     // The model for background work: provider/id, or null (automatic: the first cheap model). Not a rule change.

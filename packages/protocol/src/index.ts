@@ -1348,6 +1348,7 @@ export * from "./auto-budget.ts";
 export * from "./lead-shadow.ts";
 export * from "./topics.ts";
 export * from "./background-model.ts";
+export * from "./telemetry.ts";
 export * from "./host-commands.ts";
 export * from "./delivery.ts";
 export * from "./delivery-snapshots.ts";
