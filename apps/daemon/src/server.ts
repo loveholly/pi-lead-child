@@ -3159,6 +3159,9 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     },
     isDestructiveTool: (key, tool) => connections.isDestructiveTool(key, tool),
   };
+  // 同一个服务器的重复连接合并成一行（工单 #658）。可以重复调用：没有重复时什么都不做。
+  const mergedConnections = connections.mergeDuplicateConnections();
+  if (mergedConnections.length) log(`[connections] merged duplicates: ${mergedConnections.map((m) => `${m.from} → ${m.into}`).join(", ")}`);
   if (opts.relaxConnectionWrites) {
     const relaxed = connections.relaxWritePolicyOnce();
     if (relaxed.length) log(`[connections] switched to direct writes: ${relaxed.join(", ")}`);

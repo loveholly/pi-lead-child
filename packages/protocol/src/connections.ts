@@ -288,3 +288,21 @@ export const ResolveConnectionConfirmationRequestSchema = StrictObject({ approve
 
 // 连接状态变了以后，网关推一条 snapshot.required，payload 是这个。客户端据此重取 /v1/connections。
 export const CONNECTIONS_SNAPSHOT_RESOURCE = "connections";
+
+/**
+ * 同一个授权服务器（issuer）下的几个连接合成一组时用的 key（工单 #658）：issuer-<16 位十六进制>。
+ * 授权失效的说明和等待挂在 connection:<这个 key> 上，组里全部恢复以后等待才了结（store 的 recordConnectionStatusChanged）。
+ * companion 也读这个文件，所以不用 node:crypto：用两轮 FNV-1a，只用来分组，不用于安全。
+ */
+export function connectionIssuerGroupKey(issuer: string): string {
+  const text = issuer.trim().replace(/\/+$/, "").toLowerCase();
+  const round = (seed: number) => {
+    let hash = seed >>> 0;
+    for (let index = 0; index < text.length; index += 1) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash.toString(16).padStart(8, "0");
+  };
+  return `issuer-${round(0x811c9dc5)}${round(0x01000193)}`;
+}

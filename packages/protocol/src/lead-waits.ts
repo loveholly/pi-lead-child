@@ -167,7 +167,8 @@ export function eventEndsLeadWait(event: LeadWaitEventLike): boolean {
 }
 
 /**
- * 这条事件碰到了哪些对象（等待按这些键匹配）：它自己的对象键，加上它挂的工单（payload.itemId、主人操作的 target.ticketId）。
+ * 这条事件碰到了哪些对象（等待按这些键匹配）：它自己的对象键，加上它挂的工单（payload.itemId、主人操作的 target.ticketId），
+ * 和连接合并前的旧 key（payload.aliasKeys）。
  * 例如对工单 #98 的一条审批做了处理，等工单 #98 的等待也了结。
  */
 export function leadWaitKeysOf(event: Pick<LeadWaitEventLike, "entityKey" | "payload">): string[] {
@@ -178,6 +179,12 @@ export function leadWaitKeysOf(event: Pick<LeadWaitEventLike, "entityKey" | "pay
   if (target && typeof target === "object") {
     const ticketId = positiveId((target as { ticketId?: unknown }).ticketId);
     if (ticketId !== null) keys.add(`ticket:${ticketId}`);
+  }
+  // 连接的旧 key（工单 #658）：重复的连接合并以后，等旧 key 的等待也由这个连接的状态变化了结。
+  if (event.entityKey.startsWith("connection:") && Array.isArray(event.payload.aliasKeys)) {
+    for (const alias of event.payload.aliasKeys.slice(0, 20)) {
+      if (typeof alias === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(alias)) keys.add(`connection:${alias}`);
+    }
   }
   return [...keys];
 }
