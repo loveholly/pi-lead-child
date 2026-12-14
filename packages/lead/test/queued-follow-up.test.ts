@@ -4,11 +4,11 @@
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { liveChildren } from "@pi-lead-child/engine";
+import { automaticReviewRequest, createDispatcher, liveChildren } from "@pi-lead-child/engine";
 import type { AgentRuntime, RuntimeEvent, RuntimeHandle, RuntimeStartRequest } from "@pi-lead-child/runtime";
 import { RuntimeRegistry } from "@pi-lead-child/runtime";
-import { createItem, createRun, getRun, listActivities, openDb, transition, updateRun, type Db } from "@pi-lead-child/store";
-import { createLeadTools, runningChildren, spawnItemChild, type LeadDeps } from "../src/tools.js";
+import { createItem, createRun, getItem, getRun, listActivities, listInbox, listRuns, openDb, transition, updateRun, type Db } from "@pi-lead-child/store";
+import { createLeadTools, deliverQueuedFollowUps, runningChildren, spawnItemChild, type LeadDeps } from "../src/tools.js";
 
 // 像 Claude Code：执行中不能插话；第一次的 Run 等 release() 才结束。
 class GatedRuntime implements AgentRuntime {
@@ -76,6 +76,78 @@ describe("an instruction for a child that cannot be steered", () => {
     expect(delivered).toHaveLength(1);
     await vi.waitFor(() => expect(runningChildren().has(itemId)).toBe(false), { timeout: 10_000 });
   }, 30_000);
+});
+
+// 工单 #657：执行者在跑时 Lead 排了一条返工意见（needs_changes=true）。这一轮交付后工单转到 review，系统把排着的指令
+// 当成只读对话发出，执行者想动手被 `executor run requires stage in {ready, active, blocked}` 拒绝，指令丢了；
+// 同时自动核查去核查不含这些修改的交付。现在投递时工单在 review 就走返工：指令成为返工意见，排着的核查撤掉。
+// 这里用一个不能插话的 live 条目代替真的执行者：真的执行者要开 unix socket，有的沙箱不让开。
+describe("a queued instruction that needs changes, when the turn delivers to review", () => {
+  async function queueDuringTurn(after: "review" | "done"): Promise<{ itemId: number; reviewRequestId: number | null }> {
+    const itemId = createItem(db, { title: "修列表筛选", brief: "b", createdBy: "lead", runtime: "claude" });
+    transition(db, { itemId, to: "active", actor: "system", reason: "start" });
+    const runId = createRun(db, { itemId, runtime: "claude" });
+    updateRun(db, runId, { state: "running", externalSessionId: "session-exec" });
+    liveChildren().set(itemId, { runId, streaming: true });
+    try {
+      const queued = JSON.parse((await tool("continue_ticket_agent").execute("t", {
+        ticket_id: itemId, instruction: "空列表时也要显示筛选条", needs_changes: true,
+      })).content[0].text);
+      expect(queued).toMatchObject({ mode: "queued", runId });
+    } finally {
+      liveChildren().delete(itemId);
+    }
+    // 这一轮交付：工单转到 review，Run 收尾时系统排了自动核查。
+    transition(db, { itemId, to: "review", actor: "child", reason: "delivered" });
+    updateRun(db, runId, { state: "finished", endedAt: true });
+    let reviewRequestId: number | null = null;
+    if (after === "review") reviewRequestId = createDispatcher(db).request(automaticReviewRequest(itemId, runId, "claude"));
+    else transition(db, { itemId, to: "done", actor: "lead", reason: "accepted" });
+    // 这一轮结束：trackChild 在这时投递排着的指令。
+    deliverQueuedFollowUps(deps, itemId, true);
+    return { itemId, reviewRequestId };
+  }
+
+  it("sends the ticket back to rework with the instruction, and withdraws the pending review", async () => {
+    const { itemId, reviewRequestId } = await queueDuringTurn("review");
+
+    expect(getItem(db, itemId)!.stage).toBe("active");
+    // 没有起只读对话。
+    expect(runtime.requests).toHaveLength(0);
+    expect(listRuns(db, itemId).filter((run) => run.purpose === "conversation")).toHaveLength(0);
+    // 指令成为返工意见，派给执行者，续接这次交付。
+    const payloads = listActivities(db, itemId).map((row) => JSON.parse(row.payload));
+    const rework = payloads.find((p) => p.decision === "rework_dispatch_requested");
+    expect(rework?.reason).toContain("空列表时也要显示筛选条");
+    const executorRequest = db.prepare("SELECT role, state, instruction FROM dispatch_requests WHERE id=?").get(rework.dispatchRequestId) as {
+      role: string; state: string; instruction: string;
+    };
+    expect(executorRequest).toMatchObject({ role: "executor", state: "pending" });
+    expect(executorRequest.instruction).toContain("空列表时也要显示筛选条");
+    expect(getItem(db, itemId)!.body).toContain("空列表时也要显示筛选条");
+    // 还没开始的核查撤掉了。
+    const review = db.prepare("SELECT state FROM dispatch_requests WHERE id=?").get(reviewRequestId) as { state: string };
+    expect(review.state).not.toBe("pending");
+    // 排着的指令记为已处理：下一轮结束时不会再发一次。
+    expect(payloads.filter((p) => p.decision === "agent_followup_delivered")).toHaveLength(1);
+    deliverQueuedFollowUps(deps, itemId, true);
+    expect(listActivities(db, itemId).map((row) => JSON.parse(row.payload)).filter((p) => p.decision === "rework_dispatch_requested")).toHaveLength(1);
+  });
+
+  it("fails loudly and wakes Lead when the ticket can no longer run an executor", async () => {
+    const { itemId } = await queueDuringTurn("done");
+
+    expect(runtime.requests).toHaveLength(0);
+    expect(listRuns(db, itemId).filter((run) => run.purpose === "conversation")).toHaveLength(0);
+    expect(getItem(db, itemId)!.stage).toBe("done");
+    const inbox = listInbox(db, {}).filter((row) => row.item_id === itemId);
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]!.summary).toContain("空列表时也要显示筛选条");
+    expect(JSON.parse(inbox[0]!.payload)).toMatchObject({ kind: "agent_followup_failed", wakeLead: true });
+    // 记为已处理：之后不会每一轮结束时再报一次。
+    deliverQueuedFollowUps(deps, itemId, true);
+    expect(listInbox(db, {}).filter((row) => row.item_id === itemId)).toHaveLength(1);
+  });
 });
 
 // 2026-10-29 用户截图：Lead「找不到执行者的临时目录（它的 $TMPDIR 和我的不同）……那『半个小时』是我估的」。
