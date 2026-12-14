@@ -139,6 +139,21 @@ function recordMerged(
 }
 
 /**
+ * 把一行还没交给 Lead 的 attention 说明（pending）换成最新的全貌：摘要和 payload 一起换，不另起一行，不追加合并记录（工单 #658）。
+ * 用在说明本身就是一组对象当前状态的地方（同一个授权服务器下一起失效的几个连接）：Lead 被这一行的事件叫醒时读的是行的现值，
+ * 只看到一条说明、画一张卡。没有这样的行（已经交给 Lead 或者消化掉了）时返回 null，调用方照常 addInbox。
+ */
+export function refreshPendingInbox(db: Db, args: { dedupScope: string; summary: string; payload: unknown }): number | null {
+  const row = db.prepare(
+    "SELECT id FROM inbox WHERE dedup_scope = ? AND severity = 'attention' AND state = 'pending' ORDER BY id DESC LIMIT 1",
+  ).get(args.dedupScope) as { id: number } | undefined;
+  if (!row) return null;
+  db.prepare("UPDATE inbox SET summary = ?, payload = ? WHERE id = ? AND state = 'pending'")
+    .run(args.summary, JSON.stringify(args.payload ?? {}), row.id);
+  return row.id;
+}
+
+/**
  * 把一条说明并进一行还没交给 Lead 的 inbox 行（pending），例如 Run 结束的说明并进同一个 Run 的 blocker（2026-10-29）。
  * 这一行记下它的摘要，原文是一条事件，correlation 指向这一行：Lead 看到一行，处置一次，两件事一起记处置。
  * 这一行已经交给 Lead（delivered）或者消化掉了，不并，返回 false：lead-input 要这一行的事件都处理完才消化它，

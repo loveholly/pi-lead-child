@@ -106,6 +106,19 @@ describe("an inbox row handed to Lead", () => {
     expect(event).not.toContain("错误码");
   });
 
+  // 工单 #658：同一个授权服务器下几个连接一起失效，一条说明带几个 user_action，Lead 放进同一张卡。不合格的项不给。
+  it("lists every user action of a note for one card", () => {
+    const actions = [
+      { kind: "reauthorize", target: "connection:custom-4", title: "重新授权 A", reason: "一起失效了" },
+      { kind: "reauthorize", target: "connection:custom-7", title: "重新授权 B", reason: "一起失效了" },
+    ];
+    const [event] = leadInboxEvents({
+      id: 9, item_id: null, severity: "attention", summary: "2 个连接的授权失效了",
+      payload: JSON.stringify({ kind: "connection_attention", userActions: [...actions, { kind: "reauthorize", target: "bad" }] }),
+    });
+    expect(event).toContain(`\n要用户做的事（user_actions，放进同一张卡）：${JSON.stringify(actions)}\n`);
+  });
+
   it("gives each merged summary its own event and says what the fuse folded", () => {
     const events = leadInboxEvents({
       id: 5, item_id: 7, severity: "attention", summary: "进展一",

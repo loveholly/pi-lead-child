@@ -172,3 +172,21 @@ describe("merging duplicates that already exist", () => {
     expect([a, b]).toHaveLength(2);
   });
 });
+
+// 工单 #658：同一个授权服务器下的两个服务器一起失效时，hub 的通知带着授权服务器，daemon 据此合成一条说明、一条等待。
+describe("servers that share an authorization server", () => {
+  it("names the authorization server on each re-authorization notice", async () => {
+    const h = hub();
+    await connect(h, vendor.mcpUrl);
+    clock += MINUTE;
+    await connect(h, OTHER);
+    vendor.revokeAll();
+    clock += 59 * MINUTE;
+    await h.tick();
+    await h.tick();
+    const notices = attention.filter((event) => event.kind === "needs_reauth");
+    expect(notices).toHaveLength(2);
+    expect(new Set(notices.map((event) => event.key)).size).toBe(2);
+    expect(notices.every((event) => event.issuer === getConnectionByServer(db, OTHER)!.issuer && event.issuer)).toBe(true);
+  });
+});

@@ -159,6 +159,8 @@ export interface ConnectionAttention {
   key: string;
   label: string;
   message: string;
+  // 授权服务器（工单 #658）：同一个授权服务器下的几个连接一起失效时，daemon 合成一条说明、一条等待。
+  issuer?: string | null;
 }
 
 // 核对权限设置时发现的不一致（2026-10-19 审查：一个 child 用 sqlite3 把 GitHub 的写入策略改成了 direct）。
@@ -2165,7 +2167,7 @@ export class ConnectionHub {
     this.#onChange(key);
     // 一次失效只通知一次：只在从别的状态变成 needs_reauth 时通知。
     this.#onAttention({
-      kind: "needs_reauth", key, label: row.label,
+      kind: "needs_reauth", key, label: row.label, issuer: row.issuer,
       message: this.#problem({ ...row, status: "needs_reauth", failure_kind: kind }, this.#now())?.message ?? this.#m().reauthFallback(row.label),
     });
   }

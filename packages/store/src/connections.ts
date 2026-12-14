@@ -2,7 +2,7 @@
 // 这里只存取行，不懂 OAuth，也不碰明文令牌：secret_cipher 是 packages/connections 加密好的密文。
 // 状态（status）变了时，同一个事务里往事件日志写一条 connection.status_changed（2026-10-19）：
 // 以前只写 connection_events，用户授权完成以后，在等授权的 Lead 收不到任何事件（工单 #98）。
-import { CONNECTION_STATUS_CHANGED_KIND } from "@pi-lead-child/protocol";
+import { CONNECTION_STATUS_CHANGED_KIND, connectionIssuerGroupKey } from "@pi-lead-child/protocol";
 import type { Db } from "./db.js";
 import { appendEventGuarded } from "./events.js";
 
@@ -146,6 +146,11 @@ function recordConnectionStatusChanged(db: Db, row: ConnectionRow, from: Connect
   // 合并（工单 #658）：合并进来的旧 key 上的等待也算这个连接的（protocol 的 leadWaitKeysOf 读 aliasKeys）；
   // 被合并的那一行的状态变化写明合并进了哪一行，不说「已断开」。
   const aliasKeys = row.provider === "custom" ? connectionsMergedInto(db, row.id).map((id) => `custom-${id}`) : [];
+  // 同一个授权服务器的一组（工单 #658）：这一行离开 needs_reauth、组里已经没有别的行还是 needs_reauth 时，
+  // 挂在这一组上的等待了结。只恢复一个时不了结。
+  if (row.issuer && from === "needs_reauth" && row.status !== "needs_reauth" && !connectionIssuerStillBroken(db, row.issuer, row.id)) {
+    aliasKeys.push(connectionIssuerGroupKey(row.issuer));
+  }
   const into = row.provider === "custom" ? connectionMergedInto(db, row.id) : null;
   appendEventGuarded(db, () => ({
     source: "system",
@@ -169,6 +174,18 @@ function recordConnectionStatusChanged(db: Db, row: ConnectionRow, from: Connect
           + (row.failure_detail && row.status !== "connected" ? `：${row.failure_detail.slice(0, 160)}` : ""),
     },
   }));
+}
+
+/** 同一个授权服务器下，除了这一行，还有没有授权失效的连接（工单 #658）。 */
+export function connectionIssuerStillBroken(db: Db, issuer: string, exceptId: number): boolean {
+  return listConnectionsOfIssuer(db, issuer).some((row) => row.id !== exceptId && row.status === "needs_reauth");
+}
+
+/** 同一个授权服务器下还在用的连接（没有断开、没有合并掉），按 id 排。issuer 末尾的斜杠不算区别。 */
+export function listConnectionsOfIssuer(db: Db, issuer: string): ConnectionRow[] {
+  const group = connectionIssuerGroupKey(issuer);
+  return (db.prepare("SELECT * FROM connections WHERE issuer IS NOT NULL AND status <> 'disconnected' ORDER BY id").all() as ConnectionRow[])
+    .filter((row) => connectionIssuerGroupKey(row.issuer!) === group);
 }
 
 // 写密文。只在版本号还是调用方读到的那个时才写，写完版本号加一。返回是否写成。

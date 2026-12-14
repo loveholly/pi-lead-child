@@ -12,7 +12,7 @@
 import { backgroundFailingLines } from "./background-health-text.js";
 import {
   BACKGROUND_FAILING_KIND, CHANNEL_INTENT_LABELS, CHANNEL_RULE_CHANGE_FLAG, CHAT_IMAGE_ID_PATTERN, formatChatFileSize, channelRuleChangeNotice, isChannelIntent, isChannelRuleChangeKind,
-  HANDBOOK_ABILITY_LABELS, HANDBOOK_MODE_LABELS, HANDBOOK_MODE_PHRASES, isHandbookMode, isSenderTrust, messageEventConversationKey, redactAndCap,
+  HANDBOOK_ABILITY_LABELS, HANDBOOK_MODE_LABELS, HANDBOOK_MODE_PHRASES, isHandbookMode, isSenderTrust, isUserActionRequest, messageEventConversationKey, redactAndCap,
   SENDER_TRUST_LABELS, type HandbookAbility, type HandbookMode,
 } from "@pi-lead-child/protocol";
 
@@ -185,6 +185,12 @@ function rootCauseLines(fields: Fields): string[] {
     // failure 已经在「根因」一行里，证据里不再重复。
     const { failure: _failure, ...evidence } = fields.evidence;
     if (Object.keys(evidence).length) lines.push(`证据：${capped(JSON.stringify(evidence), EVIDENCE_MAX)}`);
+  }
+  // 要用户做的事（工单 #658）：同一个授权服务器下几个连接一起失效时，一条说明带几个 user_action，Lead 放进同一张卡。
+  // 每一项都校验过，原样给 Lead；最多 8 项。
+  if (Array.isArray(fields.userActions)) {
+    const actions = fields.userActions.filter((action) => isUserActionRequest(action)).slice(0, 8);
+    if (actions.length) lines.push(`要用户做的事（user_actions，放进同一张卡）：${JSON.stringify(actions)}`);
   }
   if (typeof fields.suppressedCount === "number") {
     const last = textOf(fields.lastSummary);
