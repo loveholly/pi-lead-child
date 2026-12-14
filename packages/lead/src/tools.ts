@@ -105,7 +105,7 @@ import {
 import { createLearningService } from "@pi-lead-child/engine";
 import type { DispatchClaim } from "@pi-lead-child/engine";
 import { preflightKnownFailure, type RuntimePreflight } from "@pi-lead-child/engine";
-import { createDispatcher, notBeforeReached } from "@pi-lead-child/engine";
+import { createDispatcher, notBeforeReached, reworkItem } from "@pi-lead-child/engine";
 import { reviewerAvailability, ticketReviewsText, verificationState } from "@pi-lead-child/engine";
 import { itemReviewer, recordReviewerSwitch } from "@pi-lead-child/engine";
 import { listChildren as listChildItems } from "@pi-lead-child/store";
@@ -430,42 +430,64 @@ function childTempFiles(db: Db, run: { runtime: string; workspace_id: number | n
 // 现在指令先记在账本上，这一轮结束以后系统续接它的会话发过去（和这时 Lead 调 continue_ticket_agent 是同一条路）。
 const FOLLOW_UP_QUEUED = "agent_followup_queued";
 const FOLLOW_UP_DELIVERED = "agent_followup_delivered";
+// 要动手的追问投递不了（工单已经结束）：记下来，算已处理，不在之后每一轮结束时再报一次。
+const FOLLOW_UP_UNDELIVERABLE = "agent_followup_undeliverable";
 
-function queueFollowUp(db: Db, itemId: number, runId: number, instruction: string): number {
+// needsChanges：Lead 排这条指令时传的 needs_changes（工单 #657）。投递时据此决定走返工还是只读对话。
+function queueFollowUp(db: Db, itemId: number, runId: number, instruction: string, needsChanges?: boolean): number {
   return addActivity(db, {
     itemId, runId, actor: "lead", kind: "decision",
-    payload: { decision: FOLLOW_UP_QUEUED, runId, instruction },
+    payload: { decision: FOLLOW_UP_QUEUED, runId, instruction, ...(needsChanges === undefined ? {} : { needsChanges }) },
   });
 }
 
-function queuedFollowUps(db: Db, itemId: number): Array<{ id: number; instruction: string }> {
+type QueuedFollowUp = { id: number; instruction: string; needsChanges: boolean };
+
+function queuedFollowUps(db: Db, itemId: number): QueuedFollowUp[] {
   const rows = db.prepare(
     `SELECT id, payload FROM activities WHERE item_id=? AND kind='decision'
-       AND json_extract(payload, '$.decision') IN (?, ?) ORDER BY id`,
-  ).all(itemId, FOLLOW_UP_QUEUED, FOLLOW_UP_DELIVERED) as Array<{ id: number; payload: string }>;
-  const delivered = new Set<number>();
-  const queued: Array<{ id: number; instruction: string }> = [];
+       AND json_extract(payload, '$.decision') IN (?, ?, ?) ORDER BY id`,
+  ).all(itemId, FOLLOW_UP_QUEUED, FOLLOW_UP_DELIVERED, FOLLOW_UP_UNDELIVERABLE) as Array<{ id: number; payload: string }>;
+  const handled = new Set<number>();
+  const queued: QueuedFollowUp[] = [];
   for (const row of rows) {
-    const payload = JSON.parse(row.payload) as { decision: string; instruction?: string; queued?: number[] };
-    if (payload.decision === FOLLOW_UP_DELIVERED) for (const id of payload.queued ?? []) delivered.add(id);
-    else if (typeof payload.instruction === "string") queued.push({ id: row.id, instruction: payload.instruction });
+    const payload = JSON.parse(row.payload) as { decision: string; instruction?: string; queued?: number[]; needsChanges?: boolean };
+    if (payload.decision !== FOLLOW_UP_QUEUED) for (const id of payload.queued ?? []) handled.add(id);
+    else if (typeof payload.instruction === "string") {
+      queued.push({ id: row.id, instruction: payload.instruction, needsChanges: payload.needsChanges === true });
+    }
   }
-  return queued.filter((entry) => !delivered.has(entry.id));
+  return queued.filter((entry) => !handled.has(entry.id));
 }
 
-/** 这张工单排着的追问：没有 child 在跑时，一起发给续接的会话。发不出去时记下原因，告诉 Lead。 */
+/**
+ * 这张工单排着的追问：没有 child 在跑时，一起发给续接的会话。发不出去时记下原因，告诉 Lead。
+ *
+ * 排着的指令里有要动手的（needs_changes=true），工单却已经不在能跑执行者的 stage（工单 #657）：
+ * - 在 review：这一轮刚交付。走返工（reworkItem），指令成为返工意见，执行者续接这次交付去改；
+ *   排着的、在跑的核查一起撤掉，不去核查不含这些修改的交付。
+ * - 已经结束等其他 stage：不起只读对话，明确失败，叫醒 Lead，按 continueNeedsExecutorRefusal 的 nextStep 处理。
+ */
 export function deliverQueuedFollowUps(deps: LeadDeps, itemId: number, warmed = false): void {
   try {
     const queued = queuedFollowUps(deps.db, itemId);
-    if (!queued.length || running.has(itemId) || liveChildren().get(itemId)?.streaming) return;
+    if (!queued.length) return;
+    const message = queued.length === 1
+      ? queued[0]!.instruction
+      : queued.map((entry, index) => `${index + 1}. ${entry.instruction}`).join("\n\n");
+    const item = getItem(deps.db, itemId);
+    if (item && queued.some((entry) => entry.needsChanges) && !CONTINUE_EXECUTOR_STAGES.has(item.stage)) {
+      // 在跑的只能是核查员或工单对话：返工会停掉核查员，所以这里不等它跑完。
+      if (liveChildren().get(itemId)?.streaming && item.stage !== "review") return;
+      deliverNeedsChangesOutsideExecution(deps, item, queued, message);
+      return;
+    }
+    if (running.has(itemId) || liveChildren().get(itemId)?.streaming) return;
     // 工作区判定要的 git 事实先异步查好，查好再发（lead-scheduler spec P0：不在主线程上同步跑 git）。
     if (!warmed && !ticketConversationFactsReady(deps.db, itemId)) {
       void warmTicketConversationFacts(deps.db, itemId).catch(() => undefined).then(() => deliverQueuedFollowUps(deps, itemId, true));
       return;
     }
-    const message = queued.length === 1
-      ? queued[0]!.instruction
-      : queued.map((entry, index) => `${index + 1}. ${entry.instruction}`).join("\n\n");
     const routed = routeTicketMessageToAgentRun(deps, {
       itemId, message, actor: "lead", source: "Lead 在上一轮执行中排的追问，这一轮结束后系统续接会话发出",
     });
@@ -482,6 +504,31 @@ export function deliverQueuedFollowUps(deps: LeadDeps, itemId: number, warmed = 
       });
     } catch { /* 工单不在了 */ }
   }
+}
+
+function deliverNeedsChangesOutsideExecution(deps: LeadDeps, item: Item, queued: QueuedFollowUp[], message: string): void {
+  const ids = queued.map((entry) => entry.id);
+  if (item.stage === "review") {
+    reworkItem(deps.db, item.id, `Lead 在上一轮执行中排的返工意见（这一轮已交付，系统按返工发给执行者）：\n${message}`, { actor: "lead" });
+    addActivity(deps.db, {
+      itemId: item.id, actor: "system", kind: "decision",
+      payload: { decision: FOLLOW_UP_DELIVERED, queued: ids, mode: "rework" },
+    });
+    return;
+  }
+  const refusal = continueNeedsExecutorRefusal(item);
+  deps.db.transaction(() => {
+    addActivity(deps.db, {
+      itemId: item.id, actor: "system", kind: "decision",
+      payload: { decision: FOLLOW_UP_UNDELIVERABLE, queued: ids, stage: item.stage },
+    });
+    addInbox(deps.db, {
+      itemId: item.id, severity: "attention", source: "structural",
+      summary: `工单 #${item.id} 排着的动手指令没有发出：这一轮结束时工单已在 ${item.stage}，起不了能改文件的执行者。`
+        + `指令原文：${message}。${refusal?.nextStep ?? ""}`,
+      payload: { kind: "agent_followup_failed", wakeLead: true, needsUser: false, stage: item.stage, queued: ids },
+    });
+  }).immediate();
 }
 
 // continue_ticket_agent 要执行者改文件、工单却不在能跑执行者的 stage 时（工单 #550，2026-11-25）：
@@ -3530,10 +3577,13 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
               if (!resp.success) throw new Error(`steer 失败: ${resp.error}`);
             } else {
               // 不能插话的 runtime（Claude Code）：排上，这一轮结束后系统续接会话发出（deliverQueuedFollowUps）。
-              queueFollowUp(db, params.ticket_id, live.runId, params.instruction);
+              queueFollowUp(db, params.ticket_id, live.runId, params.instruction, params.needs_changes);
               return text(JSON.stringify({
                 mode: "queued", ticketId: params.ticket_id, runId: live.runId,
-                note: "这个 runtime 执行中不能插话：指令已排上，这一轮结束后系统续接它的会话发过去，不用你再发。",
+                note: "这个 runtime 执行中不能插话：指令已排上，这一轮结束后系统续接它的会话发过去，不用你再发。"
+                  + (params.needs_changes === true
+                    ? "这一轮交付后工单如果已到 review，系统把指令当返工意见打回执行，并撤掉还没做完的核查；工单已结束时发不出去，系统会叫你。"
+                    : ""),
                 ...("readOnly" in readOnly ? { readOnly: true, readOnlyNote: readOnly.note } : {}),
               }));
             }
