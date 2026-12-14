@@ -143,6 +143,10 @@ const STATUS_LABELS: Record<ConnectionStatus, string> = {
 // 连接状态的写入照常提交，不跟着回滚。
 function recordConnectionStatusChanged(db: Db, row: ConnectionRow, from: ConnectionStatus | null, at: string): void {
   const key = connectionKeyOf(row);
+  // 合并（工单 #658）：合并进来的旧 key 上的等待也算这个连接的（protocol 的 leadWaitKeysOf 读 aliasKeys）；
+  // 被合并的那一行的状态变化写明合并进了哪一行，不说「已断开」。
+  const aliasKeys = row.provider === "custom" ? connectionsMergedInto(db, row.id).map((id) => `custom-${id}`) : [];
+  const into = row.provider === "custom" ? connectionMergedInto(db, row.id) : null;
   appendEventGuarded(db, () => ({
     source: "system",
     kind: CONNECTION_STATUS_CHANGED_KIND,
@@ -156,9 +160,13 @@ function recordConnectionStatusChanged(db: Db, row: ConnectionRow, from: Connect
       from,
       to: row.status,
       tokenSource: row.token_source,
-      summary: `${row.label}（${key}）${STATUS_LABELS[row.status] ?? row.status}`
-        + (row.status === "connected" ? `，方式 ${row.token_source}` : "")
-        + (row.failure_detail && row.status !== "connected" ? `：${row.failure_detail.slice(0, 160)}` : ""),
+      ...(aliasKeys.length ? { aliasKeys } : {}),
+      ...(into !== null ? { mergedInto: `custom-${into}` } : {}),
+      summary: into !== null
+        ? `${row.label}（${key}）和 custom-${into} 是同一个服务器，已合并到 custom-${into}，以后用 custom-${into}`
+        : `${row.label}（${key}）${STATUS_LABELS[row.status] ?? row.status}`
+          + (row.status === "connected" ? `，方式 ${row.token_source}` : "")
+          + (row.failure_detail && row.status !== "connected" ? `：${row.failure_detail.slice(0, 160)}` : ""),
     },
   }));
 }
@@ -198,14 +206,46 @@ export interface ConnectionEventRow {
 // disconnected，记一条 requested，设置页和连接卡找得到它；没连上就撤回时记 removed，列表里不再显示。
 export const CONNECTION_REQUESTED_EVENT = "requested";
 export const CONNECTION_REMOVED_EVENT = "removed";
+// 同一个服务器的重复行合并进另一行（工单 #658）：detail 是 {"into": 保留的那一行的 id}。行不删，旧 key 解析到保留的那一行。
+export const CONNECTION_MERGED_EVENT = "merged";
 
-/** 这一行是不是请求过、还没连上也没撤回（最近一条 requested、connected、disconnected、removed 是 requested）。 */
+const LIFECYCLE_KINDS = "('requested', 'connected', 'disconnected', 'removed', 'merged')";
+
+function lastLifecycleEvent(db: Db, connectionId: number): { kind: string; detail: string | null } | undefined {
+  return db.prepare(
+    `SELECT kind, detail FROM connection_events WHERE connection_id = ? AND kind IN ${LIFECYCLE_KINDS} ORDER BY id DESC LIMIT 1`,
+  ).get(connectionId) as { kind: string; detail: string | null } | undefined;
+}
+
+/** 这一行是不是请求过、还没连上也没撤回（最近一条 requested、connected、disconnected、removed、merged 是 requested）。 */
 export function connectionRequestPending(db: Db, connectionId: number): boolean {
-  const row = db.prepare(
-    `SELECT kind FROM connection_events WHERE connection_id = ? AND kind IN ('requested', 'connected', 'disconnected', 'removed')
-     ORDER BY id DESC LIMIT 1`,
-  ).get(connectionId) as { kind: string } | undefined;
-  return row?.kind === CONNECTION_REQUESTED_EVENT;
+  return lastLifecycleEvent(db, connectionId)?.kind === CONNECTION_REQUESTED_EVENT;
+}
+
+/** 这一行合并进了哪一行（最近的生命周期事件是 merged）。没合并时返回 null。 */
+export function connectionMergedInto(db: Db, connectionId: number): number | null {
+  const event = lastLifecycleEvent(db, connectionId);
+  if (event?.kind !== CONNECTION_MERGED_EVENT || !event.detail) return null;
+  try {
+    const into = (JSON.parse(event.detail) as { into?: unknown }).into;
+    return typeof into === "number" && Number.isInteger(into) && into > 0 && into !== connectionId ? into : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 合并进这一行的那些行的 id（直接合并进来的，和再往前合并进它们的）。 */
+export function connectionsMergedInto(db: Db, survivorId: number): number[] {
+  const rows = db.prepare(
+    `SELECT DISTINCT connection_id AS id FROM connection_events WHERE kind = ? ORDER BY connection_id`,
+  ).all(CONNECTION_MERGED_EVENT) as { id: number }[];
+  const found: number[] = [];
+  for (const { id } of rows) {
+    let target = connectionMergedInto(db, id);
+    for (let hops = 0; target !== null && target !== survivorId && hops < 8; hops += 1) target = connectionMergedInto(db, target);
+    if (target === survivorId) found.push(id);
+  }
+  return found;
 }
 
 export function addConnectionEvent(db: Db, connectionId: number, kind: string, detail?: string | null, at = new Date().toISOString()): void {

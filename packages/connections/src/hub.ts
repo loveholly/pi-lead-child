@@ -22,7 +22,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
   addConnectionEvent,
+  CONNECTION_MERGED_EVENT,
   CONNECTION_REMOVED_EVENT,
+  connectionMergedInto,
+  connectionsMergedInto,
   CONNECTION_REQUESTED_EVENT,
   connectionRequestPending,
   getRunGrant,
@@ -81,7 +84,8 @@ import type {
   StartConnectionResponse,
 } from "@pi-lead-child/protocol";
 import {
-  CATALOG, capabilityText, catalogEntry, knownServer, knownServerByAlias, normalizeCustomServerUrl, unavailableText,
+  CATALOG, capabilityText, catalogEntry, knownServer, knownServerByAlias, normalizeCustomServerUrl, serverUrlIdentity, serverUrlLabel,
+  unavailableText,
   type CatalogEntry, type ConnectionsConfig,
 } from "./catalog.js";
 import { githubMessages } from "./github.messages.js";
@@ -512,7 +516,8 @@ export class ConnectionHub {
     if (custom) {
       const row = getConnection(this.#db, Number(custom[1]));
       if (!row || row.provider !== "custom") throw new ConnectionError("not_found", this.#m().noSuchConnection(key), key);
-      return { entry: null, row: this.#verified(row) };
+      // 合并掉的行（工单 #658）：旧 key 解析到它合并进的那一行，规则、等待、卡片里写的旧 key 都还能用。
+      return { entry: null, row: this.#verified(this.#survivorOf(row)) };
     }
     const entry = catalogEntry(key);
     if (!entry) throw new ConnectionError("not_found", this.#m().noSuchConnection(key), key);
@@ -666,13 +671,14 @@ export class ConnectionHub {
     } catch (error) {
       throw new ConnectionError("invalid_request", error instanceof Error ? error.message : String(error));
     }
-    if (CATALOG.some((entry) => entry.serverUrl === url)) {
+    if (this.#listedInCatalog(url)) {
       throw new ConnectionError("invalid_request", this.#m().urlAlreadyListed);
     }
-    const existing = getConnectionByServer(this.#db, url);
+    // 同一个服务器已经有一行时（地址只差末尾斜杠、查询参数顺序也算）：对那一行重新授权，不新建（工单 #658）。
+    const existing = this.#rowByServer(url);
     const key = existing ? connectionKey(existing) : "custom";
     const label = existing?.label ?? knownServer(url)?.label ?? new URL(url).host;
-    return this.#startOAuth({ key, provider: "custom", label, serverUrl: url, entry: null });
+    return this.#startOAuth({ key, provider: "custom", label, serverUrl: existing?.server_url ?? url, entry: null });
   }
 
   /**
@@ -687,14 +693,16 @@ export class ConnectionHub {
     } catch (error) {
       throw new ConnectionError("invalid_request", error instanceof Error ? error.message : String(error));
     }
-    if (CATALOG.some((entry) => entry.serverUrl === url)) throw new ConnectionError("invalid_request", this.#m().urlAlreadyListed);
+    if (this.#listedInCatalog(url)) throw new ConnectionError("invalid_request", this.#m().urlAlreadyListed);
     // 地址里的密钥会进账本、设置页和 Lead 的上下文：不收。密钥在设置页填。
     for (const [name, value] of new URL(url).searchParams) {
       if (/(^|[_-])(key|token|secret|password|passwd|auth|signature|sig|credential)s?([_-]|$)/i.test(name) || credentialProblem({ value })) {
         throw new ConnectionError("invalid_request", this.#m().urlHasSecret);
       }
     }
-    const existing = getConnectionByServer(this.#db, url);
+    // 同一个服务器已经有一行时用它，不新建（工单 #658）：地址只差末尾斜杠、查询参数顺序也算同一个服务器。
+    const existing = this.#rowByServer(url);
+    if (existing) url = existing.server_url;
     if (existing && existing.status !== "disconnected") {
       const key = connectionKey(existing);
       const connected = existing.status === "connected" || existing.status === "degraded";
@@ -728,6 +736,7 @@ export class ConnectionHub {
       addConnectionEvent(this.#db, row.id, CONNECTION_REQUESTED_EVENT, detail, now);
       return row.id;
     })();
+    if (!existing) this.#distinguishLabels();
     const key = connectionKey(getConnection(this.#db, id)!);
     this.#log(`[connections] ${key}: requested by ${meta.actor}, waiting for authorization`);
     this.#onChange(key);
@@ -1044,7 +1053,7 @@ export class ConnectionHub {
     // 建新行之前先保证清单可读：清单不在时，已有的行先逐行核对，新行不替它们背书。
     this.#ensureManifest();
     const id = this.#db.transaction(() => {
-      const found = getConnectionByServer(this.#db, input.serverUrl);
+      const found = input.provider === "custom" ? this.#rowByServer(input.serverUrl) : getConnectionByServer(this.#db, input.serverUrl);
       const existing = found
         ?? insertConnection(this.#db, {
           provider: input.provider, label: input.label, serverUrl: input.serverUrl, tokenSource: input.tokenSource,
@@ -1077,6 +1086,7 @@ export class ConnectionHub {
       return existing.id;
     })();
     this.#dropClient(id);
+    if (input.provider === "custom") this.#distinguishLabels();
     return getConnection(this.#db, id)!;
   }
 
@@ -1352,6 +1362,115 @@ export class ConnectionHub {
     sealConnectionSettings(this.#db, row.id, next.seal, next.manifest, now);
   }
 
+  // ——— 同一个服务器只留一行（工单 #658） ———
+
+  #listedInCatalog(url: string): boolean {
+    const identity = serverUrlIdentity(url);
+    return CATALOG.some((entry) => entry.serverUrl !== null && serverUrlIdentity(entry.serverUrl) === identity);
+  }
+
+  // 合并掉的行换成它合并进的那一行（最多跟 8 跳，防止坏数据成环）。
+  #survivorOf(row: ConnectionRow): ConnectionRow {
+    let current = row;
+    for (let hops = 0; hops < 8; hops += 1) {
+      const into = connectionMergedInto(this.#db, current.id);
+      const next = into === null ? null : getConnection(this.#db, into);
+      if (!next) return current;
+      current = next;
+    }
+    return current;
+  }
+
+  // 同一个服务器的那一行：先按存下的地址找，再按比较键找（catalog.ts 的 serverUrlIdentity）。合并掉的行换成保留的那一行。
+  #rowByServer(url: string): ConnectionRow | null {
+    const exact = getConnectionByServer(this.#db, url);
+    if (exact) return this.#survivorOf(exact);
+    const identity = serverUrlIdentity(url);
+    const candidates = listConnections(this.#db)
+      .filter((row) => row.provider === "custom" && !row.launch_json && serverUrlIdentity(row.server_url) === identity)
+      .map((row) => this.#survivorOf(row));
+    return candidates.sort((a, b) => this.#keepOrder(a, b))[0] ?? null;
+  }
+
+  // 合并时留哪一行：能用的优先，其次授权失效的，再次请求过还在等授权的；同级的最近一次正常的优先，再按 id 小的。
+  #keepOrder(a: ConnectionRow, b: ConnectionRow): number {
+    const rank = (row: ConnectionRow) => (row.status === "connected" || row.status === "degraded" ? 0
+      : row.status === "needs_reauth" ? 1 : connectionRequestPending(this.#db, row.id) ? 2 : 3);
+    return rank(a) - rank(b) || (b.last_ok_at ?? "").localeCompare(a.last_ok_at ?? "") || a.id - b.id;
+  }
+
+  /**
+   * 把同一个服务器的重复行合并成一行（工单 #658）。启动时调用，可以重复调用。比较键见 catalog.ts 的 serverUrlIdentity；
+   * 地址不同的（同一台主机上路径不同的服务器）不算重复。被合并的行不删：记一条 merged（写明合并进哪一行），清掉令牌，
+   * 状态改成 disconnected，列表里不再显示；它的旧 key 解析到保留的那一行（#resolve、#aliasesOf），等旧 key 的等待由保留的
+   * 那一行的状态变化了结（store 的 aliasKeys）。返回合并了哪些。
+   */
+  mergeDuplicateConnections(): { from: string; into: string }[] {
+    const groups = new Map<string, ConnectionRow[]>();
+    for (const row of listConnections(this.#db)) {
+      if (row.provider !== "custom" || row.launch_json || connectionMergedInto(this.#db, row.id) !== null) continue;
+      if (row.status === "disconnected" && !connectionRequestPending(this.#db, row.id)) continue;
+      const identity = serverUrlIdentity(row.server_url);
+      groups.set(identity, [...(groups.get(identity) ?? []), row]);
+    }
+    const merged: { from: string; into: string }[] = [];
+    for (const rows of groups.values()) {
+      if (rows.length < 2) continue;
+      const [keep, ...rest] = [...rows].sort((a, b) => this.#keepOrder(a, b));
+      for (const dup of rest) {
+        const now = iso(this.#now());
+        try {
+          this.#db.transaction(() => {
+            const current = getConnection(this.#db, dup.id)!;
+            addConnectionEvent(this.#db, dup.id, CONNECTION_MERGED_EVENT, JSON.stringify({
+              into: keep!.id, serverUrl: current.server_url, status: current.status, writePolicy: current.write_policy, roles: current.roles,
+            }), now);
+            saveConnectionSecret(this.#db, dup.id, null, current.secret_version, now);
+            updateConnection(this.#db, dup.id, {
+              status: "disconnected", account_label: null, access_expires_at: null, grant_expires_at: null,
+              failure_kind: null, failure_detail: null, failure_count: 0, next_attempt_at: null,
+              tools_json: null, tools_fetched_at: null, scopes: null, connected_at: null,
+            }, now);
+          })();
+        } catch (error) {
+          this.#log(`[connections] ${connectionKey(dup)}: merge into ${connectionKey(keep!)} failed: ${error instanceof Error ? error.message : String(error)}`);
+          continue;
+        }
+        this.#dropClient(dup.id);
+        merged.push({ from: connectionKey(dup), into: connectionKey(keep!) });
+        this.#log(`[connections] ${connectionKey(dup)}: same server as ${connectionKey(keep!)}, merged into it`);
+        this.#onChange(connectionKey(dup));
+        this.#onChange(connectionKey(keep!));
+      }
+    }
+    this.#distinguishLabels();
+    return merged;
+  }
+
+  // 同一台主机上有好几个远程 MCP，名字都还是默认的主机名时，改成「主机名 + 路径」，设置页和授权卡上分得清（工单 #658）。
+  // 只改还是默认名字（等于主机名）的行，别的名字不动。
+  #distinguishLabels(): void {
+    const rows = listConnections(this.#db).filter((row) => row.provider === "custom" && !row.launch_json
+      && connectionMergedInto(this.#db, row.id) === null && (row.status !== "disconnected" || connectionRequestPending(this.#db, row.id)));
+    const byLabel = new Map<string, ConnectionRow[]>();
+    for (const row of rows) byLabel.set(row.label, [...(byLabel.get(row.label) ?? []), row]);
+    for (const [label, same] of byLabel) {
+      if (same.length < 2) continue;
+      for (const row of same) {
+        let host: string;
+        try {
+          host = new URL(row.server_url).host;
+        } catch {
+          continue;
+        }
+        const next = serverUrlLabel(row.server_url);
+        if (label !== host || next === label) continue;
+        updateConnection(this.#db, row.id, { label: next.slice(0, 200) }, iso(this.#now()));
+        this.#onChange(connectionKey(row));
+      }
+    }
+  }
+
   /**
    * 把还是「先问我」的连接改成「直接写」，只做一次（kv 里记下做过）。用户 2026-10-28：「连提交 comments 都需要我审批，
    * 而且是逐条审批，这简直是灾难性的」「这些操作不要再让我审批了」。走设置页同一条路（updateSettings）：重新封印，
@@ -1488,9 +1607,11 @@ export class ConnectionHub {
   }
 
   // 一个连接的别名（清单的规则和 Lead 可以按别名写）：按地址认出的服务（catalog.ts 的 KNOWN_SERVERS，例如 cdp）。
+  // 合并进这一行的旧 key（工单 #658）也算别名：清单和常设规则里写的旧 key 照样认。
   #aliasesOf(row: ConnectionRow): string[] {
     const known = knownServer(row.server_url);
-    return known ? [known.alias] : [];
+    const merged = row.provider === "custom" ? connectionsMergedInto(this.#db, row.id).map((id) => `custom-${id}`) : [];
+    return [...(known ? [known.alias] : []), ...merged];
   }
 
   // 写入工具在 confirm 策略下：Lead 要先拿到你的确认（confirmed: true），child 看不到它们。评审只能用只读工具。

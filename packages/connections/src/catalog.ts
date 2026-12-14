@@ -164,3 +164,33 @@ export function normalizeCustomServerUrl(input: string, locale: Locale = DEFAULT
   url.hash = "";
   return url.toString();
 }
+
+/**
+ * 判断两个服务器地址是不是同一个服务器用的比较键（工单 #658）。只用来比较，不改存下的地址：服务器可能在意末尾的斜杠。
+ * 主机名大小写、默认端口、片段已经由 URL 处理；这里再去掉路径末尾的斜杠，并把查询参数排序。不是合法地址时原样返回。
+ */
+export function serverUrlIdentity(input: string): string {
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    return input;
+  }
+  // 本地 MCP 的地址（stdio:…#摘要）的片段是身份的一部分：只处理 https。
+  if (url.protocol !== "https:") return input;
+  url.hash = "";
+  if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  url.searchParams.sort();
+  return url.toString();
+}
+
+/** 同一台主机上有好几个连接时，用来区分它们的名字：主机名加路径（工单 #658）。 */
+export function serverUrlLabel(input: string): string {
+  try {
+    const url = new URL(input);
+    const path = url.pathname.replace(/\/+$/, "");
+    return path ? `${url.host}${path}` : url.host;
+  } catch {
+    return input;
+  }
+}

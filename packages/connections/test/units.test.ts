@@ -8,7 +8,7 @@ import { Vault, connectionSecretAad, fileKeySource } from "../src/vault.js";
 import { discover, parseBearerChallenge, requestedScope, OAuthError } from "../src/oauth.js";
 import { McpHttpClient } from "../src/mcp-client.js";
 import { backoffMs, pickAccount } from "../src/hub.js";
-import { loadConnectionsConfig, normalizeCustomServerUrl } from "../src/catalog.js";
+import { loadConnectionsConfig, normalizeCustomServerUrl, serverUrlIdentity, serverUrlLabel } from "../src/catalog.js";
 import { FakeVendor } from "../testing/fake-vendor.js";
 
 describe("the vault", () => {
@@ -89,6 +89,15 @@ describe("small rules", () => {
 
   it("accepts only HTTPS custom servers", () => {
     expect(normalizeCustomServerUrl(" https://mcp.example.com/mcp#x ")).toBe("https://mcp.example.com/mcp");
+    // 工单 #658：比较同一个服务器时，末尾斜杠、主机名大小写、默认端口、查询参数顺序都不算区别；路径不同算不同的服务器。
+    const same = serverUrlIdentity("https://mcp.example.com/mcp?a=1&b=2");
+    for (const variant of ["https://mcp.example.com/mcp/?b=2&a=1", "https://MCP.example.com:443/mcp?a=1&b=2#x"]) {
+      expect(serverUrlIdentity(variant)).toBe(same);
+    }
+    expect(serverUrlIdentity("https://mcp.example.com/other/mcp")).not.toBe(same);
+    expect(serverUrlIdentity("stdio:npm:fake@1.0.0#abc")).toBe("stdio:npm:fake@1.0.0#abc");
+    expect(serverUrlLabel("https://mcp.example.com/data/mcp/")).toBe("mcp.example.com/data/mcp");
+    expect(serverUrlLabel("https://mcp.example.com/")).toBe("mcp.example.com");
     expect(() => normalizeCustomServerUrl("http://mcp.example.com/mcp")).toThrow(/https/);
     expect(() => normalizeCustomServerUrl("https://user:pw@mcp.example.com")).toThrow(/user name/);
     // 设置页显示这个错误：按用户选的语言写。
