@@ -26,6 +26,11 @@ export interface WorkspaceTreeHashOptions {
   /** 非 git 目录最多读多少个文件、多少字节。默认 20000 个、256 MB。 */
   maxFiles?: number;
   maxBytes?: number;
+  /**
+   * git 仓库里算不算没被忽略的新文件（未跟踪文件）。默认算。核查前后的指纹不算（工单 #652）：
+   * 核查员留下的临时文件不改交付的分支，不让结论作废。非 git 目录不受影响。
+   */
+  untracked?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -85,7 +90,7 @@ export async function workspaceTreeHash(path: string, options: WorkspaceTreeHash
   if (!(await lstat(path)).isDirectory()) throw new Error(`workspace ${path} is not a directory`);
   if (await insideGitWorkTree(path)) {
     const top = (await git(path, ["rev-parse", "--show-toplevel"], remaining)).trim();
-    return gitTreeHash(top, path, remaining);
+    return gitTreeHash(top, path, remaining, options.untracked ?? true);
   }
   return walkTreeHash(path, {
     maxFiles: options.maxFiles ?? DEFAULT_MAX_FILES,
@@ -118,7 +123,7 @@ function symlinkBlobId(target: string, objectFormat: string): string {
 // 工作区里有改动的路径（git status，含没被忽略的新文件）用 hash-object 重算，删掉的从表里去掉。
 // 表里只记内容 id，不记 HEAD：同一份内容提交前后，表是一样的。
 // 子模块：干净的记 HEAD 里登记的提交；有改动的递归算它自己的内容指纹，子模块里改了文件也看得到。
-async function gitTreeHash(top: string, path: string, remaining: Remaining): Promise<string> {
+async function gitTreeHash(top: string, path: string, remaining: Remaining, untracked: boolean): Promise<string> {
   const entries = new Map<string, string>();
   const objectFormat = (await git(path, ["rev-parse", "--show-object-format"], remaining)).trim();
   if (await hasHead(path, remaining)) {
@@ -131,7 +136,7 @@ async function gitTreeHash(top: string, path: string, remaining: Remaining): Pro
     }
   }
   const status = await git(path, [
-    "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", ".",
+    "status", "--porcelain=v1", "-z", `--untracked-files=${untracked ? "all" : "no"}`, "--no-renames", "--", ".",
   ], remaining);
   const files: string[] = [];
   for (const record of status.split("\0")) {
@@ -143,7 +148,7 @@ async function gitTreeHash(top: string, path: string, remaining: Remaining): Pro
     } else if (stat.isDirectory()) {
       // 有改动的子模块（或没被跟踪的嵌套仓库）：递归算它自己的内容指纹。
       const nested = join(top, name);
-      entries.set(name, `tree ${await gitTreeHash(nested, nested, remaining)}`);
+      entries.set(name, `tree ${await gitTreeHash(nested, nested, remaining, untracked)}`);
     } else if (stat.isSymbolicLink()) {
       entries.set(name, `link ${symlinkBlobId(await readlink(join(top, name)), objectFormat)}`);
     } else {

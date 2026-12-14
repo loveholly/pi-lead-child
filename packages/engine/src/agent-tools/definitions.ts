@@ -465,16 +465,17 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
   {
     name: "attach_review_evidence",
     description: "Reviewer only. Attach screenshots you took during this review to the ticket, so the user sees them in the "
-      + "ticket detail next to the acceptance criteria they prove. Save each screenshot inside your workspace first "
-      + "(for example .scratch/review/), then give its path (relative to the workspace, or absolute inside it). "
-      + "Only PNG, JPEG, GIF and WebP, at most 10 MB each, at most 10 per call. Paths outside the workspace, symlinks that "
-      + "point outside it and secret-looking files are refused. criteria lists the acceptance criterion ids from the review "
+      + "ticket detail next to the acceptance criteria they prove. Save each screenshot in your scratch directory first "
+      + "(the one your prompt names, outside the workspace), then give its absolute path. A path relative to the workspace, "
+      + "or absolute inside it, also works for an image that is already there. "
+      + "Only PNG, JPEG, GIF and WebP, at most 10 MB each, at most 10 per call. Other paths, symlinks that "
+      + "point outside these two directories and secret-looking files are refused. criteria lists the acceptance criterion ids from the review "
       + "packet that the image proves. The same image is attached only once per review. Attaching does not change the verdict.",
     inputSchema: objectSchema({
       files: {
         type: "array", minItems: 1, maxItems: 10,
         items: objectSchema({
-          path: { type: "string", description: "Path of the image inside your workspace." },
+          path: { type: "string", description: "Path of the image: absolute in your scratch directory, or inside your workspace." },
           criteria: { type: "array", maxItems: 20, items: { type: "integer", minimum: 1 }, description: "Acceptance criterion ids this image proves." },
           caption: { type: "string", description: "One sentence: what the image shows." },
         }, ["path", "criteria"]),

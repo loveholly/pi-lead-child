@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll } from "vitest";
 import { DEFAULT_GATEWAY_PORT } from "./apps/daemon/src/gateway-listen.js";
 import { reserveTestPorts } from "./packages/core/testing/reserved-ports.js";
-import { expectTempDirsRemoved, keepTempDirs, removeTempDirs, watchTempDirs } from "./packages/core/testing/temp-dirs.js";
+import { expectTempDirsRemoved, keepTempDirs, removeTempDirs, tempDir, watchTempDirs } from "./packages/core/testing/temp-dirs.js";
 import { expectProcessesGone, scriptProcesses, type TestProcess } from "./packages/runtime/testing/process-leaks.js";
 
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
@@ -43,6 +43,9 @@ delete process.env.PLC_DISABLED_MODEL_FAMILIES;
 // 并发跑测试文件时，一个后台删除拖过了测试文件的结束，文件结束时删临时目录的这一步超时（2026-11-09）。
 // 要测缺省优先级的测试（core 的 host-jobs.test.ts）自己去掉它。
 process.env.PLC_BACKGROUND_DELETE_IO ??= "utility";
+// 执行者和核查员的临时目录（engine 的 coordinator/run-scratch.ts）缺省建在系统临时目录下。测试里每个文件用自己的
+// 临时目录，文件结束时一起删掉（工单 #652）。
+process.env.PLC_SCRATCH_BASE = tempDir("plc-scratch-base-");
 // 网关的缺省端口 47130 也是用户 App 里真实 daemon 的端口。测试进程监听它时，在绑定之前就失败（reserved-ports.ts）。
 // 2026-11-05：daemon.test.ts 删除了 PLC_GATEWAY_PORT，它启动的 daemon 绑上了 127.0.0.1:47130，App 连到了测试 daemon 上。
 reserveTestPorts([DEFAULT_GATEWAY_PORT], "it is the gateway port of the user's real daemon. "

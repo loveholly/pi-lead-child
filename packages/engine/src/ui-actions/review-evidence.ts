@@ -11,7 +11,7 @@ import type { Run } from "@pi-lead-child/core";
 import { getItem } from "@pi-lead-child/store";
 
 import {
-  attachReviewEvidence, ReviewEvidenceError, reviewEvidenceToolResult, reviewWorkspaceRoot,
+  attachReviewEvidence, ReviewEvidenceError, reviewEvidenceRoots, reviewEvidenceToolResult, reviewWorkspaceRoot,
   type AttachReviewEvidenceResult,
 } from "../agent-tools/review-evidence.js";
 import { AVAILABLE, unavailable } from "../ticket-actions/types.js";
@@ -22,15 +22,17 @@ const WHERE = "会话里告诉 Lead 要补挂哪次核查的哪几张截图（�
 export interface ReviewAttemptTarget {
   run: Run;
   ticketTitle: string;
-  // 那次核查的工作区（读截图的地方）；没有时为 null。
+  // 那次核查的工作区；没有时为 null。
   root: string | null;
+  // 读截图的地方：工作区，加上那次核查在工作区之外的临时目录（工单 #652）。
+  roots: string[];
 }
 
 function load(db: Parameters<UiActionTargetKind<ReviewAttemptTarget>["load"]>[0]["db"], id: string): ReviewAttemptTarget | null {
   if (!/^[1-9]\d{0,15}$/.test(id)) return null;
   const run = db.prepare("SELECT * FROM runs WHERE id = ?").get(Number(id)) as Run | undefined;
   if (!run || run.role !== "reviewer") return null;
-  return { run, ticketTitle: getItem(db, run.item_id)?.title ?? "", root: reviewWorkspaceRoot(db, run) };
+  return { run, ticketTitle: getItem(db, run.item_id)?.title ?? "", root: reviewWorkspaceRoot(db, run), roots: reviewEvidenceRoots(db, run) };
 }
 
 function ended(target: ReviewAttemptTarget): boolean {
@@ -49,6 +51,7 @@ export const REVIEW_ATTEMPT_TARGET: UiActionTargetKind<ReviewAttemptTarget> = {
     state: target.run.state,
     ended: ended(target),
     workspaceAvailable: Boolean(target.root && existsSync(target.root)),
+    scratchAvailable: target.roots.slice(target.root ? 1 : 0).some((root) => existsSync(root)),
   }),
 };
 
@@ -58,14 +61,14 @@ export const REVIEW_ATTEMPT_ACTIONS = {
     permission: "lead_allowed", changesRules: false, external: false, irreversible: false,
     where: WHERE,
     hint: "一次已经结束的核查，截图留在它的工作区里、工单详情里看不到时，用它把截图补挂成「核查证据」。"
-      + "files 每张图一项：path 是图片在那次核查工作区里的路径（相对路径或工作区里的绝对路径），"
+      + "files 每张图一项：path 是图片在那次核查临时目录里的绝对路径，或者在它工作区里的路径（相对路径或工作区里的绝对路径），"
       + "criteria 是它证明的验收标准 id（工单有验收标准时至少一条），caption 是一句说明（可选）。"
-      + "只收 PNG、JPEG、GIF、WebP，单张最大 10 MB，一次最多 10 张；工作区外的路径、指向区外的符号链接和像密钥的文件会被拒绝。"
+      + "只收 PNG、JPEG、GIF、WebP，单张最大 10 MB，一次最多 10 张；这两个目录以外的路径、指向它们以外的符号链接和像密钥的文件会被拒绝。"
       + "不重跑核查，不改交付、核查的结论和工单的阶段。核查还在跑时不用它：核查员自己用 attach_review_evidence 挂。",
     defaultReason: "补挂了核查截图",
     available: (target) => {
       if (!ended(target)) return unavailable("这次核查还在跑：让核查员自己用 attach_review_evidence 挂截图");
-      if (!target.root || !existsSync(target.root)) return unavailable("这次核查的工作区已经清掉了，里面的截图取不到");
+      if (!target.roots.some((root) => existsSync(root))) return unavailable("这次核查的工作区和临时目录都已经清掉了，里面的截图取不到");
       return AVAILABLE;
     },
     run: async (run): Promise<AttachReviewEvidenceResult> => {

@@ -13,7 +13,10 @@ import {
 } from "@pi-lead-child/store";
 
 import { createAgentToolHandlers, AGENT_TOOL_DEFINITIONS } from "../src/agent-tools/definitions.js";
-import { readWorkspaceImage, ReviewEvidenceError } from "../src/agent-tools/review-evidence.js";
+import {
+  attachReviewEvidence, readEvidenceImage, readWorkspaceImage, ReviewEvidenceError,
+} from "../src/agent-tools/review-evidence.js";
+import { runScratchDir } from "../src/coordinator/run-scratch.js";
 import { listUiActions, runUiAction, UI_ACTIONS } from "../src/index.js";
 
 // 一个 1×1 的 PNG。
@@ -101,6 +104,36 @@ describe("reading an image from the review workspace", () => {
     expect((await refusal(readWorkspaceImage(workdir, "fake.png"))).code).toBe("invalid_input");
     expect((await refusal(readWorkspaceImage(workdir, ".scratch/review"))).code).toBe("invalid_input");
     expect((await refusal(readWorkspaceImage(workdir, "missing.png"))).code).toBe("not_found");
+  });
+});
+
+// 工单 #652：核查员的截图放在工作区之外的临时目录里，工作区里不再多出没提交的文件。
+describe("reading an image from the reviewer's scratch directory", () => {
+  it("reads an absolute path in the scratch directory and still refuses other directories", async () => {
+    const scratch = join(base, "scratch");
+    mkdirSync(scratch, { recursive: true });
+    writeFileSync(join(scratch, "shot.png"), PNG);
+
+    expect(await readEvidenceImage([workdir, scratch], join(scratch, "shot.png"))).toMatchObject({ path: "shot.png", mimeType: "image/png" });
+    expect((await readEvidenceImage([workdir, scratch], ".scratch/review/desktop.png")).path).toBe(".scratch/review/desktop.png");
+    expect((await refusal(readEvidenceImage([workdir, scratch], join(outside, "secret.png")))).code).toBe("not_allowed");
+    expect((await refusal(readEvidenceImage([workdir, scratch], join(scratch, "../outside/secret.png")))).code).toBe("not_allowed");
+  });
+
+  it("attaches a screenshot that the reviewer saved in its scratch directory", async () => {
+    const runId = reviewRun();
+    const scratchBase = join(base, "tmp");
+    const scratch = runScratchDir({ itemId, runId, role: "reviewer" }, scratchBase);
+    mkdirSync(scratch, { recursive: true });
+    writeFileSync(join(scratch, "desktop.png"), PNG);
+
+    const result = await attachReviewEvidence(db, dataDir, {
+      runId, files: [{ path: join(scratch, "desktop.png"), criteria: [criteria[0]!] }], addedBy: "reviewer", scratchBase,
+    });
+
+    expect(result.results).toHaveLength(1);
+    expect(result.results[0]!.added).toBe(true);
+    expect(listReviewEvidence(db, itemId).map((evidence) => evidence.path)).toEqual(["desktop.png"]);
   });
 });
 
