@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { openDb, type Db, createItem, createRun } from "@pi-lead-child/store";
 import { tempDir } from "@pi-lead-child/core/testing";
 import {
-  backgroundOutputPaths, createRunActivityProbe, descendantCpuMs, parseCpuTime, type ProcessSample,
+  backgroundOutputPaths, createRunActivityProbe, descendantCpuMs, listProcesses, parseCpuTime, parseProcessList,
+  type ProcessSample,
 } from "../src/pipeline/run-activity.js";
 
 // 工单 #686：执行者后台跑 vitest 时没有事件，但子进程在用 CPU、后台输出文件在写。这里判断它是不是还在干活。
@@ -48,31 +49,53 @@ describe("run activity probe", () => {
     expect(descendantCpuMs(tree(30_000), 999)).toEqual({ cpuMs: 0, count: 0 });
   });
 
-  it("counts a child process that keeps using CPU as active, and idle MCP servers as idle", () => {
+  it("counts a child process that keeps using CPU as active, and idle MCP servers as idle", async () => {
     let vitest = 30_000;
-    const probe = createRunActivityProbe(db, { listProcesses: () => tree(vitest), statMtimeMs: () => null });
+    const probe = createRunActivityProbe(db, { listProcesses: async () => tree(vitest), statMtimeMs: async () => null });
     const at = new Date();
-    expect(probe({ runId, pid: 100, at, windowMs: 900_000 })).toEqual({ state: "unknown" });
+    expect(await probe({ runId, pid: 100, at, windowMs: 900_000 })).toEqual({ state: "unknown" });
     vitest += 45_000;
-    expect(probe({ runId, pid: 100, at, windowMs: 900_000 })).toMatchObject({ state: "active" });
+    expect(await probe({ runId, pid: 100, at, windowMs: 900_000 })).toMatchObject({ state: "active" });
     // vitest 结束：只剩空闲的 MCP server。
-    expect(probe({ runId, pid: 100, at, windowMs: 900_000 })).toEqual({ state: "idle" });
+    expect(await probe({ runId, pid: 100, at, windowMs: 900_000 })).toEqual({ state: "idle" });
   });
 
-  it("counts a background output file written within the window as active", () => {
+  it("counts a background output file written within the window as active", async () => {
     backgroundTask(OUTPUT);
     const at = new Date("2026-12-14T04:40:00.000Z");
     let mtime = at.getTime() - 60_000;
-    const probe = createRunActivityProbe(db, { listProcesses: () => [], statMtimeMs: (path) => (path === OUTPUT ? mtime : null) });
-    expect(probe({ runId, pid: 100, at, windowMs: 900_000 })).toMatchObject({ state: "active" });
+    const probe = createRunActivityProbe(db, { listProcesses: async () => [], statMtimeMs: async (path) => (path === OUTPUT ? mtime : null) });
+    expect(await probe({ runId, pid: 100, at, windowMs: 900_000 })).toMatchObject({ state: "active" });
     mtime = at.getTime() - 20 * 60_000;
-    expect(probe({ runId, pid: 100, at, windowMs: 900_000 })).toEqual({ state: "idle" });
+    expect(await probe({ runId, pid: 100, at, windowMs: 900_000 })).toEqual({ state: "idle" });
   });
 
-  it("is idle without a process id or a process list", () => {
-    const probe = createRunActivityProbe(db, { listProcesses: () => null, statMtimeMs: () => null });
-    expect(probe({ runId, pid: null, at: new Date(), windowMs: 900_000 })).toEqual({ state: "idle" });
-    expect(probe({ runId, pid: 100, at: new Date(), windowMs: 900_000 })).toEqual({ state: "idle" });
+  it("is idle without a process id or a process list", async () => {
+    const probe = createRunActivityProbe(db, { listProcesses: async () => null, statMtimeMs: async () => null });
+    expect(await probe({ runId, pid: null, at: new Date(), windowMs: 900_000 })).toEqual({ state: "idle" });
+    expect(await probe({ runId, pid: 100, at: new Date(), windowMs: 900_000 })).toEqual({ state: "idle" });
+  });
+
+  it("parses the ps output and skips lines it cannot read", () => {
+    expect(parseProcessList("  100     1   0:01.50\n  101   100 1:02:03\nbad line\n\n")).toEqual([
+      { pid: 100, ppid: 1, cpuMs: 1_500 },
+      { pid: 101, ppid: 100, cpuMs: 3_723_000 },
+    ]);
+  });
+
+  // ps 跑不了（沙箱禁止）、失败或超时时返回 null，不抛错、不卡住：调用方当作没有进程活动。
+  it("returns a process list or null, never throws, and stops waiting after the timeout", async () => {
+    const started = Date.now();
+    const result = await listProcesses(1);
+    expect(result === null || Array.isArray(result)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("treats a failing process list as no process activity", async () => {
+    const probe = createRunActivityProbe(db, {
+      listProcesses: async () => { throw new Error("ps timed out"); }, statMtimeMs: async () => null,
+    });
+    expect(await probe({ runId, pid: 100, at: new Date(), windowMs: 900_000 })).toEqual({ state: "idle" });
   });
 
   it("only reads absolute, normalized output paths of this run", () => {

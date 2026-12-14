@@ -231,17 +231,17 @@ describe("the watchdog and a run that waits for an answer", () => {
     db.prepare("UPDATE items SET last_activity_at = datetime('now', '-20 minutes') WHERE id = ?").run(itemId);
   });
 
-  it("reports a silent run as stalled when nothing is pending (the query does match)", () => {
-    createWatchdog(db, { stallMs: 15 * 60_000 }).check();
+  it("reports a silent run as stalled when nothing is pending (the query does match)", async () => {
+    await createWatchdog(db, { stallMs: 15 * 60_000 }).check();
     expect(listInbox(db, {}).some((row) => row.summary.includes("疑似卡死"))).toBe(true);
   });
 
-  it("does not report it while its own blocking request waits for an answer", () => {
+  it("does not report it while its own blocking request waits for an answer", async () => {
     askDecision();
     db.prepare("UPDATE items SET last_activity_at = datetime('now', '-20 minutes') WHERE id = ?").run(itemId);
     const watchdog = createWatchdog(db, { stallMs: 15 * 60_000 });
-    watchdog.check();
-    watchdog.check();
+    await watchdog.check();
+    await watchdog.check();
     expect(listInbox(db, {}).some((row) => row.summary.includes("疑似卡死"))).toBe(false);
   });
 });

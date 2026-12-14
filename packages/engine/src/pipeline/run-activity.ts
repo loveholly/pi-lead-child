@@ -6,8 +6,11 @@
 //      MCP server 也是它的子进程，从头活到尾，空闲时几乎不用 CPU。
 //   2. 后台输出：runtime 报给我们的后台输出文件（Claude Code 的 Bash 后台任务回「Output is being written to: <path>」），
 //      在最近一个卡死阈值之内被写过。
-import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
+//
+// 探测是异步的（工单 #686 返工）：daemon 的主线程不能被同步的子进程卡住（host-isolation-architecture 的 P0 规则）。
+// ps 用 execFile，最多等 PS_TIMEOUT_MS；失败或超时就当作没有进程活动，退回原来的判定。
+import { execFile } from "node:child_process";
+import { stat } from "node:fs/promises";
 import { isAbsolute, normalize } from "node:path";
 import type { Db } from "@pi-lead-child/store";
 
@@ -27,7 +30,10 @@ export type RunActivity =
   | { state: "unknown" }
   | { state: "idle" };
 
-export type RunActivityProbe = (input: RunActivityInput) => RunActivity;
+export type RunActivityProbe = (input: RunActivityInput) => Promise<RunActivity>;
+
+// ps 最多等这么久。
+export const PS_TIMEOUT_MS = 2_000;
 
 // 两次探测之间子孙进程至少用了这么多 CPU，才算在干活。空闲的 node MCP server 一分钟用几十毫秒。
 export const BUSY_CPU_MS = 1_000;
@@ -45,17 +51,30 @@ export function parseCpuTime(text: string): number | null {
   );
 }
 
-export function listProcesses(): ProcessSample[] | null {
-  const result = spawnSync("ps", ["-A", "-o", "pid=,ppid=,time="], { encoding: "utf8", timeout: 5_000 });
-  if (result.status !== 0 || typeof result.stdout !== "string") return null;
+export function parseProcessList(stdout: string): ProcessSample[] {
   const rows: ProcessSample[] = [];
-  for (const line of result.stdout.split("\n")) {
+  for (const line of stdout.split("\n")) {
     const [pid, ppid, time] = line.trim().split(/\s+/);
     const cpuMs = time ? parseCpuTime(time) : null;
     if (!pid || !ppid || cpuMs === null) continue;
     rows.push({ pid: Number(pid), ppid: Number(ppid), cpuMs });
   }
   return rows;
+}
+
+// 失败、超时或输出不对时返回 null：调用方当作没有进程活动。
+export function listProcesses(timeoutMs = PS_TIMEOUT_MS): Promise<ProcessSample[] | null> {
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        "ps", ["-A", "-o", "pid=,ppid=,time="],
+        { encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 },
+        (error, stdout) => resolve(error || typeof stdout !== "string" ? null : parseProcessList(stdout)),
+      );
+    } catch {
+      resolve(null);
+    }
+  });
 }
 
 // root 的子孙进程（不含 root 自己）的累计 CPU 时间。
@@ -101,26 +120,27 @@ export function backgroundOutputPaths(db: Db, runId: number): string[] {
 export function createRunActivityProbe(
   db: Db,
   deps: {
-    listProcesses?: () => ProcessSample[] | null;
-    statMtimeMs?: (path: string) => number | null;
+    listProcesses?: () => Promise<ProcessSample[] | null>;
+    statMtimeMs?: (path: string) => Promise<number | null>;
   } = {},
 ): RunActivityProbe {
-  const list = deps.listProcesses ?? listProcesses;
-  const mtime = deps.statMtimeMs ?? ((path: string) => {
-    try { return statSync(path).mtimeMs; } catch { return null; }
+  const list = deps.listProcesses ?? (() => listProcesses());
+  const mtime = deps.statMtimeMs ?? (async (path: string) => {
+    try { return (await stat(path)).mtimeMs; } catch { return null; }
   });
   // 每个 Run 上一次看到的子孙进程 CPU 时间。只留最近探测过的 Run。
   const lastCpu = new Map<number, number>();
 
-  return (input) => {
+  return async (input) => {
     for (const path of backgroundOutputPaths(db, input.runId)) {
-      const written = mtime(path);
+      const written = await mtime(path);
       if (written !== null && written >= input.at.getTime() - input.windowMs) {
         return { state: "active", reason: `后台输出 ${path} 在 ${new Date(written).toISOString()} 写过` };
       }
     }
     if (input.pid === null) return { state: "idle" };
-    const processes = list();
+    let processes: ProcessSample[] | null;
+    try { processes = await list(); } catch { processes = null; }
     if (!processes) return { state: "idle" };
     const { cpuMs, count } = descendantCpuMs(processes, input.pid);
     const before = lastCpu.get(input.runId);

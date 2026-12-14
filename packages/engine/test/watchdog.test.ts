@@ -26,24 +26,24 @@ beforeEach(() => {
 afterEach(() => { liveChildren().clear(); });
 
 describe("watchdog stall detection", () => {
-  it("first strike → attention, the next one a threshold later → blocker", () => {
+  it("first strike → attention, the next one a threshold later → blocker", async () => {
     let at = Date.now();
     const wd = createWatchdog(db, { stallMs: 15 * 60_000, now: () => new Date(at) });
-    wd.check();
+    await wd.check();
     expect(listInbox(db, { severity: "attention" }).some((r) => r.summary.includes("疑似卡死"))).toBe(true);
     at += 15 * 60_000;
-    wd.check();
+    await wd.check();
     expect(listInbox(db, { severity: "blocker" }).some((r) => r.summary.includes("疑似卡死"))).toBe(true);
   });
 
   // 工单 #686：#644 后台跑 vitest 20 多分钟，Run 没有事件。看门狗每分钟报一次，第 2 次起是 blocker，第 4 次熔断成「异常频繁」。
-  it("backs off on a stuck run instead of reporting every minute, and never opens the 异常频繁 fuse for it", () => {
+  it("backs off on a stuck run instead of reporting every minute, and never opens the 异常频繁 fuse for it", async () => {
     let at = Date.now();
-    const wd = createWatchdog(db, { stallMs: 15 * 60_000, now: () => new Date(at), probeActivity: () => ({ state: "idle" }) });
+    const wd = createWatchdog(db, { stallMs: 15 * 60_000, now: () => new Date(at), probeActivity: async () => ({ state: "idle" }) });
     const reports: number[] = [];
     for (let minute = 0; minute < 180; minute++) {
       const before = listInbox(db).length + listInbox(db).reduce((n, r) => n + (JSON.parse(r.payload).mergedCount ?? 0), 0);
-      wd.check();
+      await wd.check();
       const after = listInbox(db).length + listInbox(db).reduce((n, r) => n + (JSON.parse(r.payload).mergedCount ?? 0), 0);
       if (after > before) reports.push(minute);
       at += 60_000;
@@ -57,38 +57,38 @@ describe("watchdog stall detection", () => {
     expect(JSON.parse(blockers[0]!.payload)).toMatchObject({ repeatKey: expect.stringContaining("watchdog_stall:run:"), mergedCount: 2 });
   });
 
-  it("does not report a quiet run whose child processes or background output are still active", () => {
+  it("does not report a quiet run whose child processes or background output are still active", async () => {
     let at = Date.now();
     const seen: Array<{ pid: number | null; windowMs: number }> = [];
     const wd = createWatchdog(db, {
       stallMs: 15 * 60_000,
       now: () => new Date(at),
-      probeActivity: (input) => { seen.push({ pid: input.pid, windowMs: input.windowMs }); return { state: "active", reason: "vitest" }; },
+      probeActivity: async (input) => { seen.push({ pid: input.pid, windowMs: input.windowMs }); return { state: "active", reason: "vitest" }; },
     });
-    for (let minute = 0; minute < 30; minute++) { wd.check(); at += 60_000; }
+    for (let minute = 0; minute < 30; minute++) { await wd.check(); at += 60_000; }
     expect(listInbox(db).filter((r) => r.summary.includes("疑似卡死"))).toEqual([]);
     expect(seen.length).toBe(30);
     expect(seen[0]!.windowMs).toBe(15 * 60_000);
   });
 
-  it("waits one round when it cannot tell yet whether the child processes are busy", () => {
+  it("waits one round when it cannot tell yet whether the child processes are busy", async () => {
     let state: "unknown" | "idle" = "unknown";
-    const wd = createWatchdog(db, { stallMs: 15 * 60_000, probeActivity: () => ({ state }) });
-    wd.check();
+    const wd = createWatchdog(db, { stallMs: 15 * 60_000, probeActivity: async () => ({ state }) });
+    await wd.check();
     expect(listInbox(db)).toEqual([]);
     state = "idle";
-    wd.check();
+    await wd.check();
     expect(listInbox(db).map((r) => r.severity)).toEqual(["attention"]);
   });
 
-  it("recovered activity resets strikes; no live child → silent", () => {
+  it("recovered activity resets strikes; no live child → silent", async () => {
     const wd = createWatchdog(db, { stallMs: 15 * 60_000 });
-    wd.check();
+    await wd.check();
     db.prepare("UPDATE items SET last_activity_at = datetime('now') WHERE id = ?").run(itemId);
-    wd.check(); // 恢复，清零
+    await wd.check(); // 恢复，清零
     db.prepare("UPDATE items SET last_activity_at = datetime('now', '-20 minutes') WHERE id = ?").run(itemId);
     liveChildren().clear(); // 无存活 child
-    wd.check();
+    await wd.check();
     expect(listInbox(db, { severity: "blocker" }).length).toBe(0);
   });
 });
@@ -110,16 +110,16 @@ describe("watchdog and paused runs", () => {
     return { store, runId };
   }
 
-  const runWatchdog = (store: Db): void => {
-    createWatchdog(store, {
+  const runWatchdog = async (store: Db): Promise<void> => {
+    await createWatchdog(store, {
       stallMs: 1000,
       now: () => new Date("2026-07-27T01:00:00.000Z"),
     }).check();
   };
 
-  it("raises a stall while the run is still running", () => {
+  it("raises a stall while the run is still running", async () => {
     const { store } = stalledItem();
-    runWatchdog(store);
+    await runWatchdog(store);
     expect(listInbox(store).map((r) => r.severity)).toEqual(["attention"]);
   });
 

@@ -231,13 +231,13 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
     }
   };
 
-  const checkStalls = (at: Date): void => {
+  const checkStalls = async (at: Date): Promise<void> => {
     const threshold = new Date(at.getTime() - stallMs).toISOString();
     // 停滞判定的两处口径都随 Item/Run 分离改了（spec §5.2）：
     // 1. 运行态 stage 现在叫 active（旧 in_progress/assigned 已并入它）；
     // 2. item 停在 active 不再意味着有进程在跑——暂停时 Run 转 paused、item 不动。
     //    因此必须显式要求存在一个非暂停的活跃 Run，否则用户主动按下的暂停会被报成卡死。
-    const stalled = db.prepare(
+    const stalledQuery = db.prepare(
       `SELECT t.id, t.last_activity_at FROM items t
        WHERE t.stage='active'
          AND t.last_activity_at IS NOT NULL
@@ -246,32 +246,46 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
            SELECT 1 FROM runs a
            WHERE a.item_id = t.id AND a.state IN ('starting','running')
          )`,
-    ).all(threshold) as Array<{ id: number; last_activity_at: string }>;
+    );
+    const stalled = stalledQuery.all(threshold) as Array<{ id: number; last_activity_at: string }>;
 
-    for (const item of stalled) {
+    // 没有事件不等于没在干活（工单 #686）：后台跑测试时子进程在用 CPU、后台输出在写。有活动就不算卡死，这一轮不报。
+    // 第一次看它的进程时还没法比 CPU（unknown），也先不报，下一轮再看。
+    // 探测是异步的（ps、stat），几个 Run 一起探测；探测期间库里的状态可能变了，写之前再核对一次。
+    const candidates = stalled.flatMap((item) => {
       const child = liveChildren().get(item.id);
-      if (!child) continue;
+      if (!child) return [];
       // 它在等自己提的决定或审批的答复（工具调用挂着）：不是卡死。负责人的答复可能要几个小时。
-      if (hasPendingChildRequests(db, item.id)) continue;
+      if (hasPendingChildRequests(db, item.id)) return [];
       const runId = db.prepare("SELECT 1 FROM runs WHERE id=?").get(child.runId) ? child.runId : null;
-      // 没有事件不等于没在干活（工单 #686）：后台跑测试时子进程在用 CPU、后台输出在写。有活动就不算卡死，这一轮不报。
-      // 第一次看它的进程时还没法比 CPU（unknown），也先不报，下一轮再看。
-      if (runId !== null) {
-        const pid = child.handle?.pid ?? child.proc?.pid
-          ?? (db.prepare("SELECT pid FROM runs WHERE id=?").get(runId) as { pid: number | null } | undefined)?.pid ?? null;
-        let activity: RunActivity;
-        try {
-          activity = probeActivity({ runId, pid, at, windowMs: stallMs });
-        } catch (error) {
-          log(`[watchdog] run #${runId} activity probe failed: ${error instanceof Error ? error.message : String(error)}`);
-          activity = { state: "idle" };
-        }
-        if (activity.state === "active") {
-          log(`[watchdog] item #${item.id} run #${runId} quiet but active: ${activity.reason}`);
-          continue;
-        }
-        if (activity.state === "unknown") continue;
+      const pid = runId === null ? null : child.handle?.pid ?? child.proc?.pid
+        ?? (db.prepare("SELECT pid FROM runs WHERE id=?").get(runId) as { pid: number | null } | undefined)?.pid ?? null;
+      return [{ item, childRunId: child.runId, runId, pid }];
+    });
+    const probed = await Promise.all(candidates.map(async (candidate): Promise<RunActivity> => {
+      if (candidate.runId === null) return { state: "idle" };
+      try {
+        return await probeActivity({ runId: candidate.runId, pid: candidate.pid, at, windowMs: stallMs });
+      } catch (error) {
+        log(`[watchdog] run #${candidate.runId} activity probe failed: ${error instanceof Error ? error.message : String(error)}`);
+        return { state: "idle" };
       }
+    }));
+    const stillStalled = new Map(
+      (stalledQuery.all(threshold) as Array<{ id: number; last_activity_at: string }>).map((row) => [row.id, row.last_activity_at]),
+    );
+
+    for (const [index, { item, childRunId, runId }] of candidates.entries()) {
+      const activity = probed[index]!;
+      if (activity.state === "active") {
+        log(`[watchdog] item #${item.id} run #${runId} quiet but active: ${activity.reason}`);
+        continue;
+      }
+      if (activity.state === "unknown") continue;
+      // 探测期间来了事件、Run 换了或者结束了：这一轮不报。
+      if (stillStalled.get(item.id) !== item.last_activity_at) continue;
+      if (liveChildren().get(item.id)?.runId !== childRunId) continue;
+      if (hasPendingChildRequests(db, item.id)) continue;
       const reported = db.prepare(
         `SELECT COUNT(*) AS n, MAX(created_at) AS last FROM activities
          WHERE item_id=? AND kind='notification'
@@ -342,12 +356,21 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
     }
   };
 
+  // 上一轮的卡死探测还没做完时（ps 最多等 2 秒），这一轮不再起一次。
+  let stallCheck: Promise<void> | null = null;
   return {
-    check(): void {
+    // 卡死探测要等异步的活动探测，所以 check 返回一个 Promise；它不会 reject。
+    // 启动看门狗和 Checkpoint 提醒仍在调用时同步做完。
+    check(): Promise<void> {
       const at = now();
       checkStartStalls(at);
-      checkStalls(at);
       checkCheckpointSilence(at);
+      if (stallCheck) return stallCheck;
+      const current = checkStalls(at)
+        .catch((error: unknown) => { log(`[watchdog] stall check failed: ${error instanceof Error ? error.message : String(error)}`); })
+        .finally(() => { if (stallCheck === current) stallCheck = null; });
+      stallCheck = current;
+      return current;
     },
   };
 }
