@@ -25,6 +25,7 @@ import { childEnvironment } from "./environment.js";
 import { daemonNodeLaunch, type RuntimeInterpreter } from "./interpreter.js";
 import { attachProcess, launchProcess, type LaunchedProcess } from "./launcher.js";
 import { createPiEventMapper } from "./pi-events.js";
+import { RunTrace } from "@pi-lead-child/core";
 import { defaultChildSkillsRoot, piChildSkillArgs } from "./child-skills.js";
 
 export interface PiRuntimeOptions {
@@ -292,7 +293,9 @@ export class PiRuntime implements AgentRuntime {
       ? [`pi session ${request.resumeSessionId} has no usable session file in ${sessionDir}; pi starts a new session\n`]
       : [];
     writeLaunchNotices(proc.launcher.dir, notices);
-    return this.supervise(proc, request, false, notices);
+    // Local telemetry: one trace for this process, a pi.ai.request span per model call from pi's own events.
+    const trace = RunTrace.start({ runId: request.runId, ticketId: request.itemId, role: request.role, runtime: "pi", model: request.model ?? null }, "pi");
+    return this.supervise(proc, request, false, notices, trace);
   }
 
   // 接管 daemon 重启前启动的 pi（工单 15）。从输出文件的开头重放，不再发 get_state 和 prompt。
@@ -314,9 +317,11 @@ export class PiRuntime implements AgentRuntime {
     request: Pick<RuntimeStartRequest, "runId" | "model" | "prompt">,
     adopted: boolean,
     notices: readonly string[] = [],
+    trace: RunTrace | null = null,
   ): RuntimeHandle {
     const rpc = new RpcClient(proc, adopted ? { idPrefix: `plc-a${Date.now().toString(36)}-` } : {});
     const queue = new AsyncEventQueue<RuntimeEvent>();
+    if (trace) queue.observe((event) => trace.runtimeEvent(event));
     const events = new RuntimeEventSequencer(request.runId);
     let terminal = false;
     let externalSessionId: string | null = null;
@@ -401,6 +406,7 @@ export class PiRuntime implements AgentRuntime {
     });
 
     rpc.on("event", (native: any) => {
+      trace?.piEvent(native);
       try {
         mapNative(native);
       } catch (error) {

@@ -62,6 +62,8 @@ import { updateRun } from "@pi-lead-child/store";
 import { agentMcpServer, buildChildPrompt, buildReviewerPrompt, sessionDir } from "@pi-lead-child/core";
 import { buildOutcomeRepairPrompt } from "@pi-lead-child/engine";
 import { executionPlanText } from "@pi-lead-child/engine";
+import { queryTelemetry, telemetryResultText } from "@pi-lead-child/engine";
+import { TELEMETRY_LIMITS, TELEMETRY_SINCE_PATTERN, TELEMETRY_TRACE_ID_PATTERN, type TelemetryQueryName } from "@pi-lead-child/protocol";
 import {
   HOST_PROGRAM_NAME, hostPermissionAdvice, hostPermissions, sandboxHealth, type HostPermissions,
 } from "@pi-lead-child/engine";
@@ -4489,6 +4491,43 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
       }),
       execute: async (_id, params: { component?: SystemComponent; since?: string; until?: string }) =>
         text(JSON.stringify(systemUsageReport(db, params), null, 2)),
+    }),
+    // 本机遥测（docs/telemetry-design.md 第 7.3 节）：和 telemetry.query 操作、plc telemetry 命令同一个函数，只读。
+    // 数据是 PLC 自己记的数字和类别，不算外部内容（turn-origin.ts）。
+    defineTool({
+      name: "query_telemetry",
+      label: "Query Telemetry",
+      description: "查本机遥测（采样过的调用耗时和 token，数据目录下 telemetry/）。query：slowest 最慢的调用（kind=model 模型调用，"
+        + "kind=tool 工具调用）；tokens 最费 token 的回合（Lead 回合按回合加总，执行按执行加总）；trace 一条 trace 的调用树（trace_id）；"
+        + "status 开关、采样率、慢阈值、保留设置和占用。run_id、ticket_id 按执行或工单过滤，since 写 90m、24h、7d（缺省 7d），"
+        + "limit 最多 50（缺省 10）。只是采样过的诊断数据：工单的 token 总数以账本为准。",
+      parameters: Type.Object({
+        query: Type.Union([Type.Literal("slowest"), Type.Literal("tokens"), Type.Literal("trace"), Type.Literal("status")]),
+        run_id: Type.Optional(Type.Integer({ minimum: 1 })),
+        ticket_id: Type.Optional(Type.Integer({ minimum: 1 })),
+        since: Type.Optional(Type.String({ pattern: TELEMETRY_SINCE_PATTERN })),
+        kind: Type.Optional(Type.Union([Type.Literal("model"), Type.Literal("tool")])),
+        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: TELEMETRY_LIMITS.queryLimit.max })),
+        trace_id: Type.Optional(Type.String({ pattern: TELEMETRY_TRACE_ID_PATTERN })),
+      }),
+      execute: async (_id, params: {
+        query: TelemetryQueryName; run_id?: number; ticket_id?: number; since?: string; kind?: "model" | "tool"; limit?: number; trace_id?: string;
+      }) => {
+        try {
+          const result = queryTelemetry(db, {
+            query: params.query,
+            ...(params.run_id !== undefined ? { runId: params.run_id } : {}),
+            ...(params.ticket_id !== undefined ? { ticketId: params.ticket_id } : {}),
+            ...(params.since !== undefined ? { since: params.since } : {}),
+            ...(params.kind !== undefined ? { kind: params.kind } : {}),
+            ...(params.limit !== undefined ? { limit: params.limit } : {}),
+            ...(params.trace_id !== undefined ? { traceId: params.trace_id } : {}),
+          });
+          return text(telemetryResultText(result));
+        } catch (error) {
+          return text(`查询失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      },
     }),
     // 现在的配置和状态（2026-10-30）：系统提示里「你运行的环境」只写组件和用什么查，现在的值在这里现查。
     defineTool({

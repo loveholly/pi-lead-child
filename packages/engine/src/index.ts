@@ -104,3 +104,4 @@ export {
 } from "./host-permissions.js";
 export * from "./host-commands/screen.js";
 export * from "./standing-approvals/index.js";
+export { parseSince, runTelemetryQuery, telemetryResultText, telemetrySummary, TELEMETRY_DEFAULT_LIMIT, TELEMETRY_DEFAULT_SINCE, type TelemetryQueryDeps } from "./telemetry/query.js";

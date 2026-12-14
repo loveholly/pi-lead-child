@@ -129,7 +129,7 @@ export const TELEMETRY_TRACE_ID_PATTERN = "^[0-9a-f]{32}$";
 
 // telemetry.query input (POST /v1/actions/telemetry/lead/query, and the Lead tool query_telemetry).
 export const TelemetryQueryRequestSchema = StrictObject({
-  query: Type.Union(TELEMETRY_QUERIES.map((name) => Type.Literal(name))),
+  query: Type.Union([Type.Literal("slowest"), Type.Literal("tokens"), Type.Literal("trace"), Type.Literal("status")]),
   runId: Type.Optional(Type.Integer({ minimum: 1 })),
   ticketId: Type.Optional(Type.Integer({ minimum: 1 })),
   // 90m, 24h, 7d. Default 7d.

@@ -83,7 +83,7 @@ export const INTERNAL_TEXT_TOOLS: ReadonlySet<string> = new Set([
   // 账本记录、收件箱、通知、自己以前的回合、笔记。
   "query_events", "read_inbox", "read_notifications", "get_triage_shadow_report", "read_lead_turns", "search_notes",
   // 读系统和模型：脱敏的健康状态、用量、目录、选型建议。
-  "get_runtime_health", "get_system_usage", "get_environment", "get_model_catalog", "list_lead_models", "suggest_route",
+  "get_runtime_health", "get_system_usage", "get_environment", "query_telemetry", "get_model_catalog", "list_lead_models", "suggest_route",
   // 本机的进程表（daemon 在沙箱外读，list_processes）：本机的结果，和读文件一样不算。
   "list_processes",
   // 本机文件，SoL-Pi 按页读回以前的工具结果；find_skill 读的是用户本机装的 skill 的名字和说明。

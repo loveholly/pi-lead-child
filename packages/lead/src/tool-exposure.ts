@@ -46,6 +46,8 @@ export const LEAD_CODEMODE_TOOL_GROUPS: ReadonlyArray<{ label: string; tools: re
       "read_lead_turns", "request_runtime_maintenance", "suggest_route",
       // 沙箱里跑不了 ps（2026-10-29）：daemon 在沙箱外读进程表。少用。
       "list_processes",
+      // 本机遥测（docs/telemetry-design.md 第 7.3 节）：查最慢的调用和最费 token 的回合。少用。
+      "query_telemetry",
       // get_system_usage 常驻（2026-10-28 合并时改回）：系统提示词点名用它回答「某个组件被调用了几次」，
       // 用户真的这样问过（daemon 的 lead-self-knowledge 场景 10）。说明约 300 token。
       // get_environment 也常驻（2026-10-30）：「你运行的环境」不再写现在的值，点名用它现查。

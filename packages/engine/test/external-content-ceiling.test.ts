@@ -206,6 +206,8 @@ describe("the rule-change flag in the catalog", () => {
       "agenda_feeds.create", "agenda_feed.update", "agenda_feed.pause", "agenda_feed.resume", "agenda_feed.delete",
       // 常设规则（工单 #634）：建和恢复授予 Fairy 权力（user_direct）。撤销只收回权力，不改规则。
       "standing_approvals.create", "standing_approval.resume",
+      // Local telemetry settings (docs/telemetry-design.md section 8.2): a settings-page option.
+      "telemetry_settings.set",
     ]);
   });
 
