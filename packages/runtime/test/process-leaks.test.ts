@@ -7,7 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import {
-  expectNoTestProcesses, expectProcessesGone, killTestProcesses, scriptOf, scriptProcesses, testProcesses,
+  abandonedTestProcesses, expectNoTestProcesses, expectProcessesGone, killTestProcesses, programOf, scriptOf, scriptProcesses,
+  stopTestProcesses, testProcesses,
 } from "../testing/process-leaks.js";
 
 const NODE = process.execPath;
@@ -105,5 +106,66 @@ describe("the processes that run a script", () => {
       delay(500).then(() => false),
     ]);
     expect(exited).toBe(false);
+  });
+});
+
+// 回归（2026-12-14）：git fetch 拉起的假 ssh（`sh <测试目录>/fake-ssh.sh`）在等一个永远不会出现的 gate 文件，
+// 测试目录早就删了，它留在机器上跑了 31 天。以前只从 node 进程开始认，这些 sh 进程一个都认不出来。
+describe("a fake command run by a shell", () => {
+  // 旧写法的假 ssh：一直等 gate，没有别的退出条件。
+  function hangingScript(): string {
+    const fake = join(dir, "fake-ssh.sh");
+    writeFileSync(fake, `while [ ! -f ${join(dir, "gate")} ]; do sleep 0.05; done\n`);
+    return fake;
+  }
+
+  it("names the script that the shell runs, or the program itself", () => {
+    expect(programOf("sh /d/fake-ssh.sh -p 22 git@host")).toBe("/d/fake-ssh.sh");
+    expect(programOf("/bin/sh /d/bin/bun install --frozen-lockfile")).toBe("/d/bin/bun");
+    expect(programOf("/bin/bash -e /d/run.sh")).toBe("/d/run.sh");
+    expect(programOf("sh -c sh /d/fake-ssh.sh \"$@\"")).toBeNull();
+    expect(programOf("/d/bin/fake-cli --flag")).toBe("/d/bin/fake-cli");
+    expect(programOf("git -C /d/repo fetch")).toBe("git");
+  });
+
+  it("belongs to the test whose folder holds the script, with the sleeps it starts", async () => {
+    const child = start("sh", [hangingScript()]);
+    await vi.waitFor(() => {
+      const found = testProcesses([dir]);
+      expect(found.map((target) => target.pid)).toContain(child.pid);
+      expect(found.some((target) => /(?:^|\/)sleep /.test(target.command))).toBe(true);
+    }, { timeout: 5_000 });
+    // 每个测试文件结束时的检查不用 lsof 查 cwd，照样认得出。
+    expect(testProcesses([dir], { cwd: false }).map((target) => target.pid)).toContain(child.pid);
+  });
+
+  it("belongs to the test when this process started it and its command line names the folder, such as git -C", async () => {
+    const child = start("sh", ["-c", `sleep 30; : ${dir}/repo`]);
+    await vi.waitFor(() => expect(testProcesses([dir], { cwd: false }).map((target) => target.pid)).toContain(child.pid));
+  });
+
+  it("is stopped by the test's clean-up even though nobody writes the gate", async () => {
+    const child = start("sh", [hangingScript()]);
+    await vi.waitFor(() => expect(testProcesses([dir]).map((target) => target.pid)).toContain(child.pid));
+    const exited = new Promise((done) => child.once("exit", done));
+    const stopped = await stopTestProcesses([dir], { graceMs: 200 });
+    expect(stopped.map((target) => target.pid)).toContain(child.pid);
+    await exited;
+  });
+
+  it("is abandoned once its test folder is deleted, and only then", async () => {
+    const own = tempDir("plc-leaks-abandoned-");
+    const fake = join(own, "fake-ssh.sh");
+    writeFileSync(fake, `while [ ! -f ${join(own, "gate")} ]; do sleep 0.05; done\n`);
+    const child = start("sh", [fake]);
+    await vi.waitFor(() => expect(testProcesses([own]).map((target) => target.pid)).toContain(child.pid));
+    expect(abandonedTestProcesses().map((target) => target.pid)).not.toContain(child.pid);
+
+    rmSync(own, { recursive: true, force: true });
+    const abandoned = abandonedTestProcesses();
+    expect(abandoned.map((target) => target.pid)).toContain(child.pid);
+    const exited = new Promise((done) => child.once("exit", done));
+    killTestProcesses(abandoned.filter((target) => target.pid === child.pid || target.ppid === child.pid));
+    await exited;
   });
 });

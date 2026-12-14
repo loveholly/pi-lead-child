@@ -29,6 +29,8 @@ export interface LeftTempDir {
 export interface TempDirWatch {
   // 开始以后本进程新建、现在还在的 plc-* 目录。
   left(): LeftTempDir[];
+  // 开始以后本进程新建的全部 plc-* 目录，包括已经删掉的。
+  created(): string[];
   stop(): void;
 }
 
@@ -90,6 +92,11 @@ export function removeTempDirs(): void {
   }
 }
 
+// 现在登记着、还没有删除的目录（tempDir 和 shortTempDir 新建的）。
+export function registeredTempDirs(): string[] {
+  return [...state().registered];
+}
+
 // 不再管登记的目录，也不删除。测试启动的进程还在时用：进程可能还在用这些目录，以后的测试文件也不能删除它们。
 export function keepTempDirs(): string[] {
   const { registered } = state();
@@ -105,6 +112,7 @@ export function watchTempDirs(): TempDirWatch {
   watches.add(created);
   return {
     left: () => [...created].filter(([path]) => existsSync(path)).map(([path, createdAt]) => ({ path, createdAt })),
+    created: () => [...created.keys()],
     stop: () => {
       watches.delete(created);
     },

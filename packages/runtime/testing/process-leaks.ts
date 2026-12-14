@@ -1,17 +1,25 @@
 // 测试用：找出测试启动、还活着的进程，并在测试结束时检查它们都已经退出。
 // 起因：重启接管的测试（工单 15）每次全量运行都留下垫片和 fake CLI，三天里积累了 82 个孤儿进程，测试照样通过。
 //
-// 有两种认法。
+// 有三种认法。
 // testProcesses：按测试自己用 mkdtemp 新建的目录认进程。这些进程一定属于这个测试，所以检查失败时可以停止它们。
 // - 垫片的 cwd 是数据目录里的启动目录。
 // - fake CLI 的命令行里有工作目录（codex 的 --cd）或 session 目录（pi 的 --session-dir）。
 // - fake daemon 的命令行里有数据目录（测试启动它时放进去）。
 // cwd 或命令行指向这些目录的 node 进程属于这个测试，它们的子孙进程和它们领头的进程组也属于这个测试。
-// 只从 node 进程开始认，所以打开测试文件的编辑器或 tail 不会被认进来。
+// 别的进程只在两种情况下算进来，所以用户自己打开测试文件的编辑器或 tail 不会被认进来：
+// - 程序文件在这些目录里（`sh <目录>/fake-ssh.sh`、`#!/bin/sh` 的假 bun）。
+//   起因（2026-12-14）：git fetch 拉起的假 ssh 是 sh 进程，以前只从 node 进程开始认，它们漏掉了，留了 31 天。
+// - 本进程的子孙进程，命令行里有这些目录（例如 `git -C <目录>/repo fetch`）。
 // scriptProcesses：按 node 运行的脚本认进程，给根 vitest 配置的兜底检查用（vitest.setup.ts）。
 // 同一个脚本也可能由别人运行（同一个 checkout 里的另一个 vitest、源码模式的 daemon），所以这种认法只用来报告，不停止进程。
-// macOS 的 ps 读不到别的进程的环境变量，所以两种认法都不用环境变量做标记。
+// abandonedTestProcesses：程序在一个已经删掉的 plc-* 临时目录里的进程。目录删了，这个进程一定没人要了，
+// 给全量运行开始和结束时的检查用（vitest.global-setup.ts）。
+// macOS 的 ps 读不到别的进程的环境变量，所以这几种认法都不用环境变量做标记。
 import { execFileSync } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 export interface TestProcess {
@@ -22,7 +30,8 @@ export interface TestProcess {
   cwd: string | null;
 }
 
-type ProcessRow = Omit<TestProcess, "cwd">;
+// ps 列出的一行。
+export type ProcessRow = Omit<TestProcess, "cwd">;
 
 function run(file: string, args: string[]): string {
   try {
@@ -60,6 +69,22 @@ function argvOf(command: string): string[] {
 
 function isNode(argv: readonly string[]): boolean {
   return /(?:^|\/)node$/.test(argv[0] ?? "");
+}
+
+const SHELL = /(?:^|\/)(?:sh|bash|dash|zsh|ksh)$/;
+
+// 进程运行的程序文件：shell 运行脚本时是脚本（`sh /d/fake-ssh.sh`，`#!/bin/sh` 的脚本在 ps 里也是这样），
+// 否则是 argv[0]。shell 用 -c 运行一段代码时返回 null。
+export function programOf(command: string): string | null {
+  const argv = argvOf(command);
+  const first = argv[0];
+  if (!first) return null;
+  if (!SHELL.test(first)) return first;
+  for (const arg of argv.slice(1)) {
+    if (arg === "-c") return null;
+    if (!arg.startsWith("-")) return arg;
+  }
+  return null;
 }
 
 // 带一个单独取值的 node 选项，例如 --import tsx。
@@ -131,17 +156,100 @@ function mentions(command: string, root: string): boolean {
   return false;
 }
 
-// 属于这些目录的活进程：cwd 或命令行指向这些目录的 node 进程，加上它们的子孙进程和它们领头的进程组。
-export function testProcesses(roots: readonly string[]): TestProcess[] {
+// 本进程的子孙进程。
+function descendantsOfHere(rows: readonly ProcessRow[]): Set<number> {
+  const found = new Set<number>();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const row of rows) {
+      if (found.has(row.pid) || row.pid === process.pid) continue;
+      if (row.ppid === process.pid || found.has(row.ppid)) {
+        found.add(row.pid);
+        grew = true;
+      }
+    }
+  }
+  return found;
+}
+
+// 属于这些目录的活进程，加上它们的子孙进程和它们领头的进程组：
+// - cwd 或命令行指向这些目录的 node 进程；
+// - 程序文件（programOf）在这些目录里的进程，例如 `sh <目录>/fake-ssh.sh`；
+// - 本进程的子孙进程里，命令行指向这些目录的进程，例如测试进程里的代码拉起的 `git -C <目录>/repo fetch`。
+// cwd 要用 lsof 查，慢。options.cwd 为 false 时不查 cwd，只看命令行：给每个测试文件结束时都跑的兜底检查用。
+export function testProcesses(roots: readonly string[], options: { cwd?: boolean } = {}): TestProcess[] {
+  if (!roots.length) return [];
+  return selectTestProcesses(processRows(), options.cwd === false ? new Map() : nodeCwds(), roots);
+}
+
+// testProcesses 的判定部分：在给定的进程表（rows）和 node 进程的 cwd（cwds）里挑。单独拿出来，测试可以喂假的进程表。
+export function selectTestProcesses(
+  rows: readonly ProcessRow[], cwds: ReadonlyMap<number, string>, roots: readonly string[],
+): TestProcess[] {
   const marks = roots.flatMap(spellings);
-  const rows = processRows();
-  const cwds = nodeCwds();
+  if (!marks.length) return [];
+  const ours = descendantsOfHere(rows);
   const seeds = new Set(rows.filter((row) => {
-    if (!isNode(argvOf(row.command))) return false;
+    if (row.pid === process.pid) return false;
+    const program = programOf(row.command);
+    if (program !== null && marks.some((mark) => within(program, mark))) return true;
+    if (!isNode(argvOf(row.command)) && !ours.has(row.pid)) return false;
     const cwd = cwds.get(row.pid);
     return marks.some((mark) => (cwd !== undefined && within(cwd, mark)) || mentions(row.command, mark));
   }).map((row) => row.pid));
   return withDescendants(rows, cwds, seeds);
+}
+
+// 放在临时目录下的测试目录的名字前缀（@pi-lead-child/core/testing 的 tempDir）。
+const TEST_DIR = /^plc-[\w.-]+$/;
+// 系统临时目录的几种写法。沙箱里 TMPDIR 可能是 /tmp/claude-<uid>，所以 /tmp 下一层的目录也算。
+const TEMP_ROOT = /^(?:\/private)?\/(?:tmp|var\/folders)\//;
+
+function tempRoots(): string[] {
+  const roots = new Set<string>();
+  for (const root of [tmpdir(), "/tmp"]) {
+    for (const spelling of spellings(resolve(root))) roots.add(spelling);
+    try {
+      roots.add(realpathSync(root));
+    } catch {
+      // 不存在时只认原来的写法。
+    }
+  }
+  return [...roots];
+}
+
+// path 所在的测试目录：path 里第一个名字以 plc- 开头、并且在系统临时目录下的目录。不在这样的目录里时返回 null。
+function testDirOf(path: string, roots: readonly string[]): string | null {
+  if (!path.startsWith("/")) return null;
+  const underRoot = roots.some((root) => within(path, root)) || TEMP_ROOT.test(path);
+  if (!underRoot) return null;
+  const parts = path.split("/");
+  for (let index = 1; index < parts.length - 1; index += 1) {
+    if (TEST_DIR.test(parts[index]!)) return parts.slice(0, index + 1).join("/");
+  }
+  return null;
+}
+
+// 没人要的测试进程：程序文件（programOf）在一个 plc-* 测试目录里，而这个目录已经删掉了。加上它们的子孙进程。
+// 测试目录删了，就不会再有 gate 文件出现，也不会有测试来停止它们。这样的进程可以直接停止。
+export function abandonedTestProcesses(): TestProcess[] {
+  return selectAbandonedProcesses(processRows(), tempRoots(), existsSync);
+}
+
+// abandonedTestProcesses 的判定部分。roots 是系统临时目录的写法，exists 判断目录在不在。测试可以喂假的进程表。
+export function selectAbandonedProcesses(
+  rows: readonly ProcessRow[], roots: readonly string[], exists: (dir: string) => boolean,
+): TestProcess[] {
+  const gone = new Map<string, boolean>();
+  const seeds = new Set(rows.filter((row) => {
+    if (row.pid === process.pid) return false;
+    const program = programOf(row.command);
+    const dir = program === null ? null : testDirOf(program, roots);
+    if (dir === null) return false;
+    if (!gone.has(dir)) gone.set(dir, !exists(dir));
+    return gone.get(dir)!;
+  }).map((row) => row.pid));
+  return withDescendants(rows, new Map(), seeds);
 }
 
 // node 运行这些脚本之一的活进程，加上它们的子孙进程和它们领头的进程组。脚本按 scriptOf 精确比较。
@@ -209,6 +317,20 @@ export async function expectProcessesGone(
     `${options.owner ?? "the test"} left ${left.length} process(es) running; ${kill ? "they are now killed" : "stop them by hand"}:`,
     ...left.map(describeProcess),
   ].join("\n"));
+}
+
+// 测试收尾用：先等这些目录的进程自己退出（例如测试刚写了 gate 文件），过了 graceMs 还活着的，连同它们领头的进程组一起停止。
+// 不抛错，返回被停止的进程。进程按测试自己的目录认出，一定属于这个测试，所以可以停止。
+// 有没有残留由 expectNoTestProcesses 或者根 setup 文件的检查判定。
+export async function stopTestProcesses(roots: readonly string[], options: { graceMs?: number } = {}): Promise<TestProcess[]> {
+  const deadline = Date.now() + (options.graceMs ?? 2_000);
+  let left = testProcesses(roots);
+  for (let attempt = 0; left.length && Date.now() < deadline; attempt += 1) {
+    await delay(pollDelay(attempt));
+    left = testProcesses(roots);
+  }
+  if (left.length) killTestProcesses(left);
+  return left;
 }
 
 // 等这个测试的进程都退出。roots 是测试的目录。tracked 是删除目录之前记下的进程：目录删除以后，

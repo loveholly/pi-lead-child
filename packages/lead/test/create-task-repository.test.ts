@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getItem, listActivities, openDb, type Db } from "@pi-lead-child/store";
-import { tempDir } from "@pi-lead-child/core/testing";
+import { shWaitForFile, tempDir } from "@pi-lead-child/core/testing";
 import { RuntimeRegistry, type AgentRuntime, type RuntimeEvent, type RuntimeHandle, type RuntimeStartRequest } from "@pi-lead-child/runtime";
 import { createLeadTools, runningChildren, type LeadDeps } from "../src/tools.js";
 
@@ -67,8 +67,8 @@ function heldClone(release: string): void {
   const real = execFileSync("/usr/bin/which", ["git"], { encoding: "utf8" }).trim();
   const bin = join(dir, "slow-git-bin");
   mkdirSync(bin, { recursive: true });
-  const pause = `n=0; while [ ! -f "${release}" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done`;
-  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" clone "*) ${pause} ;; esac\nexec "${real}" "$@"\n`);
+  const pause = shWaitForFile(release, { timeoutSeconds: 10, onTimeout: "continue" });
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" clone "*)\n${pause}\n;; esac\nexec "${real}" "$@"\n`);
   chmodSync(join(bin, "git"), 0o755);
   process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
 }

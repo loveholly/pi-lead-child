@@ -3,6 +3,10 @@
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { exitWhenAbandoned, FAKE_CLI_MAX_LIFE_MS } from "@pi-lead-child/core/testing";
+
+// 测试被中断时不留在机器上（2026-12-14）：整个进程最多活 FAKE_CLI_MAX_LIFE_MS。
+exitWhenAbandoned({ timeoutMs: FAKE_CLI_MAX_LIFE_MS });
 
 const scenario = process.env.FAKE_SCENARIO ?? "happy";
 const out = (obj: unknown) => process.stdout.write(JSON.stringify(obj) + "\n");

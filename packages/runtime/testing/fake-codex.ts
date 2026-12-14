@@ -1,4 +1,9 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { exitWhenAbandoned, FAKE_CLI_MAX_LIFE_MS } from "@pi-lead-child/core/testing";
+
+// 测试被中断时不留在机器上（2026-12-14）：整个进程最多活 FAKE_CLI_MAX_LIFE_MS。
+exitWhenAbandoned({ timeoutMs: FAKE_CLI_MAX_LIFE_MS });
 
 const scenario = process.env.FAKE_CODEX_SCENARIO ?? "happy";
 const capturePath = process.env.FAKE_CODEX_CAPTURE;
@@ -300,6 +305,8 @@ switch (scenario) {
   case "gated": {
     const gatePath = process.env.FAKE_CODEX_GATE_FILE;
     if (!gatePath) throw new Error("FAKE_CODEX_GATE_FILE is required");
+    // 闸门所在的测试目录删掉了，或者活过 2 分钟（比最长的测试超时还长），就自己退出：测试已经走了，不会再有新的一行。
+    exitWhenAbandoned({ watchDir: dirname(gatePath), timeoutMs: 120_000 });
     out({ type: "thread.started", thread_id: "codex-thread-gated" });
     out({ type: "turn.started" });
     let handled = 0;

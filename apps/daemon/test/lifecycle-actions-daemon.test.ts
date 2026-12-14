@@ -277,9 +277,12 @@ describe("lifecycle, reminder, workspace and milestone actions through the daemo
     const spawned = createItem(db, { title: "Lead 开始", brief: "b", createdBy: "user" });
     expect((await call("POST", `/v1/tickets/${clicked}/start`, {})).status).toBe(200);
     expect((await leadTool("spawn_child", null).execute("t", { ticket_id: spawned, reason: "用户昨天说今天开始做" })).isError).not.toBe(true);
-    // 两边各拉起一个 Run；等它们跑完，进程退出，再往下。
+    // 两边各拉起一个执行 Run；等它们跑完，进程退出，再往下。
+    // 只看执行 Run：假 pi 不交成果，执行 Run 结束后内核会排一个成果修复回合（outcome_repair，第二个 Run）。
+    // 以前按全部 Run 数，轮询要是晚于修复回合出现（例如等前一张工单时），就一直看到两个 Run，等到超时（2026-12-14 CI）。
+    // 修复回合的进程由下面的 liveChildren 等它退出。
     for (const itemId of [clicked, spawned]) {
-      await vi.waitFor(() => expect(db.prepare("SELECT state FROM runs WHERE item_id=?").all(itemId))
+      await vi.waitFor(() => expect(db.prepare("SELECT state FROM runs WHERE item_id=? AND purpose='execution'").all(itemId))
         .toEqual([{ state: expect.stringMatching(/^(finished|failed)$/) }]), { timeout: 20_000 });
     }
 
