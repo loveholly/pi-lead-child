@@ -35,6 +35,9 @@ export const WIDGET_SOURCE_LIMITS = {
 export const WidgetSourceInputSchema = StrictObject({
   command: Type.String({ minLength: 1, maxLength: WIDGET_SOURCE_LIMITS.command }),
   every_seconds: Type.Integer({ minimum: WIDGET_SOURCE_LIMITS.minEverySeconds, maximum: WIDGET_SOURCE_LIMITS.maxEverySeconds }),
+  // 命令读的数据由哪些信号源同步（例如读信号源脚本写的缓存文件）。信号源同步失败时，控件写明数据停在什么时候、为什么
+  // （工单 #685：日历信号源停了 20 天，控件看起来像正常数据）。
+  signal_sources: Type.Optional(Type.Array(Type.String({ pattern: "^[a-z][a-z0-9-]{1,39}$" }), { maxItems: 5, uniqueItems: true })),
 });
 export type WidgetSourceInput = Static<typeof WidgetSourceInputSchema>;
 

@@ -36,6 +36,7 @@ function sourceView(source: SignalSourceDto) {
     policy: source.policy || SIGNAL_DEFAULT_POLICY, actForUser: source.actForUser,
     lastRunAt: source.lastRunAt, lastStatus: source.lastStatus, lastError: source.lastError,
     consecutiveErrors: source.consecutiveErrors, emitted: source.emitted, nextRunAt: source.enabled ? source.nextRunAt : null,
+    lastOkAt: source.lastOkAt, failingSince: source.failingSince, blockedBy: source.blockedBy,
     agendaFeed: source.agendaFeed,
   };
 }

@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { parseWidgetSourceOutput, resolveWidgetTemplate, WIDGET_SOURCE_LIMITS, type WidgetDto } from "@pi-lead-child/protocol";
-import { getWidget, getWidgetSource, listInbox, openDb, type Db } from "@pi-lead-child/store";
+import {
+  createSignalSource, getWidget, getWidgetSource, listInbox, listWidgets, openDb, recordSignalSourceRun, widgetsUsingSignalSource, type Db,
+} from "@pi-lead-child/store";
 import {
   createWidgetSourceRunner, listLeadUiActions, runUiAction, type WidgetCommandResult, type WidgetCommandRunner,
 } from "../src/index.js";
@@ -189,5 +191,68 @@ describe("widgets with a data source", () => {
     runner.recover();
     await runner.tick();
     expect(commands).toHaveLength(2);
+  });
+});
+
+// 工单 #685：日历控件的命令读信号源写的缓存文件，命令一直成功；信号源停了 20 天，控件看起来像正常数据。
+// 数据源写明 signal_sources 以后，信号源同步失败时控件写明数据停在什么时候、为什么。
+describe("widgets whose data comes from a signal source", () => {
+  const calendar = () => createSignalSource(db, {
+    name: "work-cal", label: "Work calendar", fetch: [{ connection: "workspace", tool: "list_events" }], command: "node tidy.mjs", everySeconds: 600,
+  }, { by: "lead", now: clock });
+
+  async function createCalendarWidget(signalSources: string[] = ["work-cal"]): Promise<WidgetDto> {
+    const outcome = await runUiAction(db, {
+      target: board, action: "create", caller: user, now: clock, services: services(),
+      input: { title: "日程", surface: template, source: { ...source, signal_sources: signalSources } },
+    });
+    return outcome.result as WidgetDto;
+  }
+
+  it("shows when the data stopped and why while the signal source fails, and looks normal again after it syncs", async () => {
+    calendar();
+    const syncedAt = new Date("2026-10-30T07:50:00.000Z");
+    recordSignalSourceRun(db, "work-cal", { ok: true, emitted: 0 }, syncedAt);
+    const widget = await createCalendarWidget();
+    expect(getWidgetSource(db, widget.id)?.signalSources).toEqual(["work-cal"]);
+    expect(getWidget(db, widget.id)?.source).toMatchObject({ lastOkAt: clock.toISOString(), lastError: null });
+
+    recordSignalSourceRun(db, "work-cal", {
+      ok: false, error: "workspace 现在用不了：Cannot reach mcp.example.com now", blockedBy: "workspace",
+    }, new Date("2026-10-30T08:00:00.000Z"));
+    const stale = getWidget(db, widget.id)!.source!;
+    expect(stale.lastOkAt).toBe(syncedAt.toISOString());
+    expect(stale.lastError).toContain("Work calendar");
+    expect(stale.lastError).toContain("Cannot reach mcp.example.com now");
+    expect(listWidgets(db).find((entry) => entry.id === widget.id)?.source?.lastError).toBe(stale.lastError);
+
+    recordSignalSourceRun(db, "work-cal", { ok: true, emitted: 0 }, new Date("2026-10-30T08:10:00.000Z"));
+    expect(getWidget(db, widget.id)?.source).toMatchObject({ lastOkAt: clock.toISOString(), lastError: null });
+  });
+
+  it("says the signal source stopped when the system paused it", async () => {
+    calendar();
+    const widget = await createCalendarWidget();
+    for (let run = 0; run < 5; run++) recordSignalSourceRun(db, "work-cal", { ok: false, error: "SyntaxError" }, clock);
+    expect(getWidget(db, widget.id)?.source?.lastError).toMatch(/stopped after repeated errors: SyntaxError/u);
+  });
+
+  it("refuses a signal source that does not exist, and drops the link when the source is removed", async () => {
+    await expect(createCalendarWidget(["no-such"])).rejects.toThrow(/no-such/u);
+    calendar();
+    const widget = await createCalendarWidget();
+    await runUiAction(db, {
+      target: { type: "widget", id: String(widget.id) }, action: "update", input: { source: null }, caller: user, now: clock, services: services(),
+    });
+    expect(widgetsUsingSignalSource(db, "work-cal")).toEqual([]);
+  });
+
+  it("keeps the link when only the template changes", async () => {
+    calendar();
+    const widget = await createCalendarWidget();
+    await runUiAction(db, {
+      target: { type: "widget", id: String(widget.id) }, action: "update", input: { surface: template }, caller: user, now: clock, services: services(),
+    });
+    expect(getWidgetSource(db, widget.id)?.signalSources).toEqual(["work-cal"]);
   });
 });

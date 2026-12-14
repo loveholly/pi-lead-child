@@ -45,6 +45,10 @@ function parse(name: string, raw: string): SignalSourceDto | null {
     consecutiveErrors: typeof stored.consecutiveErrors === "number" && stored.consecutiveErrors > 0 ? Math.trunc(stored.consecutiveErrors) : 0,
     emitted: typeof stored.emitted === "number" && stored.emitted > 0 ? Math.trunc(stored.emitted) : 0,
     agendaFeed: typeof stored.agendaFeed === "string" && NAME.test(stored.agendaFeed) ? stored.agendaFeed : null,
+    // 比这几项早的行没有它们：上次成功了就把上次运行当成上次成功；失败从哪天开始不知道，等下一次失败再记。
+    lastOkAt: isoOrNull(stored.lastOkAt) ?? (stored.lastStatus === "ok" ? isoOrNull(stored.lastRunAt) : null),
+    failingSince: isoOrNull(stored.failingSince),
+    blockedBy: typeof stored.blockedBy === "string" && stored.blockedBy ? stored.blockedBy : null,
   };
 }
 
@@ -79,6 +83,7 @@ export function createSignalSource(db: Db, input: SignalSourceInput, args: { by:
       policy: input.policy ?? "", actForUser: input.actForUser === true, enabled: true,
       createdBy: args.by, createdAt: args.now.toISOString(), nextRunAt: args.now.toISOString(), lastRunAt: null, baselinedAt: null,
       lastStatus: null, lastError: null, consecutiveErrors: 0, emitted: 0, agendaFeed: input.agendaFeed ?? null,
+      lastOkAt: null, failingSince: null, blockedBy: null,
     };
     write(db, source);
     return source;
@@ -116,14 +121,18 @@ export function dueSignalSources(db: Db, now: Date): SignalSourceDto[] {
   return listSignalSources(db).filter((source) => source.enabled && (source.nextRunAt === null || Date.parse(source.nextRunAt) <= now.getTime()));
 }
 
-/** 记下一次运行的结果，排好下一次。连续出错到了上限就暂停。返回记完以后的样子和这一次有没有因此暂停。 */
+/**
+ * 记下一次运行的结果，排好下一次。连续出错到了上限就暂停。返回记完以后的样子和这一次有没有因此暂停。
+ * blockedBy：失败是因为这个连接现在用不了。这种失败不算进连续出错，不会暂停（连接恢复后执行器马上再跑）。
+ */
 export function recordSignalSourceRun(
-  db: Db, name: string, result: { ok: true; emitted: number } | { ok: false; error: string }, now: Date,
+  db: Db, name: string, result: { ok: true; emitted: number } | { ok: false; error: string; blockedBy?: string | null }, now: Date,
 ): { source: SignalSourceDto; paused: boolean } | null {
   return db.transaction((): { source: SignalSourceDto; paused: boolean } | null => {
     const current = getSignalSource(db, name);
     if (!current) return null;
-    const consecutiveErrors = result.ok ? 0 : current.consecutiveErrors + 1;
+    const blockedBy = !result.ok && result.blockedBy ? result.blockedBy : null;
+    const consecutiveErrors = result.ok ? 0 : blockedBy ? current.consecutiveErrors : current.consecutiveErrors + 1;
     const paused = !result.ok && current.enabled && consecutiveErrors >= SIGNAL_SOURCE_LIMITS.maxConsecutiveErrors;
     const next: SignalSourceDto = {
       ...current,
@@ -135,6 +144,9 @@ export function recordSignalSourceRun(
       consecutiveErrors,
       emitted: current.emitted + (result.ok ? result.emitted : 0),
       enabled: paused ? false : current.enabled,
+      lastOkAt: result.ok ? now.toISOString() : current.lastOkAt,
+      failingSince: result.ok ? null : current.failingSince ?? now.toISOString(),
+      blockedBy,
     };
     write(db, next);
     return { source: next, paused };

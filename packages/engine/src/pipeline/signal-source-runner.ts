@@ -8,18 +8,22 @@
 // （grade；没有规则、哪句都不像、模型不可用时不指定级别，交给分诊：外部来源缺省进汇总）。
 // 第一次运行只记基线：那时看到的都是已有的内容，不是新来的，记成 record 级，不交给 Lead。
 // 出错（连接调不通、工具不是只读、命令失败、输出不合格）时记下原因；连续出错 maxConsecutiveErrors 次就暂停，叫醒 Lead 一次。
+// 连接侧的原因（依赖的连接现在用不了）不算进连续出错，也不暂停：信号源照常到点再试，连接恢复后不等间隔马上跑一次
+// （工单 #685：连接恢复了，暂停的信号源一直停着，日程和会前提醒断了 20 天）。
+// 失败超过 staleAfterRuns 个间隔（signalSourceStaleSince）时，给用户一条通知、给「需要我」一行，每一段失败只一次。
 // 这里不认识任何具体的来源：邮件、日历都是数据。
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  AGENDA_FEED_LIMITS, SIGNAL_EVENT_LEVELS, SIGNAL_EVENT_SOURCE, SIGNAL_RECEIVED_KIND, SIGNAL_SOURCE_LIMITS,
+  AGENDA_FEED_LIMITS, SIGNAL_EVENT_LEVELS, SIGNAL_EVENT_SOURCE, SIGNAL_RECEIVED_KIND, SIGNAL_SOURCE_LIMITS, signalSourceStaleSince, WIDGETS_RESOURCE,
   type AgendaSnapshot, type SignalItem, type SignalRule, type SignalSourceDto,
 } from "@pi-lead-child/protocol";
 import {
-  addInbox, appendEvent, dueSignalSources, getAgendaFeed, getSignalSource, recordAgendaFeedError, recordSignalSourceRun,
-  syncAgendaFeed, type Db,
+  addInbox, addNotification, appendEvent, getAgendaFeed, getLocale, getSignalSource, listSignalSources, publishGatewayEvent,
+  recordAgendaFeedError, recordSignalSourceRun, syncAgendaFeed, widgetsUsingSignalSource, type Db,
 } from "@pi-lead-child/store";
+import { shortLocalTime, signalSourceText } from "./signal-source-runner.messages.js";
 
 export interface SignalCommandResult {
   exitCode: number | null;
@@ -80,7 +84,10 @@ export interface SignalCollectDeps {
 }
 
 // agenda: the command's `agenda` output (entries are checked by the feed's sync), present only when the command gave one.
-export type SignalCollectResult = { ok: true; items: SignalItem[]; agenda?: AgendaSnapshot } | { ok: false; error: string };
+// blockedBy: the run failed because this connection cannot be used now (a connection-side reason, not the source's fault).
+export type SignalCollectResult =
+  | { ok: true; items: SignalItem[]; agenda?: AgendaSnapshot }
+  | { ok: false; error: string; blockedBy?: string };
 
 const shellQuote = (value: string): string => `'${value.replace(/'/gu, `'\\''`)}'`;
 const clip = (value: string, max: number): string => (value.length > max ? `${value.slice(0, max)}…` : value);
@@ -137,6 +144,11 @@ function parseItems(output: string): SignalCollectResult {
   return { ok: true, items, ...(agenda ? { agenda } : {}) };
 }
 
+// 调用失败以后连接中心把连接标成了用不了（例如这一次就连不上）：算连接侧的原因。连接还好好的：算信号源自己的错。
+function blockedAfterCall(deps: SignalCollectDeps, connection: string): { blockedBy?: string } {
+  return deps.connections.problem?.(connection) ? { blockedBy: connection } : {};
+}
+
 /**
  * 跑一次：调连接、跑命令、解析条目。不写事件（建信号源以前的试跑、执行器每一次都用它）。
  * 任何一步不行都给原因，不抛错。
@@ -148,7 +160,7 @@ export async function collectSignalItems(
   for (const fetch of source.fetch) {
     // 连接现在用不了（授权失效、断开了）：写明原因。不先查的话，下面会把它说成「不是只读工具」。
     const problem = deps.connections.problem?.(fetch.connection) ?? null;
-    if (problem) return { ok: false, error: `${fetch.connection} 现在用不了：${clip(problem, 300)}` };
+    if (problem) return { ok: false, error: `${fetch.connection} 现在用不了：${clip(problem, 300)}`, blockedBy: fetch.connection };
     // 只读的才调：信号源是定时自己跑的，不能往外部账号里写。
     if (!deps.connections.isReadOnly(fetch.connection, fetch.tool)) {
       return { ok: false, error: `${fetch.connection} 的 ${fetch.tool} 不是只读工具（或者连接、工具不存在）：信号源只能调只读工具` };
@@ -157,9 +169,14 @@ export async function collectSignalItems(
     try {
       reply = await deps.connections.call(fetch.connection, fetch.tool, fetch.arguments ?? {});
     } catch (error) {
-      return { ok: false, error: `调 ${fetch.connection} 的 ${fetch.tool} 出错：${clip(error instanceof Error ? error.message : String(error), 300)}` };
+      return {
+        ok: false, error: `调 ${fetch.connection} 的 ${fetch.tool} 出错：${clip(error instanceof Error ? error.message : String(error), 300)}`,
+        ...blockedAfterCall(deps, fetch.connection),
+      };
     }
-    if (reply.isError) return { ok: false, error: `${fetch.connection} 的 ${fetch.tool} 返回了错误：${clip(reply.text, 300)}` };
+    if (reply.isError) {
+      return { ok: false, error: `${fetch.connection} 的 ${fetch.tool} 返回了错误：${clip(reply.text, 300)}`, ...blockedAfterCall(deps, fetch.connection) };
+    }
     let data: unknown;
     try { data = JSON.parse(reply.text); } catch { data = undefined; }
     results.push({ connection: fetch.connection, tool: fetch.tool, text: reply.text, ...(data === undefined ? {} : { data }) });
@@ -219,16 +236,67 @@ function wakeLeadForPause(db: Db, source: SignalSourceDto): void {
   });
 }
 
+/**
+ * 信号源很久没同步成功了（signalSourceStaleSince）：给用户一条通知，给「需要我」一行（needsUser），也叫醒 Lead。
+ * 按这一段失败的起点去重：同一段失败只说一次；成功一次以后再失败，算新的一段。
+ */
+function tellUserIfStale(db: Db, source: SignalSourceDto, at: Date): void {
+  const since = signalSourceStaleSince(source, at);
+  if (!since) return;
+  const dedup = `signal_source:${source.name}:stale:${since}`;
+  if (db.prepare("SELECT 1 FROM notifications WHERE dedup_key = ?").get(dedup) !== undefined) return;
+  const m = signalSourceText(getLocale(db));
+  const when = shortLocalTime(since);
+  const reason = source.lastError ?? "?";
+  const next = source.blockedBy ? m.staleBlocked(source.blockedBy) : source.enabled ? m.staleRetrying : m.stalePaused;
+  const body = [m.staleReason(when, reason), ...(source.agendaFeed ? [m.staleAgenda] : []), next].join("\n");
+  db.transaction(() => {
+    addNotification(db, {
+      kind: "signal_source_stale", urgency: "immediate", title: m.staleTitle(source.label, when), body,
+      createdAt: at.toISOString(), dedupKey: dedup,
+    });
+    addInbox(db, {
+      dedupScope: dedup,
+      severity: "attention",
+      source: "structural",
+      summary: [
+        `信号源「${source.label}」（${source.name}）从 ${since} 起没有同步成功，已经通知了用户。`,
+        `最后一次的原因：${reason}`,
+        source.agendaFeed ? `它带的外部日程 ${source.agendaFeed} 和会前提醒也停在这个时间。` : "",
+        source.blockedBy
+          ? `原因在连接 ${source.blockedBy}：连接恢复以后信号源会自己接着跑。连接要用户处理（例如重新授权）时告诉用户怎么做。`
+          : source.enabled ? "信号源还在按时间重试。看原因能不能修。" : "信号源已经暂停：修好以后用 perform_action(target_type='signal_source'，action='resume') 恢复。",
+      ].filter(Boolean).join("\n"),
+      payload: { kind: "signal_source_stale", signal: source.name, since, wakeLead: true, needsUser: true },
+      lossless: true,
+    });
+  }).immediate();
+}
+
 export function createSignalSourceRunner(db: Db, options: SignalSourceRunnerOptions): SignalSourceRunner {
   const now = options.now ?? (() => new Date());
   const running = new Set<string>();
+
+  // 上一次是因为连接用不了才失败的，现在那个连接好了：不等间隔，马上跑。
+  const connectionBack = (source: SignalSourceDto): boolean =>
+    source.blockedBy !== null && options.connections.problem !== undefined && options.connections.problem(source.blockedBy) === null;
+
+  // 记下一次运行：暂停了叫醒 Lead；停得久了告诉用户；成败变了时让页面重读用了它的数据的控件。
+  function record(source: SignalSourceDto, result: Parameters<typeof recordSignalSourceRun>[2], at: Date): void {
+    const recorded = recordSignalSourceRun(db, source.name, result, at);
+    if (!recorded) return;
+    if (recorded.paused) wakeLeadForPause(db, recorded.source);
+    tellUserIfStale(db, recorded.source, at);
+    if (recorded.source.lastStatus !== source.lastStatus && widgetsUsingSignalSource(db, source.name).length) {
+      publishGatewayEvent(db, { type: "snapshot.required", requiredScope: "tickets:view", payload: { resource: WIDGETS_RESOURCE }, now: at });
+    }
+  }
 
   async function runOne(source: SignalSourceDto): Promise<{ ok: true; emitted: number } | { ok: false; error: string }> {
     const collected = await collectSignalItems(source, options);
     const at = now();
     if (!collected.ok) {
-      const recorded = recordSignalSourceRun(db, source.name, { ok: false, error: collected.error }, at);
-      if (recorded?.paused) wakeLeadForPause(db, recorded.source);
+      record(source, { ok: false, error: collected.error, blockedBy: collected.blockedBy ?? null }, at);
       return collected;
     }
     // An agenda feed takes the whole snapshot on every run, the first one included: reminders for meetings that are
@@ -239,8 +307,7 @@ export function createSignalSourceRunner(db: Db, options: SignalSourceRunnerOpti
         : !collected.agenda ? "这个信号源接着外部日程，命令的输出要有 agenda 数组" : null;
       if (problem) {
         recordAgendaFeedError(db, source.agendaFeed, problem, at);
-        const recorded = recordSignalSourceRun(db, source.name, { ok: false, error: problem }, at);
-        if (recorded?.paused) wakeLeadForPause(db, recorded.source);
+        record(source, { ok: false, error: problem }, at);
         return { ok: false, error: problem };
       }
       syncAgendaFeed(db, source.agendaFeed, collected.agenda!, at);
@@ -277,7 +344,7 @@ export function createSignalSourceRunner(db: Db, options: SignalSourceRunnerOpti
       }, { receivedAt: at }))();
       if (result.inserted) emitted++;
     }
-    recordSignalSourceRun(db, source.name, { ok: true, emitted }, at);
+    record(source, { ok: true, emitted }, at);
     return { ok: true, emitted };
   }
 
@@ -290,8 +357,7 @@ export function createSignalSourceRunner(db: Db, options: SignalSourceRunnerOpti
       options.onError?.(`run ${source.name}`, error);
       const message = error instanceof Error ? error.message : String(error);
       try {
-        const recorded = recordSignalSourceRun(db, source.name, { ok: false, error: message }, now());
-        if (recorded?.paused) wakeLeadForPause(db, recorded.source);
+        record(source, { ok: false, error: message }, now());
       } catch (inner) {
         options.onError?.(`record ${source.name}`, inner);
       }
@@ -303,7 +369,18 @@ export function createSignalSourceRunner(db: Db, options: SignalSourceRunnerOpti
 
   return {
     async tick() {
-      const due = dueSignalSources(db, now()).filter((source) => !running.has(source.name));
+      const at = now();
+      const sources = listSignalSources(db);
+      // 暂停了、不再跑的信号源也要看：停得久了要告诉用户，不能只在暂停那一刻叫醒 Lead 一次。
+      for (const source of sources) {
+        try {
+          tellUserIfStale(db, source, at);
+        } catch (error) {
+          options.onError?.(`stale ${source.name}`, error);
+        }
+      }
+      const due = sources.filter((source) => !running.has(source.name) && source.enabled
+        && (source.nextRunAt === null || Date.parse(source.nextRunAt) <= at.getTime() || connectionBack(source)));
       await Promise.all(due.map((source) => guarded(source)));
     },
     async runNow(name) {
