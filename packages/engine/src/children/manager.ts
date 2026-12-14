@@ -861,7 +861,8 @@ async function runItemLifecycle(
   // 不碰工作区的执行（对话、代查）提示不变。
   const scratchDir = codingSkill ? ensureRunScratchDir({ itemId, runId, role }) : null;
   const scratchSection = scratchDir ? scratchPromptSection(scratchDir, role) : "";
-  // CPU 上限和收尾（工单 #696）：每个执行都经过启动垫片的看守，所以每次启动都带这一节。
+  // CPU 上限和收尾（工单 #696）：每个执行都经过启动垫片的看守。和表达规则一样，只在新会话的第一条提示里带，
+  // 续接和 fork 的会话里已经有它。
   const processLimitsSection = processLimitsPromptSection(executorCpuLimitSeconds());
   // 启动 runtime 的请求。resume 或 fork 的会话不存在时，同一个 Run 不带 resume、不 fork、换一个提示再启动一次
   // （startFreshSession）。工具桥在第一次启动之前建好，两次启动用同一个。
@@ -883,8 +884,8 @@ async function runItemLifecycle(
   const startRequest = (prompt: string, resumeSessionId: string | undefined, forkSession: boolean): RuntimeStartRequest => ({
     itemId, runId, role, purpose,
     prompt: [
-      `${prompt}${codingSkill}`, scratchSection, processLimitsSection, packetSection, criteriaSection(), ticketAttachmentsPromptSection(db, itemId), planSection(),
-      resumeSessionId ? "" : EXPRESSION_SECTION,
+      `${prompt}${codingSkill}`, scratchSection, packetSection, criteriaSection(), ticketAttachmentsPromptSection(db, itemId), planSection(),
+      resumeSessionId ? "" : processLimitsSection, resumeSessionId ? "" : EXPRESSION_SECTION,
     ].filter(Boolean).join("\n\n"),
     workdir, sessionDir: opts.sessionDir,
     // 启动垫片的文件放在数据目录里（工单 14），daemon 重启后还能找到（工单 15）。

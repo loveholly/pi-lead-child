@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { runItem } from "../src/children/manager.js";
-import { buildChildPrompt, EXPRESSION_SECTION } from "@pi-lead-child/core";
+import { buildChildPrompt, EXPRESSION_SECTION, executorCpuLimitSeconds } from "@pi-lead-child/core";
+import { processLimitsPromptSection } from "../src/children/ended-processes.js";
 import { openDb } from "@pi-lead-child/store";
 import { addAcceptanceCriteria, createItem, createRun, getItem, recordExecutionPlan } from "@pi-lead-child/store";
 import { getRun } from "@pi-lead-child/store";
@@ -427,7 +428,8 @@ describe("generic child manager", () => {
     await runItem(db, resumed, { ...common, sessionDir: join(dir, "sessions", "resumed"), prompt: "go on", resumeSessionId: "thread-1" });
 
     expect(prompts).toHaveLength(2);
-    expect(prompts[0]!.prompt).toBe(`do it\n\n${EXPRESSION_SECTION}`);
+    // 新会话还带上进程限制一节（工单 #696），续接的会话不带。
+    expect(prompts[0]!.prompt).toBe(`do it\n\n${processLimitsPromptSection(executorCpuLimitSeconds())}\n\n${EXPRESSION_SECTION}`);
     expect(prompts[1]).toEqual({ prompt: "go on", resumeSessionId: "thread-1" });
   });
 
