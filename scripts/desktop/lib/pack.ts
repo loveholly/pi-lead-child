@@ -39,6 +39,7 @@ export const REQUIRED_BUILD_FILES: readonly string[] = [
   "apps/daemon/dist/hindsight.mjs",
   "apps/daemon/dist/idle-compact.mjs",
   "apps/daemon/dist/launcher-shim.mjs",
+  "apps/daemon/dist/launcher-warden.mjs",
   "apps/daemon/dist/web/index.html",
   "apps/cli/dist/cli.mjs",
   ...RUNTIME_ASSET_FILES,

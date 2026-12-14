@@ -12,7 +12,8 @@ import { addActivity } from "@pi-lead-child/store";
 import { createIngestor } from "../pipeline/ingest.js";
 import { ticketAttachmentsPromptSection } from "../agent-tools/ticket-attachments.js";
 import { ensurePullRequestReviewGrant } from "./pr-review-grant.js";
-import { EXPRESSION_SECTION } from "@pi-lead-child/core";
+import { EXPRESSION_SECTION, executorCpuLimitSeconds } from "@pi-lead-child/core";
+import { endedProcessEventTexts, processLimitsPromptSection } from "./ended-processes.js";
 import { createRuntimeEventStore, recordSecurityAlert } from "@pi-lead-child/store";
 import {
   LEDGER_WRITE_ATTEMPTED_KIND, ledgerWriteAttemptAlertText, redactAndCap, redactKnownValues, secretEnvValues,
@@ -597,6 +598,15 @@ async function runItemLifecycle(
   // 恢复的 Run 已经有事件，从 1 编号会和它们撞 seq，INSERT OR IGNORE 就把这个事件丢了。
   const syntheticEvent = (input: RuntimeEventInput): RuntimeEvent =>
     ({ ...synthetic.event(input), seq: Number(getRun(db, runId)?.event_cursor ?? 0) + 1 }) as RuntimeEvent;
+  // 进程退出以后：启动垫片的看守结束的进程（撞了 CPU 上限的，和执行结束时收掉的）记成这次执行的事件（工单 #696）。
+  // 在内核自己的失败事件之前调用：那是终止事件，之后 synthetic 不再接受事件。
+  const recordEndedProcesses = (proc: RuntimeProcess | undefined): void => {
+    for (const text of endedProcessEventTexts(proc)) {
+      const event = syntheticEvent({ type: "runtime.stderr", text });
+      eventStore.persist(event);
+      opts.onEvent?.(event, { itemId, runId });
+    }
+  };
   const lifecycleCoordinator = (at: Date) => createCoordinator({ db, now: () => at });
 
   const recordRunStarted = (event: Extract<RuntimeEvent, { type: "run.started" }>) => {
@@ -868,6 +878,9 @@ async function runItemLifecycle(
   // 不碰工作区的执行（对话、代查）提示不变。
   const scratchDir = codingSkill ? ensureRunScratchDir({ itemId, runId, role }) : null;
   const scratchSection = scratchDir ? scratchPromptSection(scratchDir, role) : "";
+  // CPU 上限和收尾（工单 #696）：每个执行都经过启动垫片的看守。和表达规则一样，只在新会话的第一条提示里带，
+  // 续接和 fork 的会话里已经有它。
+  const processLimitsSection = processLimitsPromptSection(executorCpuLimitSeconds());
   // 启动 runtime 的请求。resume 或 fork 的会话不存在时，同一个 Run 不带 resume、不 fork、换一个提示再启动一次
   // （startFreshSession）。工具桥在第一次启动之前建好，两次启动用同一个。
   // 新会话的第一条提示末尾带上表达规则（core/expression.ts）。续接和 fork 的会话里已经有它，不重复发。
@@ -889,7 +902,7 @@ async function runItemLifecycle(
     itemId, runId, role, purpose,
     prompt: [
       `${prompt}${codingSkill}`, scratchSection, packetSection, criteriaSection(), ticketAttachmentsPromptSection(db, itemId), planSection(),
-      resumeSessionId ? "" : EXPRESSION_SECTION,
+      resumeSessionId ? "" : processLimitsSection, resumeSessionId ? "" : EXPRESSION_SECTION,
     ].filter(Boolean).join("\n\n"),
     workdir, sessionDir: opts.sessionDir,
     // 启动垫片的文件放在数据目录里（工单 14），daemon 重启后还能找到（工单 15）。
@@ -1125,6 +1138,7 @@ async function runItemLifecycle(
     // 旧进程这时已经失败。确保它退出，垫片写完退出记录，再开新进程。
     await handle.interrupt("runtime session expired");
     await processDone;
+    recordEndedProcesses(handle.process);
     if (isDetached) return "detached";
     // 用户在这期间暂停或停止了 Run：不再开新会话，失败按用户的动作收尾。
     const state = getRun(db, runId)?.state;
@@ -1336,6 +1350,7 @@ async function runItemLifecycle(
     }
     await processDone;
   }
+  recordEndedProcesses(handle.process);
   // 用户主动结束的 Run（paused / stopped）不得被这条尾巴改写成崩溃：暂停时我们刚刚
   // 亲手杀掉了进程，exit.ok 当然是 false，但那是预期内的。少了这两个状态，
   // 一次暂停会同时写下 "Run crashed" 检查点和一条 blocker。

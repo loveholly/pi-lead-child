@@ -15,14 +15,17 @@
 //   控制 socket   本 Run 专用。daemon 先用 token 认证，再发 stdin、close_stdin、signal 命令。
 // 垫片自己收到 SIGTERM、SIGINT 或 SIGHUP 时，先给 CLI 的进程组发 SIGTERM，宽限期后发 SIGKILL。
 // 启动目录被删除时，垫片也这样停止 CLI，然后退出（见 watchLaunchDir）。
+// 进程看守（launcher-warden.mjs，工单 #696）：CLI 起的每个进程有 CPU 时间上限；CLI 退出以后，垫片先结束这次执行
+// 留下的所有进程，再写退出记录。被上限杀掉和收尾时结束的进程记在退出记录的 processes 里。
 import { spawn } from "node:child_process";
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
-  chmodSync, closeSync, fstatSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync, writeSync,
+  chmodSync, closeSync, fstatSync, fsyncSync, openSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { TAG_ENV, createWarden } from "./launcher-warden.mjs";
 
 const PROTOCOL_VERSION = 1;
 // 一行 stdout 超过这个长度还没有换行时，先把已有的部分写成一帧，垫片不无限缓存。
@@ -144,6 +147,8 @@ function writeExitRecord(fields) {
     exitCode: null,
     signal: null,
     spawnError: null,
+    processes: warden?.records ?? [],
+    processesOmitted: warden?.omitted ?? 0,
     ...fields,
     outputBytes,
     endedAt: new Date().toISOString(),
@@ -171,6 +176,14 @@ let finished = false;
 let killTimer = null;
 /** @type {NodeJS.Timeout | null} */
 let launchDirCheck = null;
+/** @type {ReturnType<typeof createWarden> | null} */
+let warden = null;
+function realWorkdir() {
+  try { return realpathSync(typeof spec.cwd === "string" ? spec.cwd : process.cwd()); } catch { return null; }
+}
+// 看守的进程标记：CLI 和它的子孙进程都继承这个环境变量。随机值，和 token 无关。
+const launchTag = randomBytes(16).toString("hex");
+const wardenSpec = spec.warden && typeof spec.warden === "object" ? spec.warden : {};
 const stdoutFramer = framer("stdout", true);
 const stderrFramer = framer("stderr", false);
 
@@ -313,8 +326,8 @@ let spawned = false;
 try {
   child = spawn(spec.command, spec.args, {
     cwd: typeof spec.cwd === "string" ? spec.cwd : undefined,
-    // 环境原样交给 CLI。环境由 adapter 决定，垫片不增不减。
-    env: spec.env,
+    // 环境由 adapter 决定，垫片只加看守的进程标记（TAG_ENV）。
+    env: { ...spec.env, [TAG_ENV]: launchTag },
     stdio: [spec.stdin ? "pipe" : "ignore", "pipe", "pipe"],
     detached: true,
   });
@@ -341,8 +354,11 @@ if (child) {
   let drainTimer = null;
   /** @type {{ exitCode: number | null; signal: NodeJS.Signals | null } | null} */
   let exitInfo = null;
+  // CLI 退出以后先收尾（结束它留下的进程），收完才写退出记录。留下的进程常常还拿着 CLI 的管道，收掉它们管道才关。
+  /** @type {Promise<void>} */
+  let reaped = Promise.resolve();
   const settle = () => {
-    if (exitInfo && streamsOpen === 0) finish(exitInfo);
+    if (exitInfo && streamsOpen === 0) void reaped.then(() => finish(exitInfo ?? {}));
   };
   child.stdout?.on("data", (chunk) => stdoutFramer.write(chunk));
   child.stderr?.on("data", (chunk) => stderrFramer.write(chunk));
@@ -353,6 +369,20 @@ if (child) {
   child.stdin?.on("error", () => { /* CLI 不再读 stdin */ });
   child.once("spawn", () => {
     spawned = true;
+    if (child?.pid) {
+      warden = createWarden({
+        rootPid: child.pid,
+        tag: launchTag,
+        hostPid: Number.isInteger(wardenSpec.hostPid) ? wardenSpec.hostPid : null,
+        cpuLimitSeconds: Number.isFinite(wardenSpec.cpuLimitSeconds) ? wardenSpec.cpuLimitSeconds : null,
+        pollMs: Number.isFinite(wardenSpec.pollMs) ? wardenSpec.pollMs : undefined,
+        graceMs: Math.min(killGraceMs, 2_000),
+        // CLI 的工作目录，解开符号链接（lsof 和 /proc 报告的是真实路径）。
+        workdir: realWorkdir(),
+        log: (message) => log(`warden: ${message}`),
+      });
+      warden.start();
+    }
     handshake({ ok: true, childPid: child?.pid ?? null });
   });
   child.once("error", (error) => {
@@ -363,7 +393,8 @@ if (child) {
   child.once("exit", (exitCode, signal) => {
     childExited = true;
     exitInfo = { exitCode, signal };
-    drainTimer = setTimeout(() => finish(exitInfo ?? {}), DRAIN_MS);
+    reaped = warden ? warden.reap() : Promise.resolve();
+    drainTimer = setTimeout(() => void reaped.then(() => finish(exitInfo ?? {})), DRAIN_MS);
     settle();
   });
 }

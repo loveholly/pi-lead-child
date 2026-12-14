@@ -229,6 +229,21 @@ export function notifyFallbackMs(
   return positiveIntegerEnv(env, "PLC_NOTIFY_FALLBACK_MS", NOTIFY_FALLBACK_MS_DEFAULT);
 }
 
+// 执行者起的每个进程最多用多少秒 CPU（工单 #696，runtime 的 launcher-warden.mjs）。执行器 CLI 本身不计。
+// 等待型的长命令（测试、网络、sleep）几乎不用 CPU，不受影响。
+// PLC_EXECUTOR_CPU_LIMIT_SECONDS 改上限；0 或 off 关掉。值不对时用缺省值，不让执行因为配置写错而启动不了。
+export const EXECUTOR_CPU_LIMIT_SECONDS_DEFAULT = 300;
+
+export function executorCpuLimitSeconds(
+  env: Record<string, string | undefined> = process.env,
+): number | null {
+  const raw = env.PLC_EXECUTOR_CPU_LIMIT_SECONDS?.trim();
+  if (raw === undefined || raw === "") return EXECUTOR_CPU_LIMIT_SECONDS_DEFAULT;
+  if (raw === "0" || raw.toLowerCase() === "off") return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : EXECUTOR_CPU_LIMIT_SECONDS_DEFAULT;
+}
+
 export function loadArtifactStorageConfig(
   env: Record<string, string | undefined> = process.env,
 ): ArtifactStorageConfig {

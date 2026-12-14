@@ -1,7 +1,7 @@
 import type { RunPurpose, RuntimeId, TypedFailure } from "@pi-lead-child/core";
 import type { RuntimeProfile } from "./profile.js";
 import type { FailureEvidence } from "./typed-failure.js";
-import type { AttachableLaunch, LauncherIdentity } from "./launcher.js";
+import type { AttachableLaunch, EndedProcessRecord, LauncherIdentity } from "./launcher.js";
 import type { ModelDiscovery } from "./model-discovery.js";
 
 export interface RuntimeCapabilities {
@@ -111,6 +111,9 @@ export interface RuntimeProcess {
   readonly launcher?: LauncherIdentity;
   // daemon 正常停机时不再读这个进程，进程继续运行（工单 15）。只有垫片启动的进程有它。
   detach?(): void;
+  // 垫片的看守结束的进程（工单 #696）：撞了 CPU 上限的，和执行结束时收掉的。进程退出以后才有。
+  readonly endedProcesses?: readonly EndedProcessRecord[];
+  readonly endedProcessesOmitted?: number;
 }
 
 export interface RuntimeHandle {
