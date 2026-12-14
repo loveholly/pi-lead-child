@@ -35,17 +35,23 @@ interface ObservedEvent {
   failure?: { code?: string };
 }
 
+// How the adapter feeds the trace (the adapter chooses; core never names a runtime):
+//   - "session-events": the adapter passes the runtime's native session events (piEvent), which carry a measured
+//     duration per model call and per tool call;
+//   - "observed": only RuntimeEvents; tool calls are timed by when the daemon saw them, tokens come as totals.
+export type RunTraceMode = "session-events" | "observed";
+
 export class RunTrace {
   private readonly piEvents: ((event: any) => void) | null;
   private readonly toolStarts = new Map<string, number>();
   private usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, seen: false };
 
-  private constructor(private readonly recorder: TelemetryRecorder, private readonly handle: TraceHandle, private readonly mode: "pi" | "observed") {
-    this.piEvents = mode === "pi" ? createPiSpanBuilder(() => handle, { now: () => recorder.now() }) : null;
+  private constructor(private readonly recorder: TelemetryRecorder, private readonly handle: TraceHandle, private readonly mode: RunTraceMode) {
+    this.piEvents = mode === "session-events" ? createPiSpanBuilder(() => handle, { now: () => recorder.now() }) : null;
   }
 
   /** Starts the trace of one process, or null when no recorder is installed or the switch is off. */
-  static start(info: RunTraceInfo, mode: "pi" | "observed", recorder: TelemetryRecorder | null = activeTelemetry()): RunTrace | null {
+  static start(info: RunTraceInfo, mode: RunTraceMode, recorder: TelemetryRecorder | null = activeTelemetry()): RunTrace | null {
     if (!recorder) return null;
     const handle = recorder.startTrace(info.role, "plc.run", {
       "plc.run.id": info.runId,
@@ -59,7 +65,7 @@ export class RunTrace {
 
   get traceId(): string { return this.handle.traceId; }
 
-  /** A native pi session event (pi only). */
+  /** A native session event (mode "session-events" only). */
   piEvent(native: unknown): void {
     this.piEvents?.(native);
   }

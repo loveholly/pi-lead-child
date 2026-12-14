@@ -13,7 +13,7 @@ export {
   type ChildSpanInput, type SampleReason, type TelemetryRecorderOptions, type TraceKind,
 } from "./recorder.js";
 export { createPiSpanBuilder, usageAttrs, type PiSpanBuilderOptions } from "./pi-spans.js";
-export { RunTrace, type RunTraceInfo } from "./run-trace.js";
+export { RunTrace, type RunTraceInfo, type RunTraceMode } from "./run-trace.js";
 export {
   activeLeadTurn, recordModelCall, setActiveLeadTurn, withModelCallSpan, type ModelCallPurpose,
 } from "./lead.js";

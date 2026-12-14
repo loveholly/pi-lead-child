@@ -294,7 +294,7 @@ export class PiRuntime implements AgentRuntime {
       : [];
     writeLaunchNotices(proc.launcher.dir, notices);
     // Local telemetry: one trace for this process, a pi.ai.request span per model call from pi's own events.
-    const trace = RunTrace.start({ runId: request.runId, ticketId: request.itemId, role: request.role, runtime: "pi", model: request.model ?? null }, "pi");
+    const trace = RunTrace.start({ runId: request.runId, ticketId: request.itemId, role: request.role, runtime: "pi", model: request.model ?? null }, "session-events");
     return this.supervise(proc, request, false, notices, trace);
   }
 

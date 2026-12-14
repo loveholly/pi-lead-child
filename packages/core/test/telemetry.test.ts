@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { tempDir } from "@pi-lead-child/core/testing";
+import { tempDir } from "../testing/index.js";
 import { DEFAULT_TELEMETRY_SETTINGS, normalizeTelemetrySettings, type TelemetrySettingsDto } from "@pi-lead-child/protocol";
 import {
   RunTrace, TelemetryRecorder, createPiSpanBuilder, decodeTraceLine, encodeTraceLine, headSampled, listTelemetryFiles,
@@ -402,6 +402,6 @@ describe("a Run as a trace", () => {
   });
 
   it("starts nothing without a recorder", () => {
-    expect(RunTrace.start({ runId: 1, ticketId: 1, role: "executor", runtime: "pi" }, "pi", null)).toBeNull();
+    expect(RunTrace.start({ runId: 1, ticketId: 1, role: "executor", runtime: "pi" }, "session-events", null)).toBeNull();
   });
 });

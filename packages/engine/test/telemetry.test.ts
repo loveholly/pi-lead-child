@@ -55,7 +55,7 @@ const query = async (input: Record<string, unknown>) => (await asUser(queryTarge
 // A pi Run with model calls of the given seconds and tokens, and a Lead turn with one call.
 function record() {
   const run = (runId: number, ticketId: number, calls: Array<[number, number]>) => {
-    const trace = RunTrace.start({ runId, ticketId, role: "executor", runtime: "pi", model: "acme/model-x" }, "pi", recorder)!;
+    const trace = RunTrace.start({ runId, ticketId, role: "executor", runtime: "pi", model: "acme/model-x" }, "session-events", recorder)!;
     for (const [seconds, input] of calls) {
       now += seconds * 1000;
       trace.piEvent({
