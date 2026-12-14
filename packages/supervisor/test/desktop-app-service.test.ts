@@ -261,9 +261,13 @@ describe("the background service registered by the App (SMAppService)", () => {
   // asks for a repair, which removes the item, and fails. Only a registration after that gets a new item and a new pin.
   // The update waited 60 s for the supervisor and rolled back. Reproduced with a test App on macOS 27.2.1: re-registering
   // at once does not help; re-registering after launchd's second spawn does, every time.
-  // The fake below follows those rules.
-  function pinnedAppService(env: ReturnType<typeof fakeHost>, o: { binary: string; pinned: string; running: boolean }) {
+  // v1.19.1 (2026-12-14): the repair does not remove the item at once. The install registered again 45 ms after launchd
+  // asked for the repair; the item was still there, the new registration kept the old pin and was refused again. In the
+  // v1.17.0 log the item went away 50 to 100 ms after the repair started.
+  // The fake below follows those rules: the repair removes the item after `repairMs` of waiting (default 100 ms).
+  function pinnedAppService(env: ReturnType<typeof fakeHost>, o: { binary: string; pinned: string; running: boolean; repairMs?: number }) {
     let item: { pin: string } | null = { pin: o.pinned };
+    let repairLeftMs: number | null = null;
     let job: { runs: number; refused: boolean; waitedMs: number } | null = { runs: 1, refused: !o.running, waitedMs: 0 };
     env.host.loaded = o.running;
     const spawn = () => {
@@ -275,8 +279,8 @@ describe("the background service registered by the App (SMAppService)", () => {
         env.host.loaded = true;
         return;
       }
-      // The second spawn after a refusal is launchd's repair: it removes the item, then fails too.
-      if (job.refused && job.runs >= 2) item = null;
+      // The second spawn after a refusal is launchd's repair: it fails too, and it removes the item a little later.
+      if (job.refused && job.runs >= 2 && repairLeftMs === null) repairLeftMs = o.repairMs ?? 100;
       job.refused = true;
     };
     const service: DesktopAppService & { launchdStartsItAgain(): boolean } = {
@@ -316,6 +320,13 @@ describe("the background service registered by the App (SMAppService)", () => {
     };
     // Time passes only in sleep: launchd spawns a refused job again after ThrottleInterval.
     env.deps.sleep = async (ms) => {
+      if (repairLeftMs !== null) {
+        repairLeftMs -= ms;
+        if (repairLeftMs <= 0) {
+          item = null;
+          repairLeftMs = null;
+        }
+      }
       if (!job?.refused) return;
       job.waitedMs += ms;
       if (job.waitedMs >= 30_000) spawn();
@@ -353,6 +364,26 @@ describe("the background service registered by the App (SMAppService)", () => {
       expect(f.host.events.find((event) => event.code === "app_service_stale_signature")).toMatchObject({ step: "launchd" });
       expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app unregister", "app register", "app unregister", "app register"]);
       expect(existsSync(f.plistPath)).toBe(false);
+    });
+
+    it("waits for the repair to remove the old item before it registers again (v1.19.1)", async () => {
+      // Registered again 45 ms after the repair started: refused again, rolled back after 60 s.
+      const f = machine();
+      f.deps.appService = pinnedAppService(f, { binary: "launcher", pinned: "app-1.19.0", running: false });
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+      expect(launchdDone(f.host.events)?.code).toBeUndefined();
+      expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual(["app unregister", "app register", "app unregister", "app register"]);
+    });
+
+    it("waits for another repair when the first one was slower than the wait", async () => {
+      const f = machine();
+      f.deps.appService = pinnedAppService(f, { binary: "launcher", pinned: "app-1.19.0", running: false, repairMs: 8_000 });
+      expect(await runDesktopInstall(f.deps)).toMatchObject({ ok: true, outcome: "installed" });
+      expect(launchdDone(f.host.events)?.code).toBeUndefined();
+      expect(f.host.calls.filter((call) => call.startsWith("app "))).toEqual([
+        "app unregister", "app register", "app unregister", "app register", "app unregister", "app register",
+      ]);
+      expect(f.host.events.filter((event) => event.code === "app_service_stale_signature")).toHaveLength(1);
     });
 
     it("keeps one registration when the new binary starts", async () => {
