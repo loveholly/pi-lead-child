@@ -26,12 +26,59 @@ beforeEach(() => {
 afterEach(() => { liveChildren().clear(); });
 
 describe("watchdog stall detection", () => {
-  it("first strike → attention, second consecutive → blocker", () => {
-    const wd = createWatchdog(db, { stallMs: 15 * 60_000 });
+  it("first strike → attention, the next one a threshold later → blocker", () => {
+    let at = Date.now();
+    const wd = createWatchdog(db, { stallMs: 15 * 60_000, now: () => new Date(at) });
     wd.check();
     expect(listInbox(db, { severity: "attention" }).some((r) => r.summary.includes("疑似卡死"))).toBe(true);
+    at += 15 * 60_000;
     wd.check();
     expect(listInbox(db, { severity: "blocker" }).some((r) => r.summary.includes("疑似卡死"))).toBe(true);
+  });
+
+  // 工单 #686：#644 后台跑 vitest 20 多分钟，Run 没有事件。看门狗每分钟报一次，第 2 次起是 blocker，第 4 次熔断成「异常频繁」。
+  it("backs off on a stuck run instead of reporting every minute, and never opens the 异常频繁 fuse for it", () => {
+    let at = Date.now();
+    const wd = createWatchdog(db, { stallMs: 15 * 60_000, now: () => new Date(at), probeActivity: () => ({ state: "idle" }) });
+    const reports: number[] = [];
+    for (let minute = 0; minute < 180; minute++) {
+      const before = listInbox(db).length + listInbox(db).reduce((n, r) => n + (JSON.parse(r.payload).mergedCount ?? 0), 0);
+      wd.check();
+      const after = listInbox(db).length + listInbox(db).reduce((n, r) => n + (JSON.parse(r.payload).mergedCount ?? 0), 0);
+      if (after > before) reports.push(minute);
+      at += 60_000;
+    }
+    // 第 1 次马上报，之后间隔 15、30、60、…… 分钟：3 小时里 4 次，不是 180 次。
+    expect(reports).toEqual([0, 15, 45, 105]);
+    expect(listInbox(db).some((r) => r.summary.includes("异常频繁"))).toBe(false);
+    const blockers = listInbox(db, { severity: "blocker" });
+    // 还没交给 Lead 的同一个根因并进一行：只叫醒 Lead 一次。
+    expect(blockers).toHaveLength(1);
+    expect(JSON.parse(blockers[0]!.payload)).toMatchObject({ repeatKey: expect.stringContaining("watchdog_stall:run:"), mergedCount: 2 });
+  });
+
+  it("does not report a quiet run whose child processes or background output are still active", () => {
+    let at = Date.now();
+    const seen: Array<{ pid: number | null; windowMs: number }> = [];
+    const wd = createWatchdog(db, {
+      stallMs: 15 * 60_000,
+      now: () => new Date(at),
+      probeActivity: (input) => { seen.push({ pid: input.pid, windowMs: input.windowMs }); return { state: "active", reason: "vitest" }; },
+    });
+    for (let minute = 0; minute < 30; minute++) { wd.check(); at += 60_000; }
+    expect(listInbox(db).filter((r) => r.summary.includes("疑似卡死"))).toEqual([]);
+    expect(seen.length).toBe(30);
+    expect(seen[0]!.windowMs).toBe(15 * 60_000);
+  });
+
+  it("waits one round when it cannot tell yet whether the child processes are busy", () => {
+    let state: "unknown" | "idle" = "unknown";
+    const wd = createWatchdog(db, { stallMs: 15 * 60_000, probeActivity: () => ({ state }) });
+    wd.check();
+    expect(listInbox(db)).toEqual([]);
+    state = "idle";
+    wd.check();
+    expect(listInbox(db).map((r) => r.severity)).toEqual(["attention"]);
   });
 
   it("recovered activity resets strikes; no live child → silent", () => {

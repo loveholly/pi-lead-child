@@ -39,6 +39,9 @@ export function addInbox(
     itemId?: number; dedupScope?: string; severity: "blocker" | "attention";
     source: "structural" | "semantic"; summary: string; payload?: unknown;
     lossless?: boolean;
+    // 同一个根因的重复报告（例如看门狗对同一个 Run 的多次卡死探测，工单 #686）共用一个键，记在 payload.repeatKey。
+    // 只对 blocker 起作用：还没交给 Lead 的同键行在，就并进去；熔断按根因计数，同键的多行只算一次，已经报过的根因不触发熔断。
+    repeatKey?: string;
   },
 ): { id: number | null; suppressed: boolean } {
   // scope 必须在 JS 里拼好再绑定：SQL 里写 'item:' || ? 会让 better-sqlite3 把数字按浮点绑，
@@ -47,7 +50,9 @@ export function addInbox(
   const itemId = args.itemId ?? null;
   const subject = args.itemId !== undefined ? `工单 #${args.itemId}` : scope;
   // 这一条自己的 payload：合并、熔断时它不再有自己的 inbox 行，原文都在它的事件里（工单 01 第 5 步）。
-  const original = asObject(args.payload);
+  const repeatKey = args.repeatKey?.trim() || undefined;
+  const original = repeatKey ? { ...asObject(args.payload), repeatKey } : asObject(args.payload);
+  const storedPayload = repeatKey ? original : args.payload ?? {};
   const event = (inboxId: number, delivery: InboxDelivery, sourceRef: string, fuseOpened?: boolean) => appendInboxEvent(db, () => ({
     inboxId, delivery, sourceRef, itemId, scope, severity: args.severity, source: args.source,
     summary: args.summary, payload: original, ...(fuseOpened !== undefined ? { fuseOpened } : {}),
@@ -72,11 +77,33 @@ export function addInbox(
 
     if (args.severity === "blocker" && !args.lossless) {
       const fuseLimits = inboxFuseLimits(db);
+      const windowModifier = `-${Math.floor(fuseLimits.windowMs / 1000)} seconds`;
+      if (repeatKey) {
+        // 同一个根因还有一行没交给 Lead：并进去，不另起一行，也不多叫醒 Lead 一次。
+        const pending = db.prepare(
+          `SELECT id, payload FROM inbox WHERE dedup_scope = ? AND severity = 'blocker' AND state = 'pending'
+             AND json_valid(payload) AND json_extract(payload, '$.repeatKey') = ?
+           ORDER BY id DESC LIMIT 1`,
+        ).get(scope, repeatKey) as { id: number; payload: string } | undefined;
+        if (pending) {
+          const count = recordMerged(db, pending, args.summary, { lastSummary: true });
+          event(pending.id, "merged", `inbox:${pending.id}:merge:${count}`);
+          return { id: pending.id, suppressed: true };
+        }
+      }
+      // 这个根因在时间窗里已经报过：重复报告不是新的异常，不进熔断（工单 #686）。
+      const knownCause = repeatKey !== undefined && db.prepare(
+        `SELECT 1 FROM inbox WHERE dedup_scope = ? AND severity = 'blocker' AND created_at > datetime('now', ?)
+           AND json_valid(payload) AND json_extract(payload, '$.repeatKey') = ? LIMIT 1`,
+      ).get(scope, windowModifier, repeatKey) !== undefined;
       // 时间窗按秒写成 SQLite 的修饰符（1 小时是 '-3600 seconds'，和原来的 '-1 hour' 一样）。created_at 是 datetime('now') 的格式。
-      const recent = (db.prepare(
-        "SELECT COUNT(*) AS n FROM inbox WHERE dedup_scope = ? AND severity = 'blocker' AND created_at > datetime('now', ?)",
-      ).get(scope, `-${Math.floor(fuseLimits.windowMs / 1000)} seconds`) as { n: number }).n;
-      if (recent >= fuseLimits.count - 1) {
+      // 按根因计数：同一个 repeatKey 的多行只算一条。
+      const recent = knownCause ? 0 : (db.prepare(
+        `SELECT COUNT(DISTINCT CASE WHEN json_valid(payload) AND json_extract(payload, '$.repeatKey') IS NOT NULL
+             THEN 'key:' || json_extract(payload, '$.repeatKey') ELSE 'row:' || id END) AS n
+         FROM inbox WHERE dedup_scope = ? AND severity = 'blocker' AND created_at > datetime('now', ?)`,
+      ).get(scope, windowModifier) as { n: number }).n;
+      if (!knownCause && recent >= fuseLimits.count - 1) {
         // 熔断：转为/复用聚合通知。
         // 配额计数曾写在 items.notify_quota_used，该列已随 Item 模型删除：它是一份可以从
         // inbox 自身推导出来的冗余状态。现在直接按 dedup_scope 在本表内统计一小时内的
@@ -87,7 +114,7 @@ export function addInbox(
           `SELECT id, payload FROM inbox WHERE dedup_scope = ? AND severity = 'blocker' AND summary LIKE '%异常频繁%'
              AND (state = 'pending' OR created_at > datetime('now', ?))
            ORDER BY id DESC LIMIT 1`,
-        ).get(scope, `-${Math.floor(fuseLimits.windowMs / 1000)} seconds`) as { id: number; payload: string } | undefined;
+        ).get(scope, windowModifier) as { id: number; payload: string } | undefined;
         // 被折叠的每一条原文都作为一条事件留在日志里（工单 01 第 5 步），聚合行上只有计数和最新的摘要。
         if (fuse) {
           const p = JSON.parse(fuse.payload || "{}");
@@ -116,7 +143,7 @@ export function addInbox(
        VALUES (?, ?, ?, ?, ?, ?)`,
     ).run(
       itemId, scope,
-      args.severity, args.source, args.summary, JSON.stringify(args.payload ?? {}),
+      args.severity, args.source, args.summary, JSON.stringify(storedPayload),
     );
     const id = Number(r.lastInsertRowid);
     event(id, "row", `inbox:${id}`);

@@ -57,6 +57,39 @@ describe("inbox DAO", () => {
     expect(JSON.parse(fused.payload).lastSummary).toBe("b4");
   });
 
+  // 工单 #686：看门狗对同一个 Run 的多次卡死探测是同一个根因，不能算成三次异常、熔断成「异常频繁」。
+  describe("repeated reports of one root cause", () => {
+    const stall = (summary: string) => addInbox(db, {
+      itemId, severity: "blocker", source: "structural", summary, repeatKey: "watchdog_stall:run:7",
+    });
+
+    it("merges into the pending row of the same cause", () => {
+      const first = stall("s2");
+      expect(stall("s3")).toEqual({ id: first.id, suppressed: true });
+      const rows = listInbox(db, { severity: "blocker" });
+      expect(rows).toHaveLength(1);
+      expect(JSON.parse(rows[0]!.payload)).toMatchObject({ repeatKey: "watchdog_stall:run:7", mergedCount: 1, lastSummary: "s3" });
+    });
+
+    it("does not open the fuse after Lead has seen earlier reports of the same cause", () => {
+      for (const summary of ["s2", "s3", "s4", "s5"]) {
+        const result = stall(summary);
+        expect(result.suppressed).toBe(false);
+        markInbox(db, [result.id!], "consumed");
+      }
+      expect(listInbox(db, { severity: "blocker" }).some((r) => r.summary.includes("异常频繁"))).toBe(false);
+    });
+
+    it("counts one cause once when other blockers come in", () => {
+      markInbox(db, [stall("s2").id!], "consumed");
+      markInbox(db, [stall("s3").id!], "consumed");
+      expect(addInbox(db, { itemId, severity: "blocker", source: "structural", summary: "crash" }).suppressed).toBe(false);
+      // 第三个不同的根因照常熔断。
+      expect(addInbox(db, { itemId, severity: "blocker", source: "structural", summary: "other" }).suppressed).toBe(true);
+      expect(listInbox(db, { severity: "blocker" }).some((r) => r.summary.includes("异常频繁"))).toBe(true);
+    });
+  });
+
   // #266：熔断行被 Lead 处理掉以后，同一个小时里的下一条 blocker 找不到 pending 的熔断行，又开一行新的熔断，
   // 打开熔断的那一条照常叫醒 Lead。blocker 一直来，熔断就一直叫醒 Lead，等于没有熔断。
   // 时间窗里的熔断行不论处理没处理，后来的都折进它，只加计数，不再叫醒。

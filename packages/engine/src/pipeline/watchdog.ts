@@ -13,6 +13,7 @@ import {
 import { runtimeDisplayName, typedFailure } from "@pi-lead-child/runtime";
 import { createDispatcher } from "../coordinator/dispatch.js";
 import { createCoordinator } from "../coordinator/service.js";
+import { createRunActivityProbe, type RunActivity, type RunActivityProbe } from "./run-activity.js";
 import {
   checkpointReminderDue,
   readCheckpointPolicyState,
@@ -34,7 +35,12 @@ interface WatchdogOptions {
   log?: (line: string) => void;
   checkpointPolicy?: CheckpointPolicyConfig;
   sendReminder?: (itemId: number, runId: number, message: string) => Promise<void> | void;
+  // Run 没有事件时，它是不是还在干活（子进程的 CPU、后台输出）。不给时用 run-activity.ts 的缺省做法。
+  probeActivity?: RunActivityProbe;
 }
+
+// 同一段沉默里两次卡死报告之间最长隔多久。
+export const STALL_REPORT_MAX_GAP_MS = 4 * 60 * 60_000;
 
 function addNotificationActivity(
   db: Db,
@@ -196,6 +202,7 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
   const now = opts.now ?? (() => new Date());
   const log = opts.log ?? (() => {});
   const checkpointPolicy = opts.checkpointPolicy ?? loadCheckpointPolicyConfig();
+  const probeActivity = opts.probeActivity ?? createRunActivityProbe(db);
 
   const checkStartStalls = (at: Date): void => {
     const cutoff = new Date(at.getTime() - startStall).toISOString();
@@ -246,18 +253,41 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
       if (!child) continue;
       // 它在等自己提的决定或审批的答复（工具调用挂着）：不是卡死。负责人的答复可能要几个小时。
       if (hasPendingChildRequests(db, item.id)) continue;
-      const prior = (db.prepare(
-        `SELECT COUNT(*) AS n FROM activities
+      const runId = db.prepare("SELECT 1 FROM runs WHERE id=?").get(child.runId) ? child.runId : null;
+      // 没有事件不等于没在干活（工单 #686）：后台跑测试时子进程在用 CPU、后台输出在写。有活动就不算卡死，这一轮不报。
+      // 第一次看它的进程时还没法比 CPU（unknown），也先不报，下一轮再看。
+      if (runId !== null) {
+        const pid = child.handle?.pid ?? child.proc?.pid
+          ?? (db.prepare("SELECT pid FROM runs WHERE id=?").get(runId) as { pid: number | null } | undefined)?.pid ?? null;
+        let activity: RunActivity;
+        try {
+          activity = probeActivity({ runId, pid, at, windowMs: stallMs });
+        } catch (error) {
+          log(`[watchdog] run #${runId} activity probe failed: ${error instanceof Error ? error.message : String(error)}`);
+          activity = { state: "idle" };
+        }
+        if (activity.state === "active") {
+          log(`[watchdog] item #${item.id} run #${runId} quiet but active: ${activity.reason}`);
+          continue;
+        }
+        if (activity.state === "unknown") continue;
+      }
+      const reported = db.prepare(
+        `SELECT COUNT(*) AS n, MAX(created_at) AS last FROM activities
          WHERE item_id=? AND kind='notification'
            AND json_extract(payload, '$.kind')='watchdog_stall'
            AND julianday(created_at) > julianday(?)`,
-      ).get(item.id, item.last_activity_at) as { n: number }).n;
-      const strike = prior + 1;
+      ).get(item.id, item.last_activity_at) as { n: number; last: string | null };
+      const strike = reported.n + 1;
+      // 退避（工单 #686）：同一段沉默里，第 2 次报告离上一次至少一个阈值，之后每次间隔翻倍，最长 4 小时。
+      // 以前每分钟报一次，每次都叫醒 Lead，却没有新信息。
+      if (reported.last) {
+        const gap = Math.min(stallMs * 2 ** (strike - 2), STALL_REPORT_MAX_GAP_MS);
+        if (at.getTime() - Date.parse(reported.last) < gap) continue;
+      }
       addNotificationActivity(db, {
         itemId: item.id,
-        runId: db.prepare("SELECT 1 FROM runs WHERE id=?").get(child.runId)
-          ? child.runId
-          : null,
+        runId,
         payload: { kind: "watchdog_stall", strike },
         now: at,
       });
@@ -266,6 +296,9 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
         severity: strike >= 2 ? "blocker" : "attention",
         source: "structural",
         summary: `工单 #${item.id} 疑似卡死：超过 ${Math.round(stallMs / 60_000)} 分钟无任何事件（第 ${strike} 次探测）`,
+        payload: { kind: "watchdog_stall", runId, strike },
+        // 同一个 Run 的多次探测是同一个根因：还没交给 Lead 的并进一行，也不算成「异常频繁」。
+        repeatKey: `watchdog_stall:run:${runId ?? `item:${item.id}`}`,
       });
     }
   };
