@@ -7,7 +7,8 @@ import { tempDir } from "@pi-lead-child/core/testing";
 import { createItem, getWorkspace, openDb } from "@pi-lead-child/store";
 import { prepareRunWorkspaceNowForTesting } from "../src/coordinator/workspace-policy.js";
 import {
-  chooseWorktreeBase, fetchOrigin, originDefaultBranch, refreshFreshWorktree, resetFetchThrottleForTests,
+  chooseWorktreeBase, fetchOrigin, originDefaultBranch, refreshFreshWorktree, resetFetchThrottleForTests, targetForkPoint,
+  workspaceTarget,
 } from "../src/coordinator/workspace-remote.js";
 
 function git(cwd: string, ...args: string[]): string {
@@ -119,5 +120,66 @@ describe("refreshFreshWorktree", () => {
     await fetchOrigin(user, { force: true });
     expect(await refreshFreshWorktree(db, workspace)).toBeNull();
     expect(getWorkspace(db, workspace.id)!.base_ref).toBe(workspace.base_ref);
+  });
+});
+
+// #655：开 PR、合并检查、交付快照都从 workspaceTarget 取目标分支。用户主检出停在哪个分支，只在没有 origin 时算数。
+describe("workspaceTarget", () => {
+  it("is the branch recorded when the worktree was cut, even while the user's checkout is on another branch", async () => {
+    const { user } = repos();
+    const db = openDb(join(tempDir("plc-remote-db-"), "plc.db"));
+    const itemId = createItem(db, { title: "t", brief: "b", createdBy: "lead", workdir: user });
+    const workspace = prepareRunWorkspaceNowForTesting(db, itemId, { role: "executor", purpose: "execution" }).workspace!;
+    git(user, "checkout", "-q", "-b", "fix/unrelated");
+    commit(user, "unrelated.txt");
+
+    const target = await workspaceTarget(db, workspace);
+    expect(target).toMatchObject({ branch: "master", source: "recorded" });
+    expect(target.refs.map((entry) => entry.ref)).toEqual(["refs/remotes/origin/master", "refs/heads/master"]);
+    db.close();
+  });
+
+  it("is origin's default branch when nothing was recorded, and the checkout's branch only without origin", async () => {
+    const { user } = repos();
+    const db = openDb(join(tempDir("plc-remote-db-"), "plc.db"));
+    git(user, "checkout", "-q", "-b", "fix/unrelated");
+    expect(await workspaceTarget(db, { id: 1, owner_item_id: 1, repo_root: user })).toMatchObject({ branch: "master", source: "origin" });
+
+    const local = tempDir("plc-remote-local-");
+    execFileSync("git", ["init", "-q", "-b", "trunk", local]);
+    commit(local, "a.txt");
+    git(local, "checkout", "-q", "-b", "work");
+    expect(await workspaceTarget(db, { id: 2, owner_item_id: 1, repo_root: local })).toMatchObject({
+      branch: "work", source: "checkout", refs: [{ name: "work", ref: "refs/heads/work" }],
+    });
+    db.close();
+  });
+
+  it("is the parent ticket's branch for a worktree cut inside the parent's worktree", async () => {
+    const { user } = repos();
+    const db = openDb(join(tempDir("plc-remote-db-"), "plc.db"));
+    const parentItem = createItem(db, { title: "parent", brief: "b", createdBy: "lead", workdir: user });
+    const parent = prepareRunWorkspaceNowForTesting(db, parentItem, { role: "executor", purpose: "execution" }).workspace!;
+    const target = await workspaceTarget(db, { id: parent.id + 100, owner_item_id: parentItem + 1, repo_root: parent.path });
+    expect(target).toMatchObject({ branch: parent.branch, source: "parent" });
+    db.close();
+  });
+});
+
+describe("targetForkPoint", () => {
+  it("is the newest merge-base with the target, after the branch merged the target's new commits", async () => {
+    const { user, colleague } = repos();
+    const base = git(user, "rev-parse", "HEAD");
+    git(user, "checkout", "-q", "-b", "work");
+    commit(user, "mine.txt");
+    expect(await targetForkPoint(user, "HEAD", { branch: "master", source: "origin", refs: [{ name: "origin/master", ref: "refs/remotes/origin/master" }] }))
+      .toBe(base);
+    const latest = commit(colleague, "b.txt");
+    git(colleague, "push", "-q", "origin", "master");
+    git(user, "fetch", "-q", "origin");
+    git(user, "merge", "-q", "--no-edit", "origin/master");
+    const refs = [{ name: "origin/master", ref: "refs/remotes/origin/master" }, { name: "master", ref: "refs/heads/master" }];
+    expect(await targetForkPoint(user, "HEAD", { branch: "master", source: "origin", refs })).toBe(latest);
+    expect(await targetForkPoint(user, "HEAD", { branch: null, source: null, refs: [] })).toBeNull();
   });
 });

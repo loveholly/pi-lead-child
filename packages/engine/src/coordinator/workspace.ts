@@ -15,7 +15,7 @@ import {
 } from "@pi-lead-child/store";
 import { repositoryIdentity, warmRepositoryIdentity } from "./project-resolver.js";
 import {
-  chooseWorktreeBase, chooseWorktreeBaseAsync, originDefaultBranchAsync, recordWorktreeBase, type WorktreeBase,
+  chooseWorktreeBase, chooseWorktreeBaseAsync, originDefaultBranchAsync, recordWorktreeBase, workspaceTarget, type WorktreeBase,
 } from "./workspace-remote.js";
 import { workspaceContentHash } from "./workspace-integrity.js";
 import { readPullRequestStateWithGh, workspacePullRequestUrl, type PullRequestStateReader } from "./pull-request-state.js";
@@ -703,6 +703,13 @@ export function reconcileWorkspaces(db: Db): WorkspaceReconcileResult {
   return { checked: candidates.length, recovered, failed };
 }
 
+// 本地合并只能合进用户仓库现在的分支。它不是工作区的目标分支（workspaceTarget）时不合并：
+// 以前合进用户正停着的不相干功能分支（#655）。给 Lead 和用户的出路：开 PR，或者先把仓库切到目标分支。
+function targetMismatch(id: number, target: string | null, current: string): Error {
+  return new Error(`workspace #${id} integration target ${target ?? "(unknown branch)"} is not the current branch ${current || "(detached)"}; `
+    + `open a pull request into ${target ?? "the target branch"}, or ask the user to switch the checkout to ${target ?? "the target branch"} first`);
+}
+
 export function integrateWorkspace(db: Db, id: number, targetBranch?: string): Promise<Workspace> {
   return withWorkspaceLock(id, () => integrateWorkspaceNow(db, id, targetBranch));
 }
@@ -713,11 +720,9 @@ async function integrateWorkspaceNow(db: Db, id: number, targetBranch?: string):
   if (workspace.mode !== "isolated" || !workspace.repo_root || !workspace.branch) {
     throw new Error(`workspace #${id} is not an isolated git workspace`);
   }
-  const target = targetBranch ?? await git(["branch", "--show-current"], workspace.repo_root);
+  const target = targetBranch ?? (await workspaceTarget(db, workspace)).branch;
   const currentBranch = await git(["branch", "--show-current"], workspace.repo_root);
-  if (!target || target !== currentBranch) {
-    throw new Error(`workspace integration target ${target || "(detached)"} is not the current branch ${currentBranch || "(detached)"}`);
-  }
+  if (!target || target !== currentBranch) throw targetMismatch(id, target, currentBranch);
   try {
     await git(["merge", "--no-edit", workspace.branch], workspace.repo_root);
   } catch (error) {
@@ -943,14 +948,19 @@ async function pullRequestVerdict(
  * 说明分支没有目标里还没有的改动。squash 合并以后分支又加了提交时，合并结果多了这些改动，不算已合并。
  * 冲突、没有共同历史、git 太旧等任何错误都按「没合并」处理：出错永远不会导致删除。
  */
-export async function contentMergedInto(repoRoot: string, head: string): Promise<string | null> {
-  const targets: string[] = [];
-  const defaultBranch = await originDefaultBranchAsync(repoRoot);
-  if (defaultBranch) targets.push(`origin/${defaultBranch}`);
-  targets.push("HEAD");
-  for (const target of targets) {
+// targets：要比的分支（名字给人看，ref 给 git）。交付视图传工作区的目标分支（workspaceTarget，#655）；
+// 不传时比 origin 的默认分支和用户 checkout 的 HEAD（定期清理、释放用）。
+export async function contentMergedInto(
+  repoRoot: string, head: string, targets?: Array<{ name: string; ref: string }>,
+): Promise<string | null> {
+  if (!targets) {
+    targets = [];
+    const defaultBranch = await originDefaultBranchAsync(repoRoot);
+    if (defaultBranch) targets.push({ name: `origin/${defaultBranch}`, ref: `refs/remotes/origin/${defaultBranch}` });
+    targets.push({ name: "HEAD", ref: "HEAD" });
+  }
+  for (const { name: target, ref } of targets) {
     try {
-      const ref = target === "HEAD" ? "HEAD" : `refs/remotes/${target}`;
       if (Number(await git(["rev-list", "--count", `${ref}..${head}`], repoRoot)) === 0) return target;
       const [merged, current] = await Promise.all([
         git(["merge-tree", "--write-tree", ref, head], repoRoot),
@@ -1229,6 +1239,8 @@ async function integrateIsolatedWorkspaceNow(
       + "Ask the user to commit or stash them first");
   }
   const target = await git(["branch", "--show-current"], workspace.repo_root!);
+  const intended = (await workspaceTarget(db, workspace)).branch;
+  if (!intended || intended !== target) throw targetMismatch(id, intended, target);
   let outcome: { workspace: Workspace; branchDeleted: boolean };
   if (existsSync(workspace.path)) {
     await integrateWorkspace(db, id);

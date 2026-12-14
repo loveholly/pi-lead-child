@@ -31,6 +31,7 @@ import {
   activeRuns, deliveryWorkspace, diffEntries, firstLine, GitCommandError, gitRun, normalizeDeliveryPath, redact,
   uncommittedFileCount, workspaceHead, type DiffEntry, type GitFailureKind,
 } from "./delivery-source.js";
+import { targetForkPoint, workspaceTarget } from "./workspace-remote.js";
 
 // 交付最多列这么多文件（协议的 files maxItems）。再多就截断：客户端严格校验，多一个文件整个交付页都加载不出来
 // （2026-10-21 审查 L1）。成果里列的文件排在前面，不会被截掉。
@@ -187,11 +188,14 @@ export function deliveryDiff(repo: string, base: string, head: string): ReturnTy
 }
 
 // 隔离分支上的交付：base..head 的 diff。算不出来时抛 GitCommandError。
+// 基线：分支从工作区的目标分支（workspaceTarget，和开 PR、合并检查同一个）分出来的那个提交。分支合并过、rebase 过
+// 目标分支以后，base_ref 还是切 worktree 时的旧提交，base_ref..head 会把目标分支后来的改动也算进来（#655）。
+// 算不出来时用 base_ref。
 async function gitContent(
-  workspace: Workspace, outcome: OutcomeSnapshot | null, head: string, uncommittedFiles: number | null,
+  db: Db, workspace: Workspace, outcome: OutcomeSnapshot | null, head: string, uncommittedFiles: number | null,
 ): Promise<SnapshotContent> {
-  const base = workspace.base_ref!;
   const repo = workspace.repo_root!;
+  const base = await targetForkPoint(repo, head, await workspaceTarget(db, workspace)) ?? workspace.base_ref!;
   const notes = agentFileNotes(outcome);
   const [entries, commits] = await Promise.all([diff(repo, base, head), commitList(repo, base, head)]);
   const files = entries.map((entry) => snapshotFile(entry, notes));
@@ -350,7 +354,7 @@ async function captureDeliverySnapshot(
   let content: SnapshotContent;
   try {
     const uncommittedFiles = input.pinned ? input.pinned.uncommittedFiles : await uncommittedFileCount(workspace);
-    content = await gitContent(workspace, outcome, head, uncommittedFiles);
+    content = await gitContent(db, workspace, outcome, head, uncommittedFiles);
   } catch (error) {
     if (!(error instanceof GitCommandError)) throw error;
     recordGitFailure(db, { itemId: input.itemId, executorRunId: input.executorRunId, reason: input.reason, head, error });

@@ -133,9 +133,14 @@ export async function workspaceHead(db: Db, workspace: Workspace, opts: { timeou
 
 // worktree 里没提交的文件数。worktree 不在时为 0。git status 失败或超时时为 null：不知道，不能拿来比较
 // （工单 04 审查 L9：以前当成 0，计数在 0 和 N 之间跳，每跳一次多存一份快照）。
-export async function uncommittedFileCount(workspace: Workspace, opts: { timeout?: number } = {}): Promise<number | null> {
+// untracked=false：只数已跟踪文件的改动。开 PR、更新 PR 只推提交，未跟踪的文件（测试留下的临时文件等）进不了 PR，
+// 不拦这两步（#655）；合并以后会删 worktree，未跟踪的文件也会丢，所以合并、放弃照旧全数。
+export async function uncommittedFileCount(
+  workspace: Workspace, opts: { timeout?: number; untracked?: boolean } = {},
+): Promise<number | null> {
   if (!worktreePresent(workspace)) return 0;
-  const status = await gitRun(["status", "--porcelain", "--untracked-files=normal"], workspace.path, opts);
+  const untracked = opts.untracked === false ? "--untracked-files=no" : "--untracked-files=normal";
+  const status = await gitRun(["status", "--porcelain", untracked], workspace.path, opts.timeout ? { timeout: opts.timeout } : {});
   return status.ok ? status.stdout.split("\n").filter(Boolean).length : null;
 }
 

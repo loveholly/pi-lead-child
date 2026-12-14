@@ -173,3 +173,70 @@ export async function refreshFreshWorktree(db: Db, workspace: Workspace): Promis
   recordWorktreeBase(db, workspace, { ref: remoteRef, branch });
   return getWorkspace(db, workspace.id) ?? null;
 }
+
+// ── 工作区的目标分支 ───────────────────────────────────────────────────────────────
+// 改动最后要合进哪个分支。开 PR 的 base、交付视图的提交数和冲突判断、合并、交付快照的基线都用它（#655）。
+// 以前交付视图和合并读用户主检出现在停的分支：用户正停在不相干的功能分支上时，提交数数成 498 个，
+// 还报「和目标分支有冲突」，PR 的 base 却是 master，GitHub 上只有 6 个提交、可以合并。
+
+export interface WorkspaceTarget {
+  // 目标分支名；不知道时为 null（没有 origin、用户的仓库又在分离 HEAD 上）。
+  branch: string | null;
+  // 这个分支在本地能用的引用：先 origin 的（refs/remotes/origin/<分支>），再本地的（refs/heads/<分支>）。
+  refs: Array<{ name: string; ref: string }>;
+  // 从哪里定的：建 worktree 时记下的（recorded）、父工单的 worktree 分支（parent）、origin 的默认分支（origin）、
+  // 用户仓库现在的分支（checkout，只在没有 origin 时）。
+  source: "recorded" | "parent" | "origin" | "checkout" | null;
+}
+
+/**
+ * 工作区的目标分支，所有用到「目标分支」的地方都从这里取：
+ *   1. 嵌套 worktree（repo_root 是父工单的 worktree）：父工单的分支，改动合进父工单
+ *      （这种 worktree 切的时候记下的是 origin 的默认分支，不能用它）；
+ *   2. 建 worktree 时记下的分支（recordWorktreeBase；以后工单或用户指定目标分支时也记在这里）；
+ *   3. origin 的默认分支；
+ *   4. 没有 origin 时：用户仓库现在的分支，和以前一样。
+ * 用户主检出现在停在哪个分支，只在第 4 种情况下算数。
+ */
+export async function workspaceTarget(
+  db: Db, workspace: Pick<Workspace, "id" | "owner_item_id" | "repo_root">,
+): Promise<WorkspaceTarget> {
+  const repo = workspace.repo_root;
+  if (!repo) return { branch: null, refs: [], source: null };
+  const parent = db.prepare(
+    `SELECT branch FROM workspaces WHERE path=? AND id<>? AND git_worktree=1 AND branch IS NOT NULL
+     AND branch NOT LIKE 'refs/%' ORDER BY id DESC LIMIT 1`,
+  ).get(repo, workspace.id) as { branch: string } | undefined;
+  const recorded = parent ? null : worktreeBaseBranch(db, workspace);
+  let branch: string | null = parent?.branch ?? recorded ?? null;
+  let source: WorkspaceTarget["source"] = parent ? "parent" : recorded ? "recorded" : null;
+  if (!branch) {
+    branch = await originDefaultBranchAsync(repo);
+    source = branch ? "origin" : null;
+  }
+  if (!branch) {
+    branch = await asyncGit(["branch", "--show-current"], repo) || null;
+    source = branch ? "checkout" : null;
+  }
+  if (!branch) return { branch: null, refs: [], source: null };
+  const refs: WorkspaceTarget["refs"] = [];
+  for (const [name, ref] of [[`origin/${branch}`, `refs/remotes/origin/${branch}`], [branch, `refs/heads/${branch}`]] as const) {
+    if (await asyncGit(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], repo)) refs.push({ name, ref });
+  }
+  return { branch, refs, source };
+}
+
+/**
+ * 分支 head 从目标分支分出来的那个提交：head 和目标分支每个引用的 merge-base 里最新的一个。交付快照拿它当基线，
+ * 分支合并过、rebase 过目标分支以后，文件列表里也只有这张工单自己的改动。算不出来时为 null，调用方用 base_ref。
+ */
+export async function targetForkPoint(repo: string, head: string, target: WorkspaceTarget): Promise<string | null> {
+  let best: string | null = null;
+  for (const { ref } of target.refs) {
+    const base = await asyncGit(["merge-base", head, ref], repo);
+    if (!base) continue;
+    if (!best) best = base;
+    else if (best !== base && await asyncGit(["merge-base", "--is-ancestor", best, base], repo) !== null) best = base;
+  }
+  return best;
+}

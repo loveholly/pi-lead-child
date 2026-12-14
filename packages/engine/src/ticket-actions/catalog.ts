@@ -808,7 +808,7 @@ export const TICKET_ACTIONS: TicketActionCatalog = {
       const { openPullRequest } = delivery.actions;
       if (openPullRequest.available) return AVAILABLE;
       // 已经开过 PR：PR 落后于分支时推送更新（#620），不只报「已经开过 PR」。
-      if (pullRequestBehind(env.db, item.id, delivery)) return AVAILABLE;
+      if (await pullRequestBehind(env.db, item.id, delivery)) return AVAILABLE;
       if (delivery.workspace?.pullRequestUrl) return unavailable(`已经开过 PR，PR 已经是分支最新的提交：${delivery.workspace.pullRequestUrl}`);
       return unavailable(openPullRequest.reason ?? "现在不能开 PR。");
     },
@@ -819,7 +819,7 @@ export const TICKET_ACTIONS: TicketActionCatalog = {
         : { actor: "user" as const };
       const runner = env.pullRequestRunner ? { runner: env.pullRequestRunner } : {};
       const current = await env.delivery();
-      if (current.workspace?.pullRequestUrl && pullRequestBehind(db, item.id, current)) {
+      if (current.workspace?.pullRequestUrl && await pullRequestBehind(db, item.id, current)) {
         const { pullRequestUrl, bodyUpdated, ...delivery } = await updateDeliveryPullRequest(db, item.id, { reason, by: actor, ...runner });
         return { delivery, pullRequestUrl, updated: true, bodyUpdated };
       }
