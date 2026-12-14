@@ -230,41 +230,5 @@ export function runTelemetryQuery(request: TelemetryQueryRequest, deps: Telemetr
   return { query: "tokens", rows: tokens(request, deps, sinceMs, limit), coverage: coverage(deps.settings, sinceMs) };
 }
 
-/** Plain text of a result, for the CLI and for Lead. */
-export function telemetryResultText(result: TelemetryQueryResult): string {
-  const owner = (o: TelemetryOwnerDto) => (o.kind === "run"
-    ? `Run ${o.runId ?? "?"}（工单 #${o.ticketId ?? "?"}，${o.role ?? "?"}，${o.runtime ?? "?"}）`
-    : `Lead 回合 ${o.traceId.slice(0, 8)}`);
-  const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
-  switch (result.query) {
-    case "status": {
-      const { settings, usage } = result.summary;
-      const rate = settings.sampleRate;
-      const slow = settings.slowMs;
-      return [
-        `遥测：${settings.enabled ? "开" : "关"}`,
-        `采样率：Lead 回合 ${rate.leadTurn}%，执行者 ${rate.executorRun}%，核查员 ${rate.reviewerRun}%（出错的和慢的一律保留）`,
-        `慢阈值：模型调用 ${seconds(slow.modelCall)}，工具调用 ${seconds(slow.toolCall)}，Lead 回合 ${seconds(slow.leadTurn)}，执行 ${Math.round(slow.run / 60_000)} 分钟`,
-        `保留：${settings.retention.days} 天，最多 ${settings.retention.maxTotalMb} MB`,
-        `占用：${(usage.totalBytes / 1024 / 1024).toFixed(1)} MB，${usage.files} 个文件，${usage.days} 天${usage.oldestDay ? `（最早 ${usage.oldestDay}）` : ""}`,
-        `写盘失败：${usage.writeFailures} 次；内存里没结束的 trace：${usage.openTraces} 条`,
-      ].join("\n");
-    }
-    case "trace":
-      return result.found ? result.tree : `没有找到 trace ${result.traceId}（没被采样，或者已经轮转删掉了）。`;
-    case "slowest":
-      return [
-        result.rows.length ? `最慢的${result.kind === "model" ? "模型调用" : "工具调用"}：` : `没有${result.kind === "model" ? "模型调用" : "工具调用"}的记录。`,
-        ...result.rows.map((row, index) => `${index + 1}. ${seconds(row.durationMs)}  ${row.name}  ${owner(row.owner)}  ${row.timing}`
-          + `${row.isError ? "  出错" : ""}  ${row.startedAt}  trace ${row.owner.traceId}`),
-        result.coverage.note,
-      ].join("\n");
-    case "tokens":
-      return [
-        result.rows.length ? "最费 token 的回合：" : "没有 token 的记录。",
-        ...result.rows.map((row, index) => `${index + 1}. ${owner(row.owner)}  输入 ${row.input}  输出 ${row.output}  缓存读 ${row.cacheRead}`
-          + `  缓存写 ${row.cacheWrite}  成本 $${row.costUsd}  ${row.calls ? `${row.calls} 次调用` : "整次执行"}  ${row.startedAt}`),
-        result.coverage.note,
-      ].join("\n");
-  }
-}
+// The text of a result is in protocol (telemetryResultText): the CLI prints it without the engine.
+export { telemetryResultText } from "@pi-lead-child/protocol";

@@ -9,7 +9,8 @@ import { ControlPlaneClientError, type ControlPlaneClient } from "@pi-lead-child
 import {
   KERNEL_RUNTIME_IDS, TICKET_LIST_VIEWS,
   type BindingDto, type DaemonLocalStatus, type KernelRuntimeId, type MaintenanceAction, type SupervisorCommand,
-  type TicketListView, type UserItemActionId,
+  TELEMETRY_LIMITS, telemetryResultText,
+  type TelemetryQueryRequest, type TelemetryQueryResult, type TicketListView, type UserItemActionId,
 } from "@pi-lead-child/protocol";
 import { CliError } from "./daemon-link.js";
 import type { StoredCliCredential } from "./credential-file.js";
@@ -20,7 +21,7 @@ import * as render from "./render.js";
 export type GatewayClient = Pick<ControlPlaneClient,
   | "createTicket" | "listTickets" | "getTicket" | "getActivities" | "performTicketAction" | "performAttemptAction"
   | "getLeadTrust" | "setLeadTrust" | "getLeadDelegation" | "setLeadDelegation" | "recheckRuntimes"
-  | "createPairing" | "listBindings" | "revokeBinding" | "getAishStatus" | "forgetAish" | "getOwnBinding">;
+  | "createPairing" | "listBindings" | "revokeBinding" | "getAishStatus" | "forgetAish" | "getOwnBinding" | "performUiAction">;
 
 export interface GatewaySession {
   client: GatewayClient;
@@ -431,6 +432,66 @@ export function buildProgram(deps: CliDeps): Command {
   leadCmd.command("model").description("显示当前 Lead 模型与已配置 provider").action(ops(["lead-model"]));
   leadCmd.command("use <provider/model>").description("把 Lead 默认模型写入 config.json（改完需重启 daemon）")
     .action((spec: string) => ops(["lead-use", spec])());
+
+  // 本机遥测（docs/telemetry-design.md 第 7.2 节）：调 daemon 的 telemetry.query 操作，和 Lead 的 query_telemetry 是同一个函数。
+  const telemetry = program.command("telemetry").description("查本机遥测：最慢的调用、最费 token 的回合、一条 trace、状态（采样过的数据）");
+  const runTelemetry = async (request: TelemetryQueryRequest, json: boolean | undefined) => {
+    const { client } = await deps.gateway();
+    const response = await client.performUiAction("telemetry", "lead", "query", { input: request });
+    const result = response.result as TelemetryQueryResult;
+    deps.out(json ? JSON.stringify(result, null, 2) : telemetryResultText(result));
+  };
+  const since = (value: string) => {
+    if (!/^[1-9][0-9]{0,3}[mhd]$/.test(value)) throw new CliError("--since 写成 90m、24h 或 7d");
+    return value;
+  };
+  const limit = (value: string) => {
+    const n = positiveId(value, "--limit");
+    if (n > TELEMETRY_LIMITS.queryLimit.max) throw new CliError(`--limit 最多 ${TELEMETRY_LIMITS.queryLimit.max}`);
+    return n;
+  };
+  type Filters = { run?: string; ticket?: string; since?: string; limit?: string; json?: boolean };
+  const filters = (opts: Filters): Omit<TelemetryQueryRequest, "query"> => ({
+    ...(opts.run !== undefined ? { runId: positiveId(opts.run, "--run") } : {}),
+    ...(opts.ticket !== undefined ? { ticketId: positiveId(opts.ticket, "--ticket") } : {}),
+    ...(opts.since !== undefined ? { since: since(opts.since) } : {}),
+    ...(opts.limit !== undefined ? { limit: limit(opts.limit) } : {}),
+  });
+  telemetry.command("slowest")
+    .description("最慢的模型调用（或工具调用）")
+    .option("--run <id>", "只看这次执行")
+    .option("--ticket <id>", "只看这张工单的执行")
+    .option("--since <window>", "时间窗口：90m、24h、7d（缺省 7d）")
+    .option("--kind <kind>", "model 或 tool", "model")
+    .option("--limit <n>", "最多几行（缺省 10，最多 50）")
+    .option("--json", "输出 JSON")
+    .action(run(async (opts: Filters & { kind: string }) => {
+      if (opts.kind !== "model" && opts.kind !== "tool") throw new CliError("--kind 只能是 model 或 tool");
+      await runTelemetry({ query: "slowest", kind: opts.kind, ...filters(opts) }, opts.json);
+    }));
+  telemetry.command("tokens")
+    .description("最费 token 的回合：Lead 回合按回合加总，执行按执行加总")
+    .option("--run <id>", "只看这次执行")
+    .option("--ticket <id>", "只看这张工单的执行")
+    .option("--since <window>", "时间窗口：90m、24h、7d（缺省 7d）")
+    .option("--limit <n>", "最多几行（缺省 10，最多 50）")
+    .option("--json", "输出 JSON")
+    .action(run(async (opts: Filters) => {
+      await runTelemetry({ query: "tokens", ...filters(opts) }, opts.json);
+    }));
+  telemetry.command("trace <traceId>")
+    .description("画出一条 trace 的调用树")
+    .option("--json", "输出 JSON")
+    .action(run(async (traceId: string, opts: { json?: boolean }) => {
+      if (!/^[0-9a-f]{32}$/.test(traceId)) throw new CliError("traceId 是 32 位十六进制");
+      await runTelemetry({ query: "trace", traceId }, opts.json);
+    }));
+  telemetry.command("status")
+    .description("总开关、采样率、慢阈值、保留设置、占用和写盘失败的次数")
+    .option("--json", "输出 JSON")
+    .action(run(async (opts: { json?: boolean }) => {
+      await runTelemetry({ query: "status" }, opts.json);
+    }));
 
   return program;
 }
