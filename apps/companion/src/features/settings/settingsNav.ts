@@ -10,7 +10,7 @@ type Messages = ReturnType<typeof settingsMessages>;
 
 export type SettingsSectionId =
   | 'profile' | 'appearance' | 'connections' | 'channels' | 'device' | 'devices' | 'model' | 'memory' | 'standing-orders' | 'runtimes'
-  | 'host-bypass' | 'shadow';
+  | 'host-bypass' | 'shadow' | 'diagnostics';
 
 // 名字在 settings.messages.ts（settingsMessages 的 items、groups），按界面语言取。
 export type SettingsItem = {
@@ -60,7 +60,11 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   {
     // 执行工单的 child runtime（Codex、Claude Code、pi）。停用的不再派活、不做核查，Lead 也不再推荐它（2026-10-19）。
     id: 'execution',
-    items: [{ id: 'runtimes', href: '/settings/runtimes', icon: 'split' }],
+    items: [
+      { id: 'runtimes', href: '/settings/runtimes', icon: 'split' },
+      // 诊断（docs/telemetry-design.md 第 8.2 节）：本机遥测的开关、采样率、慢阈值和保留。Lead 也能改。
+      { id: 'diagnostics', href: '/settings/diagnostics', icon: 'clock' },
+    ],
   },
 ];
 
@@ -79,7 +83,7 @@ export function settingsSectionForPath(pathname: string, { desktop }: { desktop:
   const section = segments[1];
   if (section === undefined) return desktop ? 'profile' : null;
   if (section === 'profile' || section === 'appearance' || section === 'connections' || section === 'channels' || section === 'device' || section === 'devices' || section === 'model' || section === 'memory'
-    || section === 'standing-orders' || section === 'runtimes' || section === 'host-bypass' || section === 'shadow') return section;
+    || section === 'standing-orders' || section === 'runtimes' || section === 'host-bypass' || section === 'shadow' || section === 'diagnostics') return section;
   return null;
 }
 
