@@ -447,9 +447,15 @@ describe("the process warden", () => {
     strays.push(...pids);
     expect(pids).toHaveLength(2);
     for (const pid of pids) expect(alive(pid)).toBe(false);
-    expect(child.endedProcesses.map((entry) => [entry.pid, entry.reason]).sort())
-      .toEqual(pids.map((pid) => [pid, "run_ended"]).sort());
-    expect(child.endedProcesses.every((entry) => entry.command.includes("while :; do sleep 1; done"))).toBe(true);
+    // Both shells are recorded. The `sleep 1` that a shell was running at that moment is a leftover of the run too,
+    // so it is stopped and recorded as well (宿主机 2026-12-14：4 条记录，2 个 shell 加它们的 sleep)。
+    const recorded = child.endedProcesses.map((entry) => entry.pid);
+    for (const pid of pids) expect(recorded).toContain(pid);
+    for (const entry of child.endedProcesses) {
+      expect(entry.reason).toBe("run_ended");
+      expect(entry.command).toMatch(/^(sh -c while :; do sleep 1; done|sleep 1)$/);
+      expect(alive(entry.pid)).toBe(false);
+    }
   }, 20_000);
 
   // 守护进程化（setsid 再让父进程马上退出）：看守来不及在进程树里看到它，只能靠环境变量标记认出。
@@ -469,14 +475,15 @@ describe("the process warden", () => {
   }, 20_000);
 
   it("stops the leftovers when the run is stopped, and leaves another run's processes alone", async () => {
-    const script = `
-      const c = require("node:child_process").spawn("sh", ["-c", "while :; do sleep 1; done"], { stdio: "ignore", detached: true });
+    // Each run sleeps for its own duration, so every process (the shell and its sleep) shows which run started it.
+    const script = (seconds: string) => `
+      const c = require("node:child_process").spawn("sh", ["-c", "while :; do sleep ${seconds}; done"], { stdio: "ignore", detached: true });
       c.unref();
       console.log("pid=" + c.pid);
       setInterval(() => {}, 1000);
     `;
-    const first = await launch(script, WARDEN);
-    const second = await launch(script, WARDEN);
+    const first = await launch(script("1.01"), WARDEN);
+    const second = await launch(script("1.02"), WARDEN);
     const firstResult = collect(first);
     const secondResult = collect(second);
     const pidOf = async (proc: LaunchedProcess): Promise<number> => {
@@ -494,9 +501,15 @@ describe("the process warden", () => {
     expect(alive(firstPid)).toBe(false);
     expect(alive(secondPid)).toBe(true);
     expect(alive(process.pid)).toBe(true);
-    expect(first.endedProcesses.map((entry) => entry.pid)).toEqual([firstPid]);
+    // The first run's records are its shell and, if it was sleeping then, its own sleep; nothing of the second run.
+    const firstRecords = first.endedProcesses;
+    expect(firstRecords.map((entry) => entry.pid)).toContain(firstPid);
+    expect(firstRecords.map((entry) => entry.pid)).not.toContain(secondPid);
+    for (const entry of firstRecords) expect(entry.command).toMatch(/^(sh -c while :; do sleep 1\.01; done|sleep 1\.01)$/);
     second.kill("SIGTERM");
     await secondResult;
     expect(alive(secondPid)).toBe(false);
+    expect(second.endedProcesses.map((entry) => entry.pid)).toContain(secondPid);
+    for (const entry of second.endedProcesses) expect(entry.command).toMatch(/^(sh -c while :; do sleep 1\.02; done|sleep 1\.02)$/);
   }, 30_000);
 });
