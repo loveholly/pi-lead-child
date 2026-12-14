@@ -116,7 +116,7 @@ export class TraceHandle {
       name: input.name,
       startMs: Math.min(input.startMs, input.endMs),
       endMs: input.endMs,
-      attributes: { ...(input.attributes ?? {}) },
+      attributes: { ...input.attributes },
       events: input.events ?? [],
       links: [],
       status: input.status ?? "ok",
