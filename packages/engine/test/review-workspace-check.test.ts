@@ -3,7 +3,7 @@
 // 主线程上：每次核查启动，daemon 停摆约 1 小时 45 分钟，/v1/health 不回答。
 // 现在核查前后的指纹异步算、有时限，git 仓库按 git 的视角算，被忽略的文件不读也不比较。
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
@@ -13,6 +13,7 @@ import { createItem, createRun, getItem, getRun, getWorkspace, openDb, pauseRun,
 import { runItem } from "../src/children/manager.js";
 import { createDispatcher } from "../src/coordinator/dispatch.js";
 import { provisionWorkspace } from "../src/coordinator/workspace.js";
+import { runScratchDir } from "../src/coordinator/run-scratch.js";
 import {
   beginReviewWorkspaceCheck,
   compareReviewFingerprints,
@@ -61,11 +62,12 @@ function completedReview(): RecordedEvent[] {
 // reviewer 在运行中途交结论，并对工作区做 change() 里的事（例如跑测试写了缓存）。
 async function review(
   db: Db,
-  input: { itemId: number; dir: string; dbPath: string; change: () => void },
+  input: { itemId: number; dir: string; dbPath: string; change: () => void; prompts?: string[] },
 ): Promise<{ id: number; error_code: string | null }> {
   const reviewer = new ReplayRuntime({ runtime: "claude", events: completedReview() });
   const start = reviewer.start.bind(reviewer);
   reviewer.start = async (request) => {
+    input.prompts?.push(request.prompt);
     input.change();
     createDispatcher(db).submitReviewVerdict({ runId: request.runId, verdict: "pass", evidence: "独立复跑全部测试" });
     return start(request);
@@ -91,7 +93,7 @@ describe("reviewer workspace check on a shared checkout", () => {
     const preHash = await beginReviewWorkspaceCheck(db, runId, getWorkspace(db, workspaceId)!);
 
     expect(otherWorkRan).toBe(true);
-    expect(preHash).toMatch(/^tree:[0-9a-f]{64}$/);
+    expect(preHash).toMatch(/^tracked:[0-9a-f]{64}$/);
   });
 
   it("accepts the verdict when only ignored files change during the review", async () => {
@@ -108,8 +110,52 @@ describe("reviewer workspace check on a shared checkout", () => {
       verdict: string; pre_hash: string; post_hash: string;
     } | undefined;
     expect(verdict).toMatchObject({ verdict: "pass" });
-    expect(verdict!.pre_hash).toMatch(/^tree:/);
+    expect(verdict!.pre_hash).toMatch(/^tracked:/);
     expect(compareReviewFingerprints(verdict!.pre_hash, verdict!.post_hash)).toBe("matching");
+  });
+
+  // 回归（工单 #639 / #652）：仓库没有忽略 .scratch/，核查员往 .scratch/review/ 写了日志和截图。核查通过、也交了结论，
+  // 但这次核查被记成 review_workspace_drift，结论没入账。未跟踪的临时文件不在交付的分支里，不让结论作废。
+  it("accepts a passing verdict when the reviewer leaves untracked temporary files in the workspace", async () => {
+    const { db, dir, repo, dbPath } = checkout("plc-review-check-scratch-");
+    const { itemId } = sharedReviewTicket(db, repo);
+    const prompts: string[] = [];
+
+    const run = await review(db, {
+      itemId, dir, dbPath, prompts,
+      change: () => {
+        mkdirSync(join(repo, ".scratch", "review"), { recursive: true });
+        writeFileSync(join(repo, ".scratch", "review", "review.log"), "all tests passed\n");
+        writeFileSync(join(repo, "notes.md"), "reviewer notes\n");
+      },
+    });
+
+    expect(run.error_code).toBeNull();
+    expect(db.prepare("SELECT verdict FROM review_verdicts WHERE run_id=?").get(run.id)).toEqual({ verdict: "pass" });
+    expect(db.prepare("SELECT state FROM review_workspace_checks WHERE run_id=?").get(run.id)).toEqual({ state: "passed" });
+    // 核查员的提示给了工作区之外的临时目录，不再教它把截图存进工作区的 .scratch/review/。
+    const scratch = runScratchDir({ itemId, runId: run.id, role: "reviewer" });
+    expect(prompts[0]).toContain(`Your scratch directory is ${scratch}`);
+    expect(prompts[0]).not.toContain(".scratch/review/");
+    expect(existsSync(scratch)).toBe(true);
+    expect(scratch.startsWith(repo)).toBe(false);
+  });
+
+  it("still rejects the verdict when the reviewer commits a change to the branch", async () => {
+    const { db, dir, repo, dbPath } = checkout("plc-review-check-commit-");
+    const { itemId } = sharedReviewTicket(db, repo);
+
+    const run = await review(db, {
+      itemId, dir, dbPath,
+      change: () => {
+        writeFileSync(join(repo, "added.txt"), "reviewer file\n");
+        git(repo, ["add", "added.txt"]);
+        git(repo, ["commit", "-qm", "reviewer commit"]);
+      },
+    });
+
+    expect(run.error_code).toBe("review_workspace_drift");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM review_verdicts WHERE run_id=?").get(run.id)).toEqual({ n: 0 });
   });
 
   it("still rejects the verdict when the reviewer changes a tracked file", async () => {
@@ -197,15 +243,18 @@ describe("review workspace fingerprints", () => {
   it("marks a missing workspace as measured, so deleting it still counts as a change", async () => {
     const { dir, repo } = checkout("plc-review-check-missing-");
     const before = await reviewWorkspaceFingerprint(repo);
-    expect(await reviewWorkspaceFingerprint(join(dir, "gone"))).toBe("tree:missing");
-    expect(compareReviewFingerprints(before, "tree:missing")).toBe("drifted");
+    expect(await reviewWorkspaceFingerprint(join(dir, "gone"))).toBe("tracked:missing");
+    expect(compareReviewFingerprints(before, "tracked:missing")).toBe("drifted");
   });
 
   it("can only say matching or drifted when both sides were measured the same way", () => {
-    const tree = `tree:${"a".repeat(64)}`;
+    const tree = `tracked:${"a".repeat(64)}`;
     const legacy = "b".repeat(64);
     expect(compareReviewFingerprints(tree, tree)).toBe("matching");
-    expect(compareReviewFingerprints(tree, `tree:${"c".repeat(64)}`)).toBe("drifted");
+    expect(compareReviewFingerprints(tree, `tracked:${"c".repeat(64)}`)).toBe("drifted");
+    // 工单 #652 以前的指纹（tree:，含未跟踪文件）和只算跟踪文件的指纹比不出结果，不判成「改过」。
+    expect(compareReviewFingerprints(`tree:${"a".repeat(64)}`, tree)).toBe("unknown");
+    expect(compareReviewFingerprints(`tree:${"a".repeat(64)}`, `tree:${"a".repeat(64)}`)).toBe("matching");
     expect(compareReviewFingerprints(tree, "unmeasured:timed out")).toBe("unknown");
     // 部署前开始的核查，核查前的指纹是旧的同步算法：和新指纹比不出结果。
     expect(compareReviewFingerprints(legacy, tree)).toBe("unknown");

@@ -5,7 +5,7 @@
 //   · 已经结束的核查用操作层的 review_attempt.attach_evidence 补挂（ui-actions/review-evidence.ts）：页面入口和 Lead 的
 //     perform_action。不重跑核查，不改交付、核查的结论和工单的阶段：只多几行证据。
 //
-// 读文件（readWorkspaceImage）只读那次核查的工作区里的文件：
+// 读文件（readWorkspaceImage）只读那次核查的工作区里的文件，或者它在工作区之外的临时目录里的文件（工单 #652）：
 //   · 路径（相对工作区，或者绝对路径）解析以后要在工作区里；`..` 跑出去的拒绝。
 //   · 符号链接按真实路径算：指向工作区外的拒绝。
 //   · 像密钥、凭证的文件（.env、*.pem、*.key、id_rsa、credentials*、secrets.*，.git、.ssh 里的）一律不读。
@@ -25,6 +25,8 @@ import {
   publishGatewayEvents, type Db,
 } from "@pi-lead-child/store";
 import type { Run } from "@pi-lead-child/core";
+
+import { runScratchDir } from "../coordinator/run-scratch.js";
 
 /** 挂不了的原因：invalid_input（路径、类型、标准不对）、not_found（核查、工作区、文件不在）、not_allowed（越界、敏感文件）。 */
 export class ReviewEvidenceError extends Error {
@@ -135,6 +137,34 @@ export async function readWorkspaceImage(root: string, requested: string): Promi
   }
 }
 
+/**
+ * 在几个目录里读一张图片（readWorkspaceImage 的规则不变）：绝对路径用包含它的那个目录，相对路径相对第一个目录。
+ * 哪个目录都不包含时拒绝。
+ */
+export async function readEvidenceImage(roots: readonly string[], requested: string): Promise<WorkspaceImage> {
+  if (!roots.length) throw new ReviewEvidenceError("not_found", "这次核查没有工作区，也没有临时目录，没有地方可以取截图");
+  const trimmed = requested.trim();
+  if (!isAbsolute(trimmed)) return readWorkspaceImage(roots[0]!, requested);
+  const candidate = resolve(trimmed);
+  for (const root of roots) {
+    const real = await realpath(root).catch(() => null);
+    if (insideOf(resolve(root), candidate) !== null || (real && insideOf(real, candidate) !== null)) {
+      return readWorkspaceImage(root, requested);
+    }
+  }
+  throw new ReviewEvidenceError("not_allowed",
+    `${JSON.stringify(requested.slice(0, 200))} 不在这次核查的工作区里，也不在它的临时目录里，不读它`);
+}
+
+/**
+ * 一次核查能从哪些目录取截图：它的工作区（没有工作区的核查是工单的工作目录），再加上它在工作区之外的临时目录
+ * （工单 #652，coordinator/run-scratch.ts）。
+ */
+export function reviewEvidenceRoots(db: Db, run: Pick<Run, "id" | "workspace_id" | "item_id">, scratchBase?: string): string[] {
+  const workspace = reviewWorkspaceRoot(db, run);
+  return [...(workspace ? [workspace] : []), runScratchDir({ itemId: run.item_id, runId: run.id, role: "reviewer" }, scratchBase)];
+}
+
 /** 一次核查能读哪个目录：它的工作区；没有工作区的核查是工单的工作目录。都没有时为 null。 */
 export function reviewWorkspaceRoot(db: Db, run: Pick<Run, "workspace_id" | "item_id">): string | null {
   const workspace = run.workspace_id ? getWorkspace(db, run.workspace_id) : undefined;
@@ -204,14 +234,13 @@ export interface AttachReviewEvidenceResult {
  * 挂上了新的时，工单的更新时间改成现在，界面重新读。不改工单的阶段、交付和核查的结论。
  */
 export async function attachReviewEvidence(
-  db: Db, dataDir: string, input: { runId: number; files: unknown; addedBy: ReviewEvidenceAddedBy; now?: Date },
+  db: Db, dataDir: string, input: { runId: number; files: unknown; addedBy: ReviewEvidenceAddedBy; now?: Date; scratchBase?: string },
 ): Promise<AttachReviewEvidenceResult> {
   const run = reviewRunOf(db, input.runId);
   const files = normalizeEvidenceFiles(db, run.item_id, input.files);
-  const root = reviewWorkspaceRoot(db, run);
-  if (!root) throw new ReviewEvidenceError("not_found", "这次核查没有工作区，没有地方可以取截图");
+  const roots = reviewEvidenceRoots(db, run, input.scratchBase);
   const images: { file: ReviewEvidenceFile; image: WorkspaceImage }[] = [];
-  for (const file of files) images.push({ file, image: await readWorkspaceImage(root, file.path) });
+  for (const file of files) images.push({ file, image: await readEvidenceImage(roots, file.path) });
   const results: AttachReviewEvidenceResult["results"] = [];
   for (const { file, image } of images) {
     results.push(await addReviewEvidence(db, dataDir, {

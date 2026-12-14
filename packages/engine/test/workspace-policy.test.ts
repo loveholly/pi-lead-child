@@ -16,6 +16,7 @@ import {
   prepareRunWorkspace, requestSharedWorkspace, setDeploymentRepositoriesForTesting, setPullRequestReviewTarget,
 } from "../src/coordinator/workspace-policy.js";
 import { sweepWorkspaces } from "../src/coordinator/workspace.js";
+import { runScratchDir } from "../src/coordinator/run-scratch.js";
 import { awaitWorktreeDependencies, forgetWorktreeDependenciesForTests } from "../src/coordinator/worktree-dependencies.js";
 import { forgetGitFacts, setGitFactsLog } from "../src/coordinator/git-facts.js";
 import { parseRepositorySpec, recordTicketRepository, startRepositoryClone } from "../src/coordinator/repository-checkout.js";
@@ -103,6 +104,18 @@ async function run(itemId: number, opts: { runId?: number; purpose?: "execution"
 }
 
 describe("the system decides that a ticket is a coding ticket", () => {
+  // 工单 #652：执行者以前没有工作区之外的临时目录，把实验日志、PR 描述草稿写进 worktree 的 .scratch/，开 PR 时被拦。
+  it("gives the executor a scratch directory outside the worktree and names it in the prompt", async () => {
+    const itemId = genericTicket();
+    const { request } = await run(itemId);
+
+    const scratch = runScratchDir({ itemId, runId: 0, role: "executor" });
+    expect(request.prompt).toContain(`Your scratch directory is ${scratch}`);
+    expect(request.prompt).toContain("Do not create temporary files in the workspace");
+    expect(existsSync(scratch)).toBe(true);
+    expect(scratch.startsWith(request.workdir)).toBe(false);
+  });
+
   it("runs a generic ticket in a git checkout in an isolated worktree, not in the user's checkout", async () => {
     const itemId = genericTicket();
     const { runId, request } = await run(itemId);

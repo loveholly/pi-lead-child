@@ -61,18 +61,24 @@ export async function workspaceContentHash(workspace: Workspace): Promise<string
 // 2026-10-14/15 工单 #66 的核查 Run #73–#78 每次启动，daemon 都停摆约 1 小时 45 分钟。
 // 现在用对话 Run 的那一套（pipeline/workspace-tree-hash.ts）：异步、有时限，git 仓库按 git 的视角算，
 // 被忽略的文件不读。量不出来时记成 unmeasured，核查照常结束，结论不判成「改过」。
-const MEASURED = "tree:";
+// 核查前后的指纹只算 git 跟踪的文件（工单 #652）：核查员在工作区里留下的临时文件（未跟踪、没被忽略）
+// 以前让指纹不一样，通过的结论被记成 review_workspace_drift、不入账。未跟踪文件不在交付的分支里，核查员改的
+// 跟踪文件（含提交）照样比得出来。前缀换成 tracked:，部署前记下的 tree: 指纹和它比较时是 unknown，不判成「改过」。
+const MEASURED = "tracked:";
+const LEGACY_MEASURED = "tree:";
 const UNMEASURED = "unmeasured:";
 /** 核查前后算一次指纹的时限。 */
 export const REVIEW_FINGERPRINT_TIMEOUT_MS = 30_000;
 
-/** 核查前后的工作区指纹。不会抛错：目录不存在记成 tree:missing，量不出来记成 unmeasured:原因。 */
+/** 核查前后的工作区指纹。不会抛错：目录不存在记成 tracked:missing，量不出来记成 unmeasured:原因。 */
 export async function reviewWorkspaceFingerprint(
   path: string,
   options: { timeoutMs?: number } = {},
 ): Promise<string> {
   try {
-    return `${MEASURED}${await workspaceTreeHash(path, { timeoutMs: options.timeoutMs ?? REVIEW_FINGERPRINT_TIMEOUT_MS })}`;
+    return `${MEASURED}${await workspaceTreeHash(path, {
+      timeoutMs: options.timeoutMs ?? REVIEW_FINGERPRINT_TIMEOUT_MS, untracked: false,
+    })}`;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return `${MEASURED}missing`;
     return `${UNMEASURED}${String((error as Error).message ?? error).slice(0, 200)}`;
@@ -88,7 +94,8 @@ export type ReviewFingerprintComparison = "matching" | "drifted" | "unknown";
 export function compareReviewFingerprints(pre: string | null, post: string | null): ReviewFingerprintComparison {
   if (!pre || !post) return "unknown";
   const legacy = (hash: string) => /^[0-9a-f]{64}$/.test(hash);
-  const comparable = (pre.startsWith(MEASURED) && post.startsWith(MEASURED)) || (legacy(pre) && legacy(post));
+  const comparable = (pre.startsWith(MEASURED) && post.startsWith(MEASURED))
+    || (pre.startsWith(LEGACY_MEASURED) && post.startsWith(LEGACY_MEASURED)) || (legacy(pre) && legacy(post));
   if (!comparable) return "unknown";
   return pre === post ? "matching" : "drifted";
 }

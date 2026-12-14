@@ -141,8 +141,8 @@ describe("coding workspace P0 persisted flow", () => {
       expect(verdict).toBeUndefined();
       expect(getRun(db, result.runId)?.error_code).toBe("review_workspace_drift");
     } else {
-      // 核查前后的指纹是异步的 git 视角指纹，带 tree: 前缀（engine 的 workspace-integrity.ts）。
-      expect(verdict?.pre_hash).toMatch(/^tree:[a-f0-9]{64}$/);
+      // 核查前后的指纹是异步的 git 视角指纹，只算跟踪的文件，带 tracked: 前缀（engine 的 workspace-integrity.ts，工单 #652）。
+      expect(verdict?.pre_hash).toMatch(/^tracked:[a-f0-9]{64}$/);
       expect(verdict?.post_hash).toBe(verdict.pre_hash);
     }
     expect(getItem(db, itemId)?.stage).toBe("review");
