@@ -27,7 +27,7 @@ import { redactSecretText } from "@pi-lead-child/protocol";
 import {
   abandonIsolatedWorkspace, contentMergedInto, integrateIsolatedWorkspace, noteWorktreeContentMerged, withWorkspaceLock,
 } from "./workspace.js";
-import { worktreeBaseBranch } from "./workspace-remote.js";
+import { targetForkPoint, workspaceTarget, type WorkspaceTarget } from "./workspace-remote.js";
 import { checkPushAgainstOrigin } from "./push-guard.js";
 import {
   activeRuns, activeWriterRuns, deliveryFileHiddenReason, deliveryWorkspace, execFileAsync, firstLine, git, gitRun, hasGitSegment, latestDecision,
@@ -181,7 +181,9 @@ async function deliveryView(db: Db, itemId: number): Promise<DeliveryViewResult>
   const head = await workspaceHead(db, workspace);
   const present = worktreePresent(workspace);
   // git status 失败时不知道有几个（null）：视图照旧写 0，快照不拿它比较（审查 L9）。
-  const uncommittedCount = await uncommittedFileCount(workspace);
+  const [uncommittedCount, trackedCount, targetInfo] = await Promise.all([
+    uncommittedFileCount(workspace), uncommittedFileCount(workspace, { untracked: false }), workspaceTarget(db, workspace),
+  ]);
   const uncommittedFiles = uncommittedCount ?? 0;
   // 文件列表读快照。工作区和最新一份不一样时，currentDeliverySnapshot 先存一份新的（工单 04）。
   const snapshot = await currentDeliverySnapshot(db, item, { workspace, head, uncommittedFiles: uncommittedCount });
@@ -194,7 +196,8 @@ async function deliveryView(db: Db, itemId: number): Promise<DeliveryViewResult>
   let abandonProblem: string | null = null;
   if (!snapshot && !outcome && item.stage === "cancelled" && head && workspace.base_ref) {
     try {
-      const entries = await deliveryDiff(repo, workspace.base_ref, head);
+      const base = await targetForkPoint(repo, head, targetInfo) ?? workspace.base_ref;
+      const entries = await deliveryDiff(repo, base, head);
       files = entries.slice(0, DELIVERY_MAX_FILES).map((entry) => ({
         path: entry.path, previousPath: entry.previousPath, label: null, note: null, status: entry.status,
         additions: entry.additions, deletions: entry.deletions, binary: entry.binary,
@@ -205,20 +208,22 @@ async function deliveryView(db: Db, itemId: number): Promise<DeliveryViewResult>
         additions: entries.reduce((sum, entry) => sum + (entry.additions ?? 0), 0),
         deletions: entries.reduce((sum, entry) => sum + (entry.deletions ?? 0), 0),
       };
-      fileSource = { base: workspace.base_ref, head };
+      fileSource = { base, head };
     } catch {
       abandonProblem = `算不出这个分支上有哪些改动，这里不能放弃。可以请 ${leadDisplayName(db)} 处理这个工作区。`;
     }
   }
 
-  const targetResult = await gitRun(["branch", "--show-current"], repo);
-  const target = targetResult.ok ? targetResult.stdout.trim() || null : null;
+  // target：工作区的目标分支（workspaceTarget，#655），不是用户仓库现在停的分支。checkout 是后者，只用来判断能不能在本地合并。
+  const target = targetInfo.branch;
+  const checkoutResult = await gitRun(["branch", "--show-current"], repo);
+  const checkout = checkoutResult.ok ? checkoutResult.stdout.trim() || null : null;
   const repositoryProblem = present ? await worktreeRepositoryMismatch(db, workspace, repo) : null;
   const integrated = workspace.merge_status === "merged"
     ? latestDecision(db, itemId, "workspace_integrated", workspace.id) : null;
   // 系统自己合并的（integrated）不再数。系统认出来的合并（workspace_merge_detected）照样数：要知道合进了哪个分支。
   const counted = head && !integrated
-    ? await branchCommitCount(workspace, repo, head, repositoryProblem !== null)
+    ? await branchCommitCount(workspace, repo, head, repositoryProblem !== null, targetInfo)
     : { count: 0, problem: null, mergedInto: null };
   // 算不出提交数时视图照旧写 0（协议里是非负整数），但不判成 no_changes：原因写进合并和开 PR 的不可用说明。
   const commits = counted.count ?? 0;
@@ -234,11 +239,12 @@ async function deliveryView(db: Db, itemId: number): Promise<DeliveryViewResult>
 
   const deliveryWorkspaceView: DeliveryWorkspace = {
     workspaceId: workspace.id, branch: workspace.branch, head, target, commits, uncommittedFiles, integration,
-    mergedInto: integrated?.target ?? (contentMerged ? (counted.mergedInto === "HEAD" ? target : counted.mergedInto) : null), pullRequestUrl: pr?.url ?? null,
+    mergedInto: integrated?.target ?? (contentMerged ? (counted.mergedInto === "HEAD" ? checkout : counted.mergedInto) : null), pullRequestUrl: pr?.url ?? null,
   };
 
   const actions = await deliveryActions(db, item, workspace, {
-    head, target, commits, uncommittedFiles, integration, present, pullRequestUrl: pr?.url ?? null,
+    head, target, checkout, commits, uncommittedFiles, trackedUncommittedFiles: trackedCount ?? uncommittedFiles,
+    integration, present, pullRequestUrl: pr?.url ?? null,
     repositoryProblem, commitsProblem: counted.problem,
     listProblem: listProblem(db, item, { snapshot, outcome: outcome ?? null, head, integration }), abandonProblem,
     halfAbandoned: workspace.merge_status === "abandoned" && integration !== "abandoned",
@@ -274,26 +280,42 @@ async function gitCommonDir(dir: string): Promise<string | null> {
   }
 }
 
-// 分支上还没合进去的提交数。平常在 repo_root 里数 HEAD..<head>（用户的分支没有的提交）。
-// 分支的内容已经在 origin 的默认分支或 HEAD 里时（contentMergedInto，和自动清理同一个判断），记 0，
+// 分支上还没合进目标分支的提交数。平常在 repo_root 里数目标分支（workspaceTarget：origin 上的和本地的都算）没有的提交；
+// 目标分支在本地一个引用都没有时（没有 origin、分离 HEAD）数 HEAD..<head>。以前一律数 HEAD..<head>：
+// 用户停在不相干的功能分支上时数出 498 个（#655）。
+// 分支的内容已经在目标分支里时（contentMergedInto，和自动清理同一个判断），记 0，
 // mergedInto 写包含它的分支：squash 合并、本地 master 落后 origin 时，只数祖先关系会把它算成没合并。
 // worktree 挂在另一个仓库上时，repo_root 里没有这些提交：改在 worktree 里数 base_ref..<head>。
 // git 失败时不当成 0（以前 Number('' || 0) 把有提交的分支判成没有改动）：返回写明哪条命令失败的原因。
 type CommitCount = { count: number; problem: null; mergedInto: string | null } | { count: null; problem: string; mergedInto: null };
 
-async function branchCommitCount(workspace: Workspace, repo: string, head: string, otherRepository: boolean): Promise<CommitCount> {
+async function branchCommitCount(
+  workspace: Workspace, repo: string, head: string, otherRepository: boolean, target: WorkspaceTarget,
+): Promise<CommitCount> {
+  const targets = target.refs.length ? target.refs : [{ name: "HEAD", ref: "HEAD" }];
   const [args, cwd] = otherRepository && workspace.base_ref
     ? [["rev-list", "--count", `${workspace.base_ref}..${head}`], workspace.path]
-    : [["rev-list", "--count", `HEAD..${head}`], repo];
+    : targets.length === 1
+      ? [["rev-list", "--count", `${targets[0]!.ref}..${head}`], repo]
+      : [["rev-list", "--count", head, "--not", ...targets.map((entry) => entry.ref)], repo];
   const result = await gitRun(args, cwd);
   const count = result.ok ? Number.parseInt(result.stdout.trim(), 10) : Number.NaN;
   if (Number.isFinite(count) && count >= 0) {
     // 祖先关系已经说明合并了时不再试合并：交付视图打开得很频繁。
-    const mergedInto = otherRepository ? null : count === 0 ? "HEAD" : await contentMergedInto(repo, head);
+    const containing = count === 0 ? await firstContaining(repo, head, targets) : null;
+    const mergedInto = otherRepository ? null : count === 0 ? containing ?? targets[0]!.name : await contentMergedInto(repo, head, targets);
     return { count: mergedInto !== null ? 0 : count, problem: null, mergedInto };
   }
   const detail = redact(firstLine(result.stderr)) || "没有输出";
   return { count: null, mergedInto: null, problem: `算不出分支上的提交数：在 ${cwd} 里运行 git ${args.join(" ")} 失败（git：${detail}）。` };
+}
+
+// 第一个已经包含 head 的目标引用（给人看的名字）。
+async function firstContaining(repo: string, head: string, targets: Array<{ name: string; ref: string }>): Promise<string | null> {
+  for (const { name, ref } of targets) {
+    if ((await gitRun(["merge-base", "--is-ancestor", head, ref], repo)).ok) return name;
+  }
+  return null;
 }
 
 // abandoned 只在工作区已经释放以后才算放弃完了。以前放弃时快照存不成，merge_status 已经写成 abandoned，
@@ -344,7 +366,10 @@ function mergedText(db: Db, item: Item, present: boolean): string {
 async function deliveryActions(
   db: Db, item: Item, workspace: Workspace,
   state: {
-    head: string | null; target: string | null; commits: number; uncommittedFiles: number; integration: DeliveryIntegration;
+    // target：工作区的目标分支（workspaceTarget）。checkout：用户仓库现在的分支，本地合并只能合进它。
+    head: string | null; target: string | null; checkout: string | null; commits: number; integration: DeliveryIntegration;
+    // uncommittedFiles 包括未跟踪的文件，合并要它是 0（合并以后删 worktree）。开 PR 只看已跟踪文件的改动（#655）。
+    uncommittedFiles: number; trackedUncommittedFiles: number;
     present: boolean; pullRequestUrl: string | null;
     // 合并不可用的原因：文件列表和要合并的提交对不上（listProblem）。放弃不可用的原因：看不到要放弃的改动。
     listProblem: string | null; abandonProblem: string | null;
@@ -372,7 +397,10 @@ async function deliveryActions(
   else if (state.listProblem) merge = unavailable(state.listProblem);
   else if (state.uncommittedFiles > 0) merge = unavailable(`分支上还有 ${state.uncommittedFiles} 个没提交的文件。先让工单的 agent 提交，或者打回返工。`);
   else if (!state.target) merge = unavailable("你的仓库现在不在任何分支上（分离 HEAD），不知道合并到哪里。");
-  else if ((await gitRun(["status", "--porcelain", "--untracked-files=no"], repo)).stdout.trim()) {
+  else if (state.checkout !== state.target) {
+    merge = unavailable(`你的仓库现在在 ${state.checkout ?? "分离 HEAD"} 上，这张工单的目标分支是 ${state.target}，`
+      + `合并只能合进仓库现在的分支。可以开 PR 合进 ${state.target}，或者先把仓库切到 ${state.target} 再合并。`);
+  } else if ((await gitRun(["status", "--porcelain", "--untracked-files=no"], repo)).stdout.trim()) {
     merge = unavailable(`你的仓库在 ${state.target} 上有没提交的改动。先提交或暂存，再合并。`);
   } else if (state.head && !(await gitRun(["merge-tree", "--write-tree", "--quiet", "HEAD", state.head], repo)).ok) {
     merge = unavailable(`这些改动和 ${state.target} 有冲突，不能直接合并。可以开 PR，或者打回返工让 agent 先解决冲突。`);
@@ -383,7 +411,9 @@ async function deliveryActions(
   else if (halfAbandoned) openPullRequest = unavailable(halfAbandoned);
   else if (state.integration === "merged" || state.integration === "abandoned" || state.integration === "no_changes") openPullRequest = unavailable(settled!);
   else if (!["review", "done"].includes(item.stage)) openPullRequest = unavailable("交付以后才能开 PR。");
-  else if (state.uncommittedFiles > 0) openPullRequest = unavailable(`分支上还有 ${state.uncommittedFiles} 个没提交的文件，先让工单的 agent 提交。`);
+  else if (state.trackedUncommittedFiles > 0) {
+    openPullRequest = unavailable(`分支上还有 ${state.trackedUncommittedFiles} 个改了没提交的文件，先让工单的 agent 提交。`);
+  }
   else if (state.repositoryProblem) openPullRequest = unavailable(state.repositoryProblem);
   else if (state.commitsProblem) openPullRequest = unavailable(state.commitsProblem);
   else if (state.commits === 0) openPullRequest = unavailable("分支上没有新的提交。");
@@ -750,9 +780,7 @@ export async function abandonDelivery(
   });
 }
 
-// PR 的目标分支：用户仓库现在的分支在远程也有时用它（分支就是从它开出来的，PR 里只有这张工单的提交）；
-// 否则用远程的默认分支。
-// PR 的 base：worktree 切出来时基于的分支（workspace-remote.ts 记的），没记过时用 origin 的默认分支。
+// PR 的 base：工作区的目标分支（workspaceTarget，和交付视图、合并用的是同一个），origin 上没有它时用 origin 的默认分支。
 // 不再用用户 checkout 当前停的分支（2026-10-29：#158 的 PR base 成了不相干的功能分支 aishx/task-model-routing）。
 async function pullRequestBase(repo: string, baseBranch: string | null): Promise<string> {
   if (baseBranch) {
@@ -862,7 +890,7 @@ export async function openDeliveryPullRequest(
     assertAsSeen(delivery, input.expected);
     const repo = workspace.repo_root!;
     const branch = workspace.branch!;
-    const base = await pullRequestBase(repo, worktreeBaseBranch(db, workspace));
+    const base = await pullRequestBase(repo, (await workspaceTarget(db, workspace)).branch);
     const item = recheckBeforeActing(db, itemId, workspace.id, ["review", "done"], "交付以后才能开 PR。", true);
     await guardPush(db, itemId, workspace.id, repo, branch, delivery.workspace?.head ?? null, "open", input.actor);
     const push = await gitRun(["push", "origin", `refs/heads/${branch}:refs/heads/${branch}`], repo, {
@@ -956,14 +984,15 @@ function lastPushedHead(db: Db, itemId: number, workspaceId: number): string | n
  * 已经开着的 PR 落后于分支：分支现在的提交不是系统最后一次推到 PR 上的那个（#620）。
  * open_pr 看到它时推送更新，不再只报「已经开过 PR」。合并或放弃以后、分支上有没提交的文件时不算。
  */
-export function pullRequestBehind(db: Db, itemId: number, delivery: TicketDelivery): boolean {
+export async function pullRequestBehind(db: Db, itemId: number, delivery: TicketDelivery): Promise<boolean> {
   const view = delivery.workspace;
   if (!view?.pullRequestUrl || !view.head) return false;
   if (view.integration === "merged" || view.integration === "abandoned") return false;
-  if (view.uncommittedFiles > 0) return false;
   const workspace = deliveryWorkspace(db, itemId);
   if (!workspace) return false;
-  return lastPushedHead(db, itemId, workspace.id) !== view.head;
+  if (lastPushedHead(db, itemId, workspace.id) === view.head) return false;
+  // 只看已跟踪文件：未跟踪的临时文件进不了 PR，不挡推送（#655）。
+  return view.uncommittedFiles === 0 || await uncommittedFileCount(workspace, { untracked: false }) === 0;
 }
 
 // git push 的报错里有用的那一行（第一行常常只是「To <远端地址>」）。
@@ -1040,8 +1069,10 @@ export async function updateDeliveryPullRequest(
     const delivery = await ticketDelivery(db, itemId);
     const url = delivery.workspace?.pullRequestUrl ?? null;
     if (!url) throw new DeliveryError("unavailable", "这张工单还没有 PR。");
-    if (delivery.workspace!.uncommittedFiles > 0) {
-      throw new DeliveryError("unavailable", `分支上还有 ${delivery.workspace!.uncommittedFiles} 个没提交的文件，先让工单的 agent 提交。`);
+    const tracked = await uncommittedFileCount(workspace, { untracked: false });
+    if (tracked === null || tracked > 0) {
+      throw new DeliveryError("unavailable", tracked === null ? "读不出 worktree 里有没有没提交的改动，这次没有推。"
+        : `分支上还有 ${tracked} 个改了没提交的文件，先让工单的 agent 提交。`);
     }
     const repo = workspace.repo_root!;
     const branch = workspace.branch!;

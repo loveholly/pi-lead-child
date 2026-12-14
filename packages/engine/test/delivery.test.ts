@@ -718,3 +718,143 @@ describe("secrets on an isolated branch", () => {
     expect(diff.text).not.toContain("docs/plan.md");
   });
 });
+
+// #655：用户的主检出正停在不相干的功能分支上时，交付视图以前把 target 写成那个分支，按它数出 498 个提交，
+// 还报「和目标分支有冲突、不能直接合并」；PR 的 base 却是 master，GitHub 上 6 个提交、可以合并。
+// 现在开 PR、合并检查、交付快照都用工作区的目标分支（workspaceTarget）：缺省是 origin 的默认分支。
+describe("the target branch of an isolated ticket", () => {
+  function withOrigin(): string {
+    const origin = join(dir, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "push", "-q", "origin", "main");
+    git(repo, "remote", "set-head", "origin", "main");
+    return origin;
+  }
+
+  // 用户切到一个功能分支，提交了几个和工单改同一行的提交：和它比会数出这些提交，还会报冲突。
+  function userOnUnrelatedBranch(commits: number): void {
+    git(repo, "checkout", "-q", "-b", "fix/unrelated-feature");
+    for (let index = 0; index < commits; index++) {
+      writeFileSync(join(repo, "config", "persona.md"), `# persona\n\nunrelated ${index}\n`);
+      git(repo, "commit", "-qam", `unrelated ${index}`);
+    }
+  }
+
+  const prRunner = (calls: string[][]): PullRequestRunner => ({
+    async gh(args) {
+      calls.push(args);
+      return { ok: true, stdout: "https://github.com/acme/repo/pull/21\n", stderr: "" };
+    },
+  });
+
+  it("counts and checks against origin's default branch, not the branch the user's checkout is on", async () => {
+    withOrigin();
+    const { itemId } = deliveredTicket();
+    userOnUnrelatedBranch(5);
+
+    const delivery = await ticketDelivery(db, itemId);
+    expect(delivery.workspace).toMatchObject({ target: "main", commits: 1, integration: "unmerged" });
+    expect(delivery.actions.openPullRequest).toEqual({ available: true, reason: null });
+    // 本地合并只能合进仓库现在的分支：它不是目标分支时不合并，也不说「有冲突」，给出开 PR 或切分支的出路。
+    expect(delivery.actions.merge.available).toBe(false);
+    expect(delivery.actions.merge.reason).toContain("这张工单的目标分支是 main");
+    expect(delivery.actions.merge.reason).toContain("fix/unrelated-feature");
+    expect(delivery.actions.merge.reason).not.toContain("冲突");
+    expect(Value.Check(TicketDeliverySchema, delivery)).toBe(true);
+  });
+
+  it("opens the PR against the same target branch the view shows", async () => {
+    withOrigin();
+    const { itemId } = deliveredTicket();
+    userOnUnrelatedBranch(3);
+    const calls: string[][] = [];
+
+    const result = await openDeliveryPullRequest(db, itemId, { actor: "user", reason: "用户点了开 PR", runner: prRunner(calls) });
+    expect(calls[0]!.slice(5, 7)).toEqual(["--base", result.workspace!.target]);
+    expect(result.workspace!.target).toBe("main");
+  });
+
+  it("refuses Lead's local merge into a branch that is not the target, and merges once the checkout is on it", async () => {
+    withOrigin();
+    const { itemId } = deliveredTicket();
+    userOnUnrelatedBranch(1);
+    const workspaceId = (db.prepare("SELECT id FROM workspaces WHERE owner_item_id=? AND kind='isolated_child'").get(itemId) as { id: number }).id;
+    await ticketDelivery(db, itemId);
+    db.prepare("UPDATE items SET stage='done' WHERE id=?").run(itemId);
+
+    await expect(integrateIsolatedWorkspace(db, workspaceId, { actor: "lead", reason: "合并" }))
+      .rejects.toThrow(/integration target main is not the current branch fix\/unrelated-feature/);
+    expect(git(repo, "log", "--format=%s", "-1")).toBe("unrelated 0");
+    expect(getWorkspace(db, workspaceId)?.merge_status).toBe("pending");
+
+    git(repo, "checkout", "-q", "main");
+    const delivery = await ticketDelivery(db, itemId);
+    expect(delivery.workspace?.target).toBe("main");
+    expect(delivery.actions.merge.available).toBe(true);
+    await integrateIsolatedWorkspace(db, workspaceId, { actor: "lead", reason: "合并" });
+    expect(git(repo, "log", "--format=%s", "-1")).toBe("docs(review): plan");
+  });
+
+  it("lists only the ticket's own files after the branch merged newer commits of the target", async () => {
+    withOrigin();
+    const { itemId, worktree } = deliveredTicket();
+    // 同事往 origin/main 推了一个新文件，执行者把 origin/main 合进了自己的分支。
+    const colleague = join(dir, "colleague");
+    execFileSync("git", ["clone", "-q", join(dir, "origin.git"), colleague]);
+    writeFileSync(join(colleague, "colleague.md"), "colleague\n");
+    git(colleague, "add", "-A");
+    git(colleague, "-c", "user.email=c@example.test", "-c", "user.name=Nina", "commit", "-qm", "colleague");
+    git(colleague, "push", "-q", "origin", "main");
+    git(repo, "fetch", "-q", "origin");
+    git(worktree, "-c", "user.email=a@b.test", "-c", "user.name=agent", "merge", "-q", "--no-edit", "origin/main");
+
+    const delivery = await ticketDelivery(db, itemId);
+    const paths = delivery.files.map((file) => file.path);
+    expect(paths).toContain("docs/plan.md");
+    expect(paths).not.toContain("colleague.md");
+    // 提交数也按同一个目标分支数：同事的提交已经在 origin/main 里，不算。
+    expect(delivery.workspace).toMatchObject({ target: "main", commits: 2 });
+  });
+});
+
+// #655 的兜底：开 PR 只推提交，worktree 里未跟踪的临时文件进不了 PR，不再拦开 PR。合并以后会删 worktree，照旧要它干净。
+describe("untracked files in the worktree", () => {
+  function withRemote(): void {
+    const remote = join(dir, "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    git(repo, "remote", "add", "origin", remote);
+    git(repo, "push", "-q", "origin", "main");
+  }
+
+  it("do not block opening a PR, but still block the local merge", async () => {
+    withRemote();
+    const { itemId, worktree } = deliveredTicket();
+    writeFileSync(join(worktree, "scratch-output.log"), "temporary\n");
+
+    const delivery = await ticketDelivery(db, itemId);
+    expect(delivery.workspace?.uncommittedFiles).toBe(1);
+    expect(delivery.actions.openPullRequest).toEqual({ available: true, reason: null });
+    expect(delivery.actions.merge.available).toBe(false);
+
+    const calls: string[][] = [];
+    const runner: PullRequestRunner = {
+      async gh(args) {
+        calls.push(args);
+        return { ok: true, stdout: "https://github.com/acme/repo/pull/22\n", stderr: "" };
+      },
+    };
+    const result = await openDeliveryPullRequest(db, itemId, { actor: "system", reason: "交付以后自动开草稿 PR", runner });
+    expect(result.pullRequestUrl).toBe("https://github.com/acme/repo/pull/22");
+  });
+
+  it("a modified tracked file still blocks opening a PR", async () => {
+    withRemote();
+    const { itemId, worktree } = deliveredTicket();
+    writeFileSync(join(worktree, "README.md"), "changed but not committed\n");
+
+    const delivery = await ticketDelivery(db, itemId);
+    expect(delivery.actions.openPullRequest.available).toBe(false);
+    expect(delivery.actions.openPullRequest.reason).toContain("1 个改了没提交的文件");
+  });
+});

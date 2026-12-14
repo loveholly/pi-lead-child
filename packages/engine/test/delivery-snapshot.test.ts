@@ -236,7 +236,8 @@ describe("merging what the user saw", () => {
 
     writeFileSync(join(worktree, "later.md"), "later\n");
     commitIn(worktree, "later");
-    db.prepare("UPDATE workspaces SET base_ref=? WHERE id=?").run("0".repeat(40), workspaceId);
+    // git 算不出新的文件列表（以前靠把 base_ref 改成不存在的提交；基线现在按目标分支算，#655）。
+    setDeliveryDiffForTesting(async () => { throw new GitCommandError("fatal: bad object", "error"); });
     const view = await ticketDelivery(db, itemId);
     expect(view.files.map((file) => file.path)).toEqual(["plan.md"]);
     expect(view.actions.merge).toMatchObject({ available: false, reason: expect.stringContaining("现在合并会合进你没看过的改动") });

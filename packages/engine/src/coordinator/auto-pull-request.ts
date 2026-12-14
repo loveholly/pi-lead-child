@@ -16,7 +16,7 @@
 // 只读的核查员不挡推送（delivery-source.ts activeWriterRuns）。
 import type { Db } from "@pi-lead-child/store";
 import { addActivity, addInbox, getItem, getLatestOutcomeSnapshot } from "@pi-lead-child/store";
-import { activeWriterRuns, deliveryWorkspace } from "./delivery-source.js";
+import { activeWriterRuns, deliveryWorkspace, uncommittedFileCount } from "./delivery-source.js";
 import {
   BranchBusyError, openDeliveryPullRequest, ticketDelivery, updateDeliveryPullRequest, type PullRequestRunner,
 } from "./delivery.js";
@@ -137,7 +137,10 @@ async function planFor(db: Db, itemId: number): Promise<PlanFacts> {
     return open.available ? { plan: { action: "open" }, workspaceId: workspace.id, head } : skip(open.reason ?? "现在不能开 PR。", workspace.id, head);
   }
   if (view.integration === "merged" || view.integration === "abandoned") return skip("改动已经收尾。", workspace.id, head);
-  if (view.uncommittedFiles > 0) return skip("分支上还有没提交的文件。", workspace.id, head);
+  // 只看已跟踪文件的改动：未跟踪的临时文件进不了 PR，不挡更新（#655）。
+  if (view.uncommittedFiles > 0 && await uncommittedFileCount(workspace, { untracked: false }) !== 0) {
+    return skip("分支上还有改了没提交的文件。", workspace.id, head);
+  }
   const pushed = latestWorkspaceDecision(db, itemId, workspace.id, ["workspace_pr_opened", "workspace_pr_updated"]);
   if (pushed?.head === head) return skip("PR 已经是最新的。", workspace.id, head);
   return { plan: { action: "update", url: view.pullRequestUrl }, workspaceId: workspace.id, head };
