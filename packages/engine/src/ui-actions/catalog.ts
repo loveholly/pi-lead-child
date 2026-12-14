@@ -34,6 +34,7 @@ import { REPLY_STYLE_ACTIONS, REPLY_STYLE_TARGET } from "./reply-style.js";
 import { HOST_BYPASS_ACTIONS, HOST_BYPASS_TARGET } from "./host-bypass.js";
 import { BUSY_PLACEMENT_ACTIONS, BUSY_PLACEMENT_TARGET } from "./busy-placement.js";
 import { WAKE_PACE_ACTIONS, WAKE_PACE_TARGET } from "./wake-pace.js";
+import { TELEMETRY_ACTIONS, TELEMETRY_SETTINGS_ACTIONS, TELEMETRY_SETTINGS_TARGET, TELEMETRY_TARGET } from "./telemetry.js";
 import { CHANNEL_CONVERSATION_MUTE_ACTIONS } from "./channel-mutes.js";
 import { AUTO_BUDGET_ACTIONS, AUTO_BUDGET_TARGET } from "./auto-budget.js";
 import { LEAD_SHADOW_ACTIONS, LEAD_SHADOW_TARGET } from "./lead-shadow.js";
@@ -1367,6 +1368,8 @@ export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTa
   budget_raise: BUDGET_RAISE_TARGET,
   standing_approvals: STANDING_APPROVALS_TARGET,
   standing_approval: STANDING_APPROVAL_TARGET,
+  telemetry_settings: TELEMETRY_SETTINGS_TARGET,
+  telemetry: TELEMETRY_TARGET,
 };
 
 export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<string, UiActionDefinition>> } = {
@@ -1442,4 +1445,7 @@ export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<s
   // 常设规则（工单 #634）：建和恢复只有用户本人能做，撤销你也能做。定义在 standing-approvals.ts。
   standing_approvals: STANDING_APPROVALS_ACTIONS,
   standing_approval: STANDING_APPROVAL_ACTIONS,
+  // Local telemetry (docs/telemetry-design.md): settings (a rule change, Lead can set it), summary and query (read-only). telemetry.ts.
+  telemetry_settings: TELEMETRY_SETTINGS_ACTIONS,
+  telemetry: TELEMETRY_ACTIONS,
 };

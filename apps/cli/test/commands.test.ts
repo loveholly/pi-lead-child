@@ -381,3 +381,40 @@ describe("removed commands", () => {
     await expect(h.run("work", "3")).rejects.toMatchObject({ code: "commander.unknownCommand" });
   });
 });
+
+// 本机遥测（docs/telemetry-design.md 第 7.2 节）：plc telemetry 调 daemon 的 telemetry.query 操作，打印同一份文字。
+describe("plc telemetry", () => {
+  const slowResult = {
+    query: "slowest", kind: "model",
+    rows: [{
+      durationMs: 70_000, startedAt: "2026-12-11T02:00:00.000Z", name: "model-x", spanName: "pi.ai.request", timing: "measured", isError: false,
+      owner: { kind: "run", traceId: "0".repeat(32), runId: 11, ticketId: 5, role: "executor", runtime: "pi" },
+    }],
+    coverage: { sampleRate: { leadTurn: 10, executorRun: 10, reviewerRun: 10 }, sinceIso: "2026-12-04T02:00:00.000Z", note: "采样过的数据" },
+  };
+
+  it("asks the query operation for the slowest calls of a Run and prints them", async () => {
+    const h = harness({ performUiAction: async () => ({ target: { type: "telemetry", id: "lead" }, action: "query", result: slowResult }) });
+    await h.run("telemetry", "slowest", "--run", "11", "--since", "24h", "--limit", "5");
+    expect(h.calls).toEqual([["performUiAction", "telemetry", "lead", "query", { input: { query: "slowest", kind: "model", runId: 11, since: "24h", limit: 5 } }]]);
+    expect(h.out.join("\n")).toContain("70.0 s  model-x  Run 11（工单 #5，executor，pi）");
+    expect(h.exitCode()).toBe(0);
+  });
+
+  it("asks for the turns that used the most tokens of a ticket, and prints JSON on request", async () => {
+    const result = { query: "tokens", rows: [], coverage: slowResult.coverage };
+    const h = harness({ performUiAction: async () => ({ target: { type: "telemetry", id: "lead" }, action: "query", result }) });
+    await h.run("telemetry", "tokens", "--ticket", "5", "--json");
+    expect(h.calls[0]).toEqual(["performUiAction", "telemetry", "lead", "query", { input: { query: "tokens", ticketId: 5 } }]);
+    expect(JSON.parse(h.out.join("\n"))).toEqual(result);
+  });
+
+  it("rejects a bad window, kind, limit or trace id without calling the daemon", async () => {
+    for (const args of [["slowest", "--since", "yesterday"], ["slowest", "--kind", "disk"], ["tokens", "--limit", "51"], ["trace", "abc"]]) {
+      const h = harness();
+      await h.run("telemetry", ...args);
+      expect(h.exitCode(), args.join(" ")).toBe(1);
+      expect(h.calls).toEqual([]);
+    }
+  });
+});

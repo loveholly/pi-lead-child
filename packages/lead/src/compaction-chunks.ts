@@ -37,7 +37,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
 import type { Message } from "@earendil-works/pi-ai";
-import { estimateTokens } from "@pi-lead-child/core";
+import { estimateTokens, withModelCallSpan } from "@pi-lead-child/core";
 import { withPromptCacheKey, type RequestPrefix } from "./prompt-cache.js";
 import { leadEffortRequest } from "./model-config.js";
 
@@ -351,7 +351,8 @@ export async function summarizeOnPrefix(input: {
       ...(reasoning ? { reasoning: reasoning as never } : {}),
       ...(prefix.promptCacheKey ? { onPayload: (payload: unknown) => withPromptCacheKey(payload, model, prefix.sessionId) } : {}),
     });
-    response = await complete(request.model, { messages }, request.options);
+    // One plc.model.call span in the local telemetry (core's telemetry/lead.ts): numbers only, no text.
+    response = await withModelCallSpan("compaction", `${model.provider}/${model.id}`, () => complete(request.model, { messages }, request.options));
   } catch (error) {
     if (input.signal.aborted) throw new Error("Compaction cancelled");
     throw new PrefixSummaryUnavailable(error instanceof Error ? error.message : String(error));

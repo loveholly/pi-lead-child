@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Readable } from "node:stream";
 import { AsyncEventQueue, RuntimeEventSequencer } from "./event-queue.js";
+import { RunTrace } from "@pi-lead-child/core";
 import type {
   AgentRuntime,
   RuntimeCapabilities,
@@ -461,10 +462,14 @@ export class ClaudeRuntime implements AgentRuntime {
         wait: async () => exit,
       };
     }
+    // Local telemetry: one trace for this process. Claude Code gives no per-call timing: tool spans are timed by when the
+    // daemon saw tool_use and tool_result, and the result message adds the whole-run numbers.
+    const trace = RunTrace.start({ runId: request.runId, ticketId: request.itemId, role: request.role, runtime: "claude", model: request.model ?? null }, "observed");
     return this.supervise(
       proc,
       { runId: request.runId, model: request.model, toolChannel: request.mcpServer !== undefined, resumed: Boolean(request.resumeSessionId) },
       mcpConfig,
+      trace,
     );
   }
 
@@ -484,8 +489,10 @@ export class ClaudeRuntime implements AgentRuntime {
     proc: LaunchedProcess,
     request: Pick<RuntimeStartRequest, "runId" | "model"> & { toolChannel: boolean; resumed: boolean },
     mcpConfig: { remove(): void } | null,
+    trace: RunTrace | null = null,
   ): RuntimeHandle {
     const queue = new AsyncEventQueue<ReturnType<RuntimeEventSequencer["event"]>>();
+    if (trace) queue.observe((event) => trace.runtimeEvent(event));
     const sequencer = new RuntimeEventSequencer(request.runId);
     const emit = (event: RuntimeEventInput): void => queue.push(sequencer.event(event));
     let externalSessionId: string | null = null;
@@ -564,6 +571,7 @@ export class ClaudeRuntime implements AgentRuntime {
         setResult: (state) => {
           if (resultState === null) resultState = state;
         },
+        onResultTimes: (times) => trace?.result(times),
         onInit: (init) => {
           if (!request.toolChannel || channelError !== null) return;
           channelError = toolChannelProblem(init);
@@ -725,6 +733,7 @@ export class ClaudeRuntime implements AgentRuntime {
       usage: ClaudeUsageLedger;
       nextMessageId: () => string;
       setResult: (state: ResultState) => void;
+      onResultTimes?: (times: Record<string, number>) => void;
       onInit: (init: JsonRecord) => void;
     },
   ): void {
@@ -821,6 +830,13 @@ export class ClaudeRuntime implements AgentRuntime {
 
     if (type !== "result") return;
     context.rememberSession(message);
+    // Whole-run numbers for the local telemetry (numbers only).
+    const times: Record<string, number> = {};
+    for (const [field, key] of [["duration_ms", "plc.duration_ms"], ["duration_api_ms", "plc.duration_api_ms"], ["num_turns", "plc.num_turns"]] as const) {
+      const value = numberValue(message[field]);
+      if (value !== null) times[key] = value;
+    }
+    if (Object.keys(times).length) context.onResultTimes?.(times);
     const turn = normalizeUsage(message.usage);
     const session = normalizeModelUsage(message.modelUsage);
     const sinceLast = normalizeModelUsage(message.model_usage_since_last_result);

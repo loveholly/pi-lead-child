@@ -67,6 +67,8 @@ import type {
   LeadShadowDto,
   SetLeadShadowRequest,
   BackgroundModelReadResult,
+  SetTelemetrySettingsRequest,
+  TelemetrySummaryDto,
   LeadAvatarDto,
   LeadAvatarSlackEmojiRequest,
   LeadAvatarSlot,
@@ -1737,6 +1739,21 @@ export class CompanionStateRuntime {
     const { client } = this.dependencies;
     if (typeof client.performUiAction !== 'function') throw new Error(this.messages().noAction);
     await client.performUiAction('background_model', 'lead', 'set', { input: { model } });
+  }
+
+  // 设置 → 诊断（docs/telemetry-design.md 第 8.2 节）：操作层的 telemetry_settings.summary 和 .set，和 Lead 的 perform_action
+  // 同一个函数，actor 是你本人。旧 daemon 没有这个目标时抛出 code 是 not_found 的错误。
+  async readTelemetrySummary(): Promise<TelemetrySummaryDto> {
+    const { client } = this.dependencies;
+    if (typeof client.performUiAction !== 'function') throw new Error(this.messages().noAction);
+    const outcome = await client.performUiAction('telemetry_settings', 'lead', 'summary', { input: {} });
+    return outcome.result as TelemetrySummaryDto;
+  }
+
+  async setTelemetrySettings(change: SetTelemetrySettingsRequest): Promise<void> {
+    const { client } = this.dependencies;
+    if (typeof client.performUiAction !== 'function') throw new Error(this.messages().noAction);
+    await client.performUiAction('telemetry_settings', 'lead', 'set', { input: change });
   }
 
   // 设置页的「形象」：上传、去掉一种状态的图，改 Slack 署名的 emoji。改完马上换成 daemon 回的值，再取新图。

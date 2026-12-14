@@ -3,7 +3,7 @@
 // 客户端（companion、plc）走 paired 网关。数据目录里的 plc.sock（Unix socket + LF-JSONL）
 // 只做本机自举和运维，见下面 createServer 处的说明。
 import { connect as netConnect, createServer, type Server, type Socket } from "node:net";
-import { existsSync, mkdirSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -242,6 +242,11 @@ import { daemonKeySource } from "./vault-key.js";
 import { hindsightProgram, summaryModels } from "./memory-backend.js";
 import { markAutoPullRequestRollout, reconcileWorkspaces, sweepWorkspaces, syncAutoPullRequests } from "@pi-lead-child/engine";
 import { loadArtifactStorageConfig } from "@pi-lead-child/core";
+import {
+  TELEMETRY_DIR_NAME, TelemetryRecorder, activeTelemetry, createPiSpanBuilder, installTelemetry, isReleaseRuntime,
+  setActiveLeadTurn, type TraceHandle,
+} from "@pi-lead-child/core";
+import { getTelemetrySettings } from "@pi-lead-child/store";
 import {
   repairArtifactStorage,
   type ArtifactRepairOptions,
@@ -767,6 +772,13 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     db.close();
     throw error;
   }
+  // Local telemetry (docs/telemetry-design.md): one recorder per daemon under <data dir>/telemetry/. It reads the
+  // settings row at each decision, so a change applies to the next trace. Nothing it does can fail the daemon.
+  const telemetry = new TelemetryRecorder({
+    dir: join(opts.dataDir, TELEMETRY_DIR_NAME), settings: () => getTelemetrySettings(db), serviceVersion: telemetryServiceVersion(),
+  });
+  installTelemetry(telemetry);
+  telemetry.start();
 
   // Lead 的输入（工单 04，lead-input.ts）：事件游标、每一轮交给 Lead 的事、当前局面。
   // 在任何启动修复之前建立：修复写下的事（例如补上的审批 blocker）排在游标后面，照常交给 Lead。
@@ -996,6 +1008,24 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   // 正在跑的这一轮的来历（lead 的 turn-origin.ts，用户 2026-10-27）：读进了外部来源的原文没有；是不是只为用户本人设的
   // 跟进开的一轮（那一轮算用户的一轮）。每一轮开始时重算，插进来的事件、读外部原文的工具随时把它改严。
   let runOrigin: LeadTurnOrigin = { external: false, timer: null };
+  // Local telemetry of the Lead turn now running (docs/telemetry-design.md section 3.1).
+  let leadTurnTrace: TraceHandle | null = null;
+  let leadTurnSpans: ((event: any) => void) | null = null;
+  const endLeadTurnTrace = (outcome: string, origin: "user" | "external" | "system"): void => {
+    const trace = leadTurnTrace;
+    leadTurnTrace = null;
+    leadTurnSpans = null;
+    setActiveLeadTurn(null);
+    if (!trace) return;
+    const model = (session as { model?: { provider?: string; id?: string } } | null)?.model;
+    trace.end({
+      status: outcome === "failed" ? "error" : "ok",
+      attrs: {
+        "plc.turn.origin": origin, "plc.turn.outcome": outcome,
+        ...(model?.provider && model.id ? { "plc.model": `${model.provider}/${model.id}` } : {}),
+      },
+    });
+  };
   // 正在跑的这一轮是不是用户本人的消息开的（不是系统事件、外部消息、到点的跟进叫醒的）：user-placement.ts 据此决定
   // 用户新发的消息插不插进来。
   let ownUserRun = false;
@@ -4055,6 +4085,8 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   });
 
   session.subscribe((event: any) => {
+    // Local telemetry: this turn's model and tool calls as spans (numbers only; core's telemetry/pi-spans.ts).
+    leadTurnSpans?.(event);
     lastLeadActivityAt = Date.now();
     leadSilentSince = null;
     // 一条用户消息送进了模型的上下文（工单 04）：插话、排队消息送到的时刻。
@@ -4924,6 +4956,10 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     const turnModelUsed = channelTurn?.turnModel && !options.system ? await applyTurnModel(channelTurn.turnModel) : false;
     // 单元开始跑：两盏灯从这里算。
     sched.dispatch({ type: "unit.begin" });
+    // Local telemetry: the turn is one trace (root plc.lead.turn). The judge and compaction calls in it go under it.
+    leadTurnTrace = activeTelemetry()?.startTrace("lead_turn", "plc.lead.turn") ?? null;
+    leadTurnSpans = leadTurnTrace ? createPiSpanBuilder(() => leadTurnTrace) : null;
+    setActiveLeadTurn(leadTurnTrace);
     if (clientCount() > 0) lastAttendedAt = Date.now();
     runningSystemOrigin = options.system ?? null;
     runOrigin = options.aish
@@ -5278,6 +5314,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
         : yieldedToInput(sched.state) ? "yielded" : abortedForPreempt(sched.state) ? "suspended"
         : offline ? "offline" : succeeded ? "answered" : "failed";
       lastUnitOutcome = unitOutcome;
+      endLeadTurnTrace(unitOutcome, ownUserRun && !runOrigin.external ? "user" : runOrigin.external ? "external" : "system");
       handoffs.endUnit(unitId);
       publishLeadStep(null);
       sched.closeUnit(unitOutcome);
@@ -7922,6 +7959,9 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     closeStep = "stopping the reply-action judge";
     await replyActionsJudge?.stop();
     runtimeSettings.close();
+    // Open traces are written as partial (only the kept and the failed ones) before the ledger closes.
+    telemetry.shutdown();
+    if (activeTelemetry() === telemetry) installTelemetry(null);
     db.close();
     ownership.release();
     closeStep = "closed";
@@ -7996,4 +8036,15 @@ function userMessageText(message: { content?: unknown }): string {
     .filter((part: any) => part?.type === "text" && typeof part.text === "string")
     .map((part: any) => part.text as string)
     .join("");
+}
+
+// The service.version of telemetry lines: the release's version, or "dev" in a source checkout.
+function telemetryServiceVersion(): string {
+  try {
+    if (!isReleaseRuntime()) return "dev";
+    const release = JSON.parse(readFileSync(join(projectRoot(), "release.json"), "utf8")) as { version?: unknown };
+    return typeof release.version === "string" ? release.version : "unknown";
+  } catch {
+    return "unknown";
+  }
 }

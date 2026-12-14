@@ -124,7 +124,7 @@ export const LEAD_QUIET_TOOLS: ReadonlySet<string> = new Set([
   "get_project", "get_ticket_tree", "list_learning_candidates", "get_capability", "get_runtime_health",
   "list_lead_models", "read_inbox", "read_notifications", "list_needs_user", "list_items", "list_triggers",
   "agenda", "list_approvals", "get_delegation_policy", "suggest_route",
-  "get_ticket_status", "read_lead_turns", "list_standing_orders", "get_standing_order", "get_system_usage", "get_environment", "query_events",
+  "get_ticket_status", "read_lead_turns", "list_standing_orders", "get_standing_order", "get_system_usage", "get_environment", "query_telemetry", "query_events",
   "get_triage_shadow_report",
   "save_note", "search_notes", "update_note", "invalidate_memory", "record_handback",
   ...CONNECTION_QUIET_TOOLS,

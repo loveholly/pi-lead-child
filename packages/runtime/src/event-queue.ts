@@ -12,8 +12,22 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
   private closed = false;
   private failure: Error | null = null;
 
+  private observer: ((value: T) => void) | null = null;
+
+  /** Sees every value as it is pushed (the local telemetry of a Run, core's telemetry/run-trace.ts). It must not throw. */
+  observe(observer: (value: T) => void): void {
+    this.observer = observer;
+  }
+
   push(value: T): void {
     if (this.closed) throw new Error("event queue is closed");
+    if (this.observer) {
+      try {
+        this.observer(value);
+      } catch {
+        // An observer never breaks the event stream.
+      }
+    }
     const waiter = this.waiters.shift();
     if (waiter) waiter.resolve({ value, done: false });
     else this.values.push(value);

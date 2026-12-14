@@ -37,6 +37,9 @@ const INSTANT_READS = [
   "read_agenda_entries",
 ] as const;
 
+// 本机遥测（docs/telemetry-design.md）：读本机的文件，几十 MB 以内。
+const TELEMETRY_READS = ["query_telemetry"] as const;
+
 const INSTANT_WRITES = [
   "create_task", "create_reminder", "create_project", "set_display_title", "set_milestone", "update_milestone",
   "update_agenda_note", "update_project_summary", "link_project_repository", "merge_projects", "link_tickets",
@@ -72,6 +75,7 @@ export const LEAD_TOOL_MANIFEST: ReadonlyMap<string, ToolDeclaration> = new Map<
   ...many(INSTANT_READS, read("instant")),
   ...many(INSTANT_WRITES, write("instant")),
   ...many(BOUNDED_READS, read("bounded")),
+  ...many(TELEMETRY_READS, read("bounded")),
   ...many(BOUNDED_WRITES, write("bounded")),
   ["bash", { effect: bashEffect, duration: "long" }],
   // 免沙箱时直接在用户的 Mac 上跑命令（下载、brew 升级）：2026-11-10 的事故就是它。

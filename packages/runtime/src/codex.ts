@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { RunTrace } from "@pi-lead-child/core";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -164,9 +165,11 @@ export class CodexRuntime implements AgentRuntime {
       runId: request.runId, command: this.bin, args, env, baseDir: request.launchDir,
     });
     // fork 的 thread 是新的，它的 id 由 thread.started 报告。在那之前不能把原 thread 当成这个 Run 的 session。
+    // Local telemetry: one trace for this process; tool spans are timed by when the daemon saw them (observed).
+    const trace = RunTrace.start({ runId: request.runId, ticketId: request.itemId, role: request.role, runtime: "codex", model: model ?? null }, "observed");
     return this.supervise(child, {
       runId: request.runId, model, resumeSessionId: request.forkSession ? undefined : request.resumeSessionId,
-    });
+    }, trace);
   }
 
   // 接管 daemon 重启前启动的 Codex（工单 15）。解析和 start 相同，从输出文件的开头重放，
@@ -180,9 +183,11 @@ export class CodexRuntime implements AgentRuntime {
   private supervise(
     child: LaunchedProcess,
     context: { runId: number; model: string | undefined; resumeSessionId?: string },
+    trace: RunTrace | null = null,
   ): RuntimeHandle {
     const model = context.model;
     const queue = new AsyncEventQueue<RuntimeEvent>();
+    if (trace) queue.observe((event) => trace.runtimeEvent(event));
     const sequencer = new RuntimeEventSequencer(context.runId);
     let externalSessionId = context.resumeSessionId ?? null;
     let failure: RuntimeFailure | null = null;

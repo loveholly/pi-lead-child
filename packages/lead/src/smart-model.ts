@@ -13,6 +13,7 @@ import {
   createSmartModel, decisionPurpose, LLM_BACKEND, SmartModelBackendError, smartModelDecisionLogPath,
   type CreateSmartModelOptions, type SmartModel, type SmartTextComplete,
 } from "@pi-lead-child/engine";
+import { withModelCallSpan } from "@pi-lead-child/core";
 import { isLeadAccountFailure, type BackgroundModelSource } from "@pi-lead-child/protocol";
 import { isModelFamilyDisabled } from "@pi-lead-child/runtime";
 import {
@@ -304,12 +305,13 @@ export function createLeadSmartModel(input: {
       // The health hook must not change the call's result.
     }
   };
+  // Each call is one plc.model.call span in the local telemetry (core's telemetry/lead.ts): numbers only, no text.
   const call = async (target: NonNullable<typeof resolved>, prompt: string, signal: AbortSignal | undefined, maxTokens: number) =>
-    replyText(await input.modelRuntime.completeSimple(
+    replyText(await withModelCallSpan("judge", `${target.provider}/${target.id}`, () => input.modelRuntime.completeSimple(
       target,
       { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
       { ...(signal ? { signal } : {}), maxTokens },
-    ));
+    )));
   // 一个都注册不到时没有 LLM 后端（和以前一样）：不因为设置页选了模型就多出一个总是失败的后端。
   const llm = resolved
     ? async (prompt: string, signal: AbortSignal | undefined, maxTokens: number): Promise<{ text: string; spec: string }> => {
