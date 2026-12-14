@@ -31,6 +31,26 @@ PLC_TEST_SERIAL=1 npm test
 
 文件里出现 `vi.mock`、`vi.spyOn`、`vi.stubEnv`、`vi.stubGlobal`、`vi.useFakeTimers`、`vi.resetModules`、给 `process.env` 赋值、`delete process.env`、`process.chdir` 中的任何一个，就留在 `isolated` 组（`vitest.config.ts` 的 `STATEFUL`）。分组看文件内容，新文件不用登记。
 
+## 测试起的进程不能留在机器上
+
+测试里的假命令（假 ssh、假 bun、假 git、fake CLI）会等外部信号，例如等测试写一个 gate 文件。测试被中断、超时，或者临时目录先被删掉时，信号永远不来。2026-12-14 机器上留了 5 个等 gate 的假 ssh，最久的跑了 31 天，每秒起 20 个 sleep。
+
+写等待外部信号的假命令时，按下面做：
+
+1. 在 shell 脚本里，用 `shWaitForFile(gate)`（`@pi-lead-child/core/testing`）生成等待代码，不手写 `while ... sleep` 循环。它最多等 60 秒；gate 所在的目录不在了，它立刻以 124 退出。要等不到也继续执行时，传 `onTimeout: "continue"`。
+2. 在 node 写的假 CLI 里，调 `exitWhenAbandoned({ watchDir, timeoutMs })`。fake-codex、fake-claude、fake-pi 整个进程最多活 10 分钟（`FAKE_CLI_MAX_LIFE_MS`）。
+3. 在测试收尾时，写完 gate 以后调 `stopTestProcesses([dir])`（`@pi-lead-child/runtime/testing`）。它等进程自己退出，过时还活着的进程连同进程组一起停止。
+
+三处检查兜底：
+
+| 检查 | 时机 | 认法 | 结果 |
+| --- | --- | --- | --- |
+| `vitest.setup.ts` | 每个测试文件结束 | 命令行或程序文件指向这个文件新建的临时目录 | 文件失败，停止这些进程 |
+| `vitest.setup.ts` | 每个测试文件结束 | node 运行垫片或 fake 脚本 | 文件失败，只报告 |
+| `vitest.global-setup.ts` | 整次运行开始和结束 | 程序文件在已经删掉的 `plc-*` 临时目录里 | 开始时停止并警告；结束时停止，运行失败 |
+
+检查用 `ps` 列进程。受限沙箱不允许 `ps`，所以在沙箱里这三处检查什么都查不到，`process-leaks.test.ts` 里起真实进程的用例也跑不了。判定规则另有不运行 `ps` 的测试：`packages/runtime/test/process-leak-rules.test.ts`。
+
 ## companion 测试：按运行环境分两组
 
 - `dom`：文件头写了 `// @vitest-environment happy-dom` 的文件。用 `vmThreads`：每个 worker 只建一次 DOM 环境，每个文件在新的 VM 上下文里跑。

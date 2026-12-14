@@ -14,7 +14,7 @@ import { expectNoTestProcesses, scriptOf, testProcesses } from "@pi-lead-child/r
 import { openDb, type Db } from "@pi-lead-child/store";
 import { createItem, getItem } from "@pi-lead-child/store";
 import { updateRun } from "@pi-lead-child/store";
-import { tempDir } from "@pi-lead-child/core/testing";
+import { shQuote, shWaitForFile, tempDir } from "@pi-lead-child/core/testing";
 
 let dir: string;
 let workdir: string;
@@ -422,7 +422,8 @@ describe("a normal shutdown while a run is still preparing", () => {
     fetchGate = join(dir, "fetch-gate");
     const fetching = join(dir, "fetching");
     const ssh = join(dir, "fake-ssh.sh");
-    writeFileSync(ssh, `touch "${fetching}"\nwhile [ ! -f "${fetchGate}" ]; do sleep 0.05; done\nexit 1\n`);
+    // gate 一直不出现或者测试目录被删掉时，假 ssh 自己退出（shWaitForFile）。收尾的 testProcesses 也按测试目录认出它。
+    writeFileSync(ssh, `touch ${shQuote(fetching)}\n${shWaitForFile(fetchGate)}\nexit 1\n`);
     return { repo, fetching, env: { GIT_SSH_COMMAND: `sh ${ssh}` } };
   }
 

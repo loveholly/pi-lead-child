@@ -89,6 +89,8 @@ export default defineConfig({
       PLC_SHADOW_MESSAGE_QUIET_MS: "0", PLC_DARKWAKE_DEFER: "off",
     },
     setupFiles: ["./vitest.setup.ts"],
+    // 整次运行开始和结束时，找程序在已删除的 plc-* 临时目录里的进程（没人要的假 ssh 这类），见 vitest.global-setup.ts。
+    globalSetup: ["./vitest.global-setup.ts"],
     // include 写在下面两组里：组继承这里的设置，数组是拼起来的，写在这里两组就都包含全部文件。
     exclude: [...configDefaults.exclude, ".claude/**", "packages/components/**"],
     testTimeout: 15_000,

@@ -206,13 +206,13 @@ function alive(pid: number): boolean {
 }
 
 describe("the root vitest setup file", () => {
-  it("removes tempDir folders after a file, fails a file that leaves a plc-* folder, and keeps folders while processes still run", async () => {
+  it("removes tempDir folders after a file, fails a file that leaves a plc-* folder or a process in one, and keeps folders while processes still run", async () => {
     const out = own(mkdtempSync(join(tmpdir(), "plc-temp-dirs-fixture-out-")));
     const results = await runFixtures(out);
     const result = (name: string) => results.find((file) => basename(file.name) === `${name}.fixture.ts`);
     // 先登记 fixture 的目录和进程，断言失败时也能清理。
-    const [tidy, leaky, busy] = ["tidy", "leaky", "busy"].map((name) => fixtureRecord(out, name));
-    for (const record of [tidy!, leaky!, busy!]) own(record.dir);
+    const [tidy, leaky, busy, stuck] = ["tidy", "leaky", "busy", "stuck"].map((name) => fixtureRecord(out, name));
+    for (const record of [tidy!, leaky!, busy!, stuck!]) own(record.dir);
     try {
       // tempDir 新建的目录：测试文件结束时删除，文件通过。
       expect(result("tidy")?.status).toBe("passed");
@@ -229,8 +229,15 @@ describe("the root vitest setup file", () => {
       expect(result("busy")?.message).toContain("left 1 process");
       expect(result("busy")?.message).toContain(`${busy!.dir} (kept`);
       expect(existsSync(busy!.dir)).toBe(true);
+
+      // 命令行指向 tempDir 目录的进程（等 gate 的假 ssh）在文件结束时还在：文件失败，报告列出它，它被停止，目录照常删除。
+      expect(result("stuck")?.status).toBe("failed");
+      expect(result("stuck")?.message).toContain("processes in its temp folders");
+      expect(result("stuck")?.message).toContain(`pid=${stuck!.pid}`);
+      expect(alive(stuck!.pid!)).toBe(false);
+      expect(existsSync(stuck!.dir)).toBe(false);
     } finally {
-      if (busy?.pid && alive(busy.pid)) process.kill(busy.pid, "SIGKILL");
+      for (const record of [busy, stuck]) if (record?.pid && alive(record.pid)) process.kill(record.pid, "SIGKILL");
     }
   }, 60_000);
 });

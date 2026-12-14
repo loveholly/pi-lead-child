@@ -2,3 +2,4 @@
 export * from "./temp-dirs.js";
 export * from "./reserved-ports.js";
 export * from "./main-thread.js";
+export * from "./blocking-scripts.js";

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { tempDir } from "@pi-lead-child/core/testing";
+import { shWaitForFile, tempDir } from "@pi-lead-child/core/testing";
 import { dependenciesNote } from "../src/children/manager.js";
 import {
   awaitWorktreeDependencies, DEPENDENCY_STATUS_FILE, findNodeModulesDirs, forgetWorktreeDependenciesForTests,
@@ -167,7 +167,7 @@ describe.runIf(supported)("startWorktreeDependencies in a bun repository", () =>
     const { repo, worktree } = monorepo();
     writeFileSync(join(worktree, "bun.lock"), "{}\n");
     const gate = join(tempDir("plc-deps-bun-gate-"), "go");
-    process.env.BUN_INSTALL = fakeBun(`while [ ! -e ${gate} ]; do sleep 0.05; done\nmkdir -p node_modules/from-bun`);
+    process.env.BUN_INSTALL = fakeBun(`${shWaitForFile(gate)}\nmkdir -p node_modules/from-bun`);
     const done = startWorktreeDependencies(repo, worktree);
     const statusFile = join(git(worktree, "rev-parse", "--absolute-git-dir"), DEPENDENCY_STATUS_FILE);
     await new Promise((resolve) => setTimeout(resolve, 300));

@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { exitWhenAbandoned, FAKE_CLI_MAX_LIFE_MS } from "@pi-lead-child/core/testing";
+
+// 测试被中断时不留在机器上（2026-12-14）：整个进程最多活 FAKE_CLI_MAX_LIFE_MS。
+exitWhenAbandoned({ timeoutMs: FAKE_CLI_MAX_LIFE_MS });
 
 const scenario = process.env.FAKE_CLAUDE_SCENARIO ?? "happy";
 // 场景 sessions 按会话存档换成实际的会话。其他场景都用这一个。

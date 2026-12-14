@@ -8,8 +8,9 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { tempDir } from "@pi-lead-child/core/testing";
+import { shQuote, shWaitForFile, tempDir } from "@pi-lead-child/core/testing";
 import { ClaudeRuntime } from "@pi-lead-child/runtime";
+import { stopTestProcesses } from "@pi-lead-child/runtime/testing";
 import type { AgentRuntime, RuntimeHandle } from "@pi-lead-child/runtime";
 import { openDb, type Db } from "@pi-lead-child/store";
 import { createItem, getRun, transition } from "@pi-lead-child/store";
@@ -27,15 +28,18 @@ beforeEach(() => {
   resetFetchThrottleForTests();
 });
 
-afterEach(() => {
+afterEach(async () => {
   acceptRunningChildren();
   // 放开卡住的 fetch：假的 ssh 退出，git 也跟着退出。
   writeFileSync(gate, "");
+  // 不只靠 gate：还活着的 git 和它拉起的假 ssh（命令行里有测试目录）连同进程组一起停止。
+  await stopTestProcesses([dir]);
   vi.unstubAllEnvs();
   db.close();
 });
 
-// 一个 git 仓库，origin 走 ssh。假的 ssh 先留下一个标记，再一直等 gate 文件出现：fetch 卡在这里，像负载很高时一样。
+// 一个 git 仓库，origin 走 ssh。假的 ssh 先留下一个标记，再等 gate 文件出现：fetch 卡在这里，像负载很高时一样。
+// 等待用 shWaitForFile：gate 一直不出现（测试被中断）或者测试目录被删掉时，假 ssh 自己退出，不会留在机器上。
 function repositoryWithHangingOrigin(): { repo: string; fetching: string } {
   const repo = join(dir, "repo");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
@@ -46,7 +50,7 @@ function repositoryWithHangingOrigin(): { repo: string; fetching: string } {
   git("remote", "add", "origin", "ssh://git.example.invalid/acme/x.git");
   const fetching = join(dir, "fetching");
   const ssh = join(dir, "fake-ssh.sh");
-  writeFileSync(ssh, `touch "${fetching}"\nwhile [ ! -f "${gate}" ]; do sleep 0.05; done\nexit 1\n`);
+  writeFileSync(ssh, `touch ${shQuote(fetching)}\n${shWaitForFile(gate)}\nexit 1\n`);
   vi.stubEnv("GIT_SSH_COMMAND", `sh ${ssh}`);
   return { repo, fetching };
 }

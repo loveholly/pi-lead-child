@@ -8,6 +8,11 @@
 // 别的 vitest 或者源码模式的 daemon 正在看管的进程不算。这些进程也可能运行同样的脚本，所以这里不停止任何进程：
 // 认错时，最坏的结果是一个测试文件误报失败。
 //
+// 第二个进程检查（testProcesses，2026-12-14）：命令行或程序文件指向这个文件新建的临时目录的进程，例如测试里 git fetch 拉起的
+// `sh <临时目录>/fake-ssh.sh`。起因：这类假 ssh 等一个永远不会出现的 gate 文件，留在机器上跑了 31 天，上面的检查只认 node 脚本，
+// 认不出它们。目录是这个文件自己用 mkdtemp 新建的，进程一定属于这个文件，所以检查失败时停止这些进程（连同它们领头的进程组）。
+// 只看命令行，不用 lsof 查 cwd：每个测试文件结束时都跑，要快。
+//
 // 临时目录：测试用 tempDir（@pi-lead-child/core/testing）新建目录，这里在文件结束时删除。进程检查通过以后才删除：
 // 测试启动的进程还在时，它们可能还在用这些目录，所以留下目录，以后的测试文件也不删除它们。
 // 然后检查本进程在这个文件里新建的 plc-* 目录（watchTempDirs）都已经删除。没有删除时，这个文件失败。
@@ -18,8 +23,10 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll } from "vitest";
 import { DEFAULT_GATEWAY_PORT } from "./apps/daemon/src/gateway-listen.js";
 import { reserveTestPorts } from "./packages/core/testing/reserved-ports.js";
-import { expectTempDirsRemoved, keepTempDirs, removeTempDirs, tempDir, watchTempDirs } from "./packages/core/testing/temp-dirs.js";
-import { expectProcessesGone, scriptProcesses, type TestProcess } from "./packages/runtime/testing/process-leaks.js";
+import {
+  expectTempDirsRemoved, keepTempDirs, registeredTempDirs, removeTempDirs, tempDir, watchTempDirs,
+} from "./packages/core/testing/temp-dirs.js";
+import { expectProcessesGone, scriptProcesses, testProcesses, type TestProcess } from "./packages/runtime/testing/process-leaks.js";
 
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
 const fakes = (dir: string) => readdirSync(join(ROOT, dir))
@@ -63,16 +70,27 @@ beforeAll(() => {
 
 afterAll(async () => {
   const failures: string[] = [];
+  // 先查属于本文件临时目录的进程：它们一定是本文件的，查出来就停止，所以之后照常删除目录。
+  const dirs = [...new Set([...registeredTempDirs(), ...tempDirs.created()])];
+  try {
+    await expectProcessesGone(() => testProcesses(dirs, { cwd: false }), {
+      owner: "this test file (processes in its temp folders)", kill: true, timeoutMs: 3_000,
+    });
+  } catch (error) {
+    failures.push((error as Error).message);
+  }
+  let scriptsLeft = false;
   try {
     await expectProcessesGone(
       () => scriptProcesses(SCRIPTS).filter((target) => !existing.has(key(target))),
       { owner: "this test file", kill: false },
     );
   } catch (error) {
+    scriptsLeft = true;
     failures.push((error as Error).message);
   }
-  const kept = failures.length ? keepTempDirs() : [];
-  if (!failures.length) removeTempDirs();
+  const kept = scriptsLeft ? keepTempDirs() : [];
+  if (!scriptsLeft) removeTempDirs();
   try {
     expectTempDirsRemoved(tempDirs, { owner: "this test file", kept });
   } catch (error) {

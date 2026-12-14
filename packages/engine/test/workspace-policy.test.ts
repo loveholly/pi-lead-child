@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { join } from "node:path";
 import { openDb, type Db } from "@pi-lead-child/store";
 import { addActivity, createItem, createRun, getItem, getRun, getWorkspace, listActivities, listWorkspaces } from "@pi-lead-child/store";
-import { tempDir } from "@pi-lead-child/core/testing";
+import { shWaitForFile, tempDir } from "@pi-lead-child/core/testing";
 import type { AgentRuntime, RuntimeStartRequest } from "@pi-lead-child/runtime";
 import { runItem } from "../src/children/manager.js";
 import { createDispatcher } from "../src/coordinator/dispatch.js";
@@ -281,7 +281,7 @@ describe("the executor does not wait for dependencies", () => {
 
   it("starts the runtime while bun install is still running, and tells the executor how to wait", async () => {
     const gate = join(dir, "gate");
-    bunRepo(`while [ ! -e ${gate} ]; do sleep 0.05; done\nmkdir -p node_modules/from-bun`);
+    bunRepo(`${shWaitForFile(gate)}\nmkdir -p node_modules/from-bun`);
     const itemId = genericTicket();
     // 以前 runItem 会等依赖准备完才启动 runtime：bun 在等 gate，这一行就永远不返回。
     const { request } = await run(itemId);
@@ -331,7 +331,7 @@ describe("the executor does not wait for dependencies", () => {
 
     it("gives one command that installs and rebuilds while the dependencies are still being prepared", async () => {
       const gate = join(dir, "npm-gate");
-      npmRepo(`while [ ! -e ${gate} ]; do sleep 0.05; done\nmkdir -p node_modules/from-npm`);
+      npmRepo(`${shWaitForFile(gate)}\nmkdir -p node_modules/from-npm`);
       const itemId = genericTicket();
       const { request } = await run(itemId);
       expect(request.prompt).toContain("still being prepared in the background");
@@ -372,7 +372,7 @@ describe("the executor does not wait for dependencies", () => {
   // 现在只有 daemon 写：准备没做完时，等待命令输出的是「再等一轮」，只有 failed:/none: 才让执行者自己装。
   it("never tells the executor to install while the daemon is still writing node_modules", async () => {
     const gate = join(dir, "gate");
-    bunRepo(`while [ ! -e ${gate} ]; do sleep 0.05; done\nmkdir -p node_modules/from-bun`);
+    bunRepo(`${shWaitForFile(gate)}\nmkdir -p node_modules/from-bun`);
     const itemId = genericTicket();
     const { request } = await run(itemId);
     const prompt = request.prompt;
@@ -440,10 +440,10 @@ describe("preparing a new worktree does not stop the daemon", () => {
     mkdirSync(bin, { recursive: true });
     const pause = typeof wait === "number"
       ? `sleep ${wait}`
-      : `n=0; while [ ! -f "${wait}" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done`;
+      : shWaitForFile(wait, { timeoutSeconds: 10, onTimeout: "continue" });
     writeFileSync(join(bin, "git"), [
       "#!/bin/sh",
-      `case " $* " in *" worktree add "*) ${pause} ;; esac`,
+      `case " $* " in *" worktree add "*)\n${pause}\n;; esac`,
       `exec "${real}" "$@"`,
       "",
     ].join("\n"));
