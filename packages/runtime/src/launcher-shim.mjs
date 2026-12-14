@@ -20,7 +20,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
-  chmodSync, closeSync, fstatSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync, writeSync,
+  chmodSync, closeSync, fstatSync, fsyncSync, openSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join } from "node:path";
@@ -178,6 +178,9 @@ let killTimer = null;
 let launchDirCheck = null;
 /** @type {ReturnType<typeof createWarden> | null} */
 let warden = null;
+function realWorkdir() {
+  try { return realpathSync(typeof spec.cwd === "string" ? spec.cwd : process.cwd()); } catch { return null; }
+}
 // 看守的进程标记：CLI 和它的子孙进程都继承这个环境变量。随机值，和 token 无关。
 const launchTag = randomBytes(16).toString("hex");
 const wardenSpec = spec.warden && typeof spec.warden === "object" ? spec.warden : {};
@@ -374,6 +377,8 @@ if (child) {
         cpuLimitSeconds: Number.isFinite(wardenSpec.cpuLimitSeconds) ? wardenSpec.cpuLimitSeconds : null,
         pollMs: Number.isFinite(wardenSpec.pollMs) ? wardenSpec.pollMs : undefined,
         graceMs: Math.min(killGraceMs, 2_000),
+        // CLI 的工作目录，解开符号链接（lsof 和 /proc 报告的是真实路径）。
+        workdir: realWorkdir(),
         log: (message) => log(`warden: ${message}`),
       });
       warden.start();

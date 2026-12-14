@@ -20,12 +20,19 @@
 // - 环境变量标记：垫片给 CLI 的环境加一个随机标记（TAG_ENV），子孙进程默认继承它。
 //   setsid 再 fork（守护进程化）的进程既换了组又换了父进程，看守在一个轮询周期里没看到它时，只能靠这个标记认出。
 //   Linux 从 /proc/<pid>/environ 读；别的系统用 ps -E，先拿 CLI 自己试一次，读不到（macOS 通常读不到）就不用这一层：
-//   这时 setsid 脱离、并且在一个轮询周期内就和父进程断开的进程认不出，会留下来。
+//   宿主机实测（工单 #696）：macOS 上 /bin/sh 和 node 这类签名程序的环境 ps -E 读不到。
+// - 工作目录：被收养（父进程是 1）的进程，属于同一个用户、在这次执行开始以后启动、工作目录在这次执行的工作目录里，
+//   就算这次执行的。为什么需要它：宿主机实测，Claude Code 和 pi 每个命令起一个新的 shell，这个 shell 自己领一个进程组，
+//   `(cmd &)` 这类命令里它几毫秒就退出了，看守轮询时看不到它，也就不知道它的进程组；setsid 脱离的进程连进程组都换了。
+//   这些进程的工作目录仍是这次执行的工作目录（除非命令 cd 到了别处）。为了不误杀，这一条在两种情况下不用：
+//   工作目录太宽（/、主目录和它的上级）；另一个还在跑的执行（别的垫片起的 CLI）的工作目录和这次的重叠，这时分不清是谁的。
+//   Linux 从 /proc/<pid>/cwd 读，别的系统用 lsof。
 // 不认的进程：pid 1、垫片自己、daemon（hostPid），以及垫片和 daemon 所在的进程组。看守只认 CLI 这一支，
 // 别的执行由它们自己的垫片看守。
 // ps 不能用时（例如在沙箱里），看守不轮询；收尾时退回到给 CLI 的进程组发信号，不记录进程。
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, readlink } from "node:fs/promises";
+import { homedir } from "node:os";
 
 export const TAG_ENV = "PLC_LAUNCH_TAG";
 // 记录里命令的长度上限。
@@ -37,7 +44,9 @@ const PS_TIMEOUT_MS = 10_000;
 const MAX_PS_FAILURES = 3;
 // 收尾最多扫几轮：上一轮杀掉的进程可能刚起了新的子进程。
 const REAP_ROUNDS = 4;
-const PS_ENV = { PATH: "/bin:/usr/bin", LC_ALL: "C" };
+const PS_ENV = { PATH: "/bin:/usr/bin:/usr/sbin:/sbin", LC_ALL: "C" };
+// 别的执行的垫片：命令行里有这个脚本名。
+const SHIM_SCRIPT = "launcher-shim.mjs";
 // 看守多久看一次进程表。每次是一个 ps -A，几个执行同时跑时也不占多少 CPU；上限因此最多晚这么久生效。
 const DEFAULT_POLL_MS = 2_000;
 
@@ -119,6 +128,43 @@ export async function taggedProcesses(pids, marker) {
   return tagged;
 }
 
+// 进程的工作目录。读不到的进程不在结果里。
+/** @param {number[]} pids @returns {Promise<Map<number, string>>} */
+export async function processCwds(pids) {
+  /** @type {Map<number, string>} */
+  const cwds = new Map();
+  if (pids.length === 0) return cwds;
+  if (process.platform === "linux") {
+    await Promise.all(pids.map(async (pid) => {
+      try { cwds.set(pid, await readlink(`/proc/${pid}/cwd`)); } catch { /* 已经退出或读不了 */ }
+    }));
+    return cwds;
+  }
+  const stdout = await new Promise((resolve) => {
+    execFile("lsof", ["-a", "-d", "cwd", "-p", pids.join(","), "-Fpn"], {
+      env: PS_ENV, timeout: PS_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
+    }, (_error, out) => resolve(typeof out === "string" ? out : ""));
+  });
+  let pid = 0;
+  for (const line of String(stdout).split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line.startsWith("n") && pid) cwds.set(pid, line.slice(1));
+  }
+  return cwds;
+}
+
+/** @param {string} path @param {string} dir */
+export function inside(path, dir) {
+  return path === dir || path.startsWith(dir.endsWith("/") ? dir : `${dir}/`);
+}
+
+// 工作目录能不能用来认进程：太宽的目录（/、主目录和它的上级）不能。
+/** @param {string | null | undefined} dir @param {string} [home] */
+export function usableWorkdir(dir, home = homedir()) {
+  if (!dir || !dir.startsWith("/") || dir === "/") return false;
+  return !inside(home, dir);
+}
+
 /**
  * 认出这次执行的进程（决策边界，纯函数）。state 跨轮询保留：认出过的进程、认出过的进程组、查过标记的进程。
  * @param {ProcessRow[]} rows
@@ -179,11 +225,22 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  *   list?: () => Promise<ProcessRow[]>,
  *   findTagged?: (pids: number[], marker: string) => Promise<Set<number>>,
  *   kill?: (pid: number, signal: NodeJS.Signals | 0) => boolean,
+ *   workdir?: string | null,
+ *   findCwds?: (pids: number[]) => Promise<Map<number, string>>,
+ *   home?: string,
  * }} options
  */
 export function createWarden(options) {
   const list = options.list ?? listProcesses;
   const findTagged = options.findTagged ?? taggedProcesses;
+  const findCwds = options.findCwds ?? processCwds;
+  const home = options.home ?? homedir();
+  const workdir = usableWorkdir(options.workdir, home) ? /** @type {string} */ (options.workdir) : null;
+  // 按工作目录查过的被收养进程（pid 加启动时间），每个只查一次。
+  const cwdChecked = new Set(/** @type {string[]} */ ([]));
+  // 别的执行的 CLI 的工作目录（pid 加启动时间 → 目录）。
+  const otherCliCwds = new Map(/** @type {Array<[string, string | null]>} */ ([]));
+  let ambiguityLogged = false;
   const log = options.log ?? (() => {});
   const kill = options.kill ?? sendSignal;
   /** @param {number} pid @param {NodeJS.Signals} sig */
@@ -251,17 +308,56 @@ export function createWarden(options) {
       tagScan = probe.has(state.rootPid) ? "on" : "off";
       if (tagScan === "off") log("cannot read the environment of other processes; daemonized processes are found by their tree and group only");
     }
-    if (tagScan !== "on") return ownedProcesses(rows, state);
-    // 候选：同一个用户、在这次执行开始以后启动、还没认出也没查过的进程。
-    const owned = new Set(ownedProcesses(rows, state).map((row) => row.pid));
-    const candidates = rows.filter((row) => !owned.has(row.pid) && !checked.has(keyOf(row))
-      && (uid < 0 || row.uid === uid) && startedSince(row.started));
-    for (const row of candidates) checked.add(keyOf(row));
-    if (candidates.length > 0) {
-      const tagged = await findTagged(candidates.map((row) => row.pid), marker).catch(() => new Set());
-      for (const row of candidates) if (tagged.has(row.pid)) state.tagged.add(keyOf(row));
+    if (tagScan === "on") {
+      // 候选：同一个用户、在这次执行开始以后启动、还没认出也没查过的进程。
+      const owned = new Set(ownedProcesses(rows, state).map((row) => row.pid));
+      const candidates = rows.filter((row) => !owned.has(row.pid) && !checked.has(keyOf(row))
+        && (uid < 0 || row.uid === uid) && startedSince(row.started));
+      for (const row of candidates) checked.add(keyOf(row));
+      if (candidates.length > 0) {
+        const tagged = await findTagged(candidates.map((row) => row.pid), marker).catch(() => new Set());
+        for (const row of candidates) if (tagged.has(row.pid)) state.tagged.add(keyOf(row));
+      }
     }
+    if (workdir !== null) await attributeByWorkdir(rows, workdir);
     return ownedProcesses(rows, state);
+  }
+
+  // 被收养的进程按工作目录认（见文件开头）。认出的进程记进 state.tagged，它们的子孙按父进程认出。
+  /** @param {ProcessRow[]} rows @param {string} dir */
+  async function attributeByWorkdir(rows, dir) {
+    const owned = new Set(ownedProcesses(rows, state).map((row) => row.pid));
+    const orphans = rows.filter((row) => row.ppid === 1 && !owned.has(row.pid) && !cwdChecked.has(keyOf(row))
+      && (uid < 0 || row.uid === uid) && startedSince(row.started));
+    if (orphans.length === 0) return;
+    if (await sharedWorkdir(rows, dir)) {
+      if (!ambiguityLogged) log(`another run works in ${dir}; leftovers are not matched by working directory`);
+      ambiguityLogged = true;
+      return;
+    }
+    const cwds = await findCwds(orphans.map((row) => row.pid)).catch(() => new Map());
+    for (const row of orphans) {
+      cwdChecked.add(keyOf(row));
+      const cwd = cwds.get(row.pid);
+      if (cwd !== undefined && inside(cwd, dir)) state.tagged.add(keyOf(row));
+    }
+  }
+
+  // 另一个还在跑的执行（别的垫片起的 CLI）的工作目录和这次的重叠吗。
+  /** @param {ProcessRow[]} rows @param {string} dir */
+  async function sharedWorkdir(rows, dir) {
+    const shims = new Set(rows.filter((row) => row.pid !== process.pid && row.command.includes(SHIM_SCRIPT)).map((row) => row.pid));
+    const clis = rows.filter((row) => shims.has(row.ppid));
+    const unknown = clis.filter((row) => !otherCliCwds.has(keyOf(row)));
+    if (unknown.length > 0) {
+      const cwds = await findCwds(unknown.map((row) => row.pid)).catch(() => new Map());
+      for (const row of unknown) otherCliCwds.set(keyOf(row), cwds.get(row.pid) ?? null);
+    }
+    return clis.some((row) => {
+      const cwd = otherCliCwds.get(keyOf(row));
+      // 工作目录太宽的执行（例如在主目录里的对话）自己不按工作目录认进程，不算重叠。
+      return typeof cwd === "string" && usableWorkdir(cwd, home) && (inside(cwd, dir) || inside(dir, cwd));
+    });
   }
 
   /** @param {string} started */

@@ -458,20 +458,38 @@ describe("the process warden", () => {
     }
   }, 20_000);
 
-  // 守护进程化（setsid 再让父进程马上退出）：看守来不及在进程树里看到它，只能靠环境变量标记认出。
-  // Linux 从 /proc 读得到别的进程的环境；macOS 的 ps 不一定读得到，所以只在 Linux 上断言。
-  it.runIf(process.platform === "linux")("finds a daemonized process by the run's tag", async () => {
+  // 宿主机实测（2026-12-14）：真实 Claude Code 和 pi 下，执行结束后后台循环留了下来。两家 CLI 每个命令起一个
+  // 自己领进程组的 shell；`(cmd &)` 里这个 shell 几毫秒就退出，setsid 脱离的进程连进程组都换了，看守轮询时什么也没看到，
+  // macOS 又读不到它们的环境。这里照真实 CLI 的样子来：命令的 shell 是 detached 的、马上退出，CLI 也马上退出。
+  // 看守按工作目录认出它们（Linux 上环境变量标记也认得出）。工作目录是这个测试自己的临时目录。
+  it("stops background commands whose shell and CLI exit at once, like the real CLIs do", async () => {
+    const workdir = tempDir("plc-warden-workdir-");
+    dirs.push(workdir);
     const child = await launch(`
-      const c = require("node:child_process").spawn("sh", ["-c", "while :; do sleep 1; done"], { stdio: "ignore", detached: true });
-      c.unref();
-      console.log("pid=" + c.pid);
-      process.exit(0);
-    `, { cpuLimitSeconds: 1, wardenPollMs: 1_000 });
+      const { spawn } = require("node:child_process");
+      const commands = [
+        "(sh -c 'while :; do sleep 1.11; done' >/dev/null 2>&1 &); exit 0",
+        "nohup sh -c 'while :; do sleep 1.12; done' >/dev/null 2>&1 & exit 0",
+        "node -e 'require(\\"child_process\\").spawn(\\"sh\\",[\\"-c\\",\\"while :; do sleep 1.13; done\\"],{detached:true,stdio:\\"ignore\\"}).unref()'",
+      ];
+      let left = commands.length;
+      for (const command of commands) {
+        spawn("sh", ["-c", command], { stdio: "ignore", detached: true }).on("exit", () => { if (--left === 0) process.exit(0); });
+      }
+    `, { cpuLimitSeconds: 1, wardenPollMs: 2_000, cwd: workdir });
     const result = await collect(child);
-    const [pid] = pidsOf(result.stdout);
-    strays.push(pid!);
-    expect(alive(pid!)).toBe(false);
-    expect(child.endedProcesses.map((entry) => entry.pid)).toEqual([pid]);
+    expect(result.exit).toEqual([0, null]);
+    const markers = ["sleep 1.11", "sleep 1.12", "sleep 1.13"];
+    const leftovers = () => execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" })
+      .split("\n").filter((line) => markers.some((marker) => line.includes(marker)));
+    try {
+      expect(leftovers()).toEqual([]);
+      for (const marker of markers) {
+        expect(child.endedProcesses.some((entry) => entry.command.includes(marker))).toBe(true);
+      }
+    } finally {
+      for (const line of leftovers()) strays.push(Number(line.trim().split(" ")[0]));
+    }
   }, 20_000);
 
   it("stops the leftovers when the run is stopped, and leaves another run's processes alone", async () => {

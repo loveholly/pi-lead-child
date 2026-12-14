@@ -35,6 +35,9 @@ export function parseProcessTable(stdout: string): ProcessRow[];
 export function listProcesses(): Promise<ProcessRow[]>;
 export function taggedProcesses(pids: number[], marker: string): Promise<Set<number>>;
 export function ownedProcesses(rows: ProcessRow[], state: WardenState): ProcessRow[];
+export function processCwds(pids: number[]): Promise<Map<number, string>>;
+export function inside(path: string, dir: string): boolean;
+export function usableWorkdir(dir: string | null | undefined, home?: string): boolean;
 
 export interface WardenOptions {
   rootPid: number;
@@ -47,6 +50,9 @@ export interface WardenOptions {
   list?: () => Promise<ProcessRow[]>;
   findTagged?: (pids: number[], marker: string) => Promise<Set<number>>;
   kill?: (pid: number, signal: NodeJS.Signals | 0) => boolean;
+  workdir?: string | null;
+  findCwds?: (pids: number[]) => Promise<Map<number, string>>;
+  home?: string;
 }
 
 export interface Warden {

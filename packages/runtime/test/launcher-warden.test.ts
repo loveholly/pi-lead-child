@@ -2,7 +2,7 @@
 // 真实进程上的回归测试在 launcher.test.ts（「the process warden」）。
 import { describe, expect, it } from "vitest";
 import {
-  COMMAND_CHARS, TAG_ENV, createWarden, ownedProcesses, parseCpuTime, parseProcessTable,
+  COMMAND_CHARS, TAG_ENV, createWarden, inside, ownedProcesses, parseCpuTime, parseProcessTable, usableWorkdir,
 } from "../src/launcher-warden.mjs";
 
 type Row = ReturnType<typeof parseProcessTable>[number];
@@ -109,9 +109,15 @@ interface Harness {
   failList: boolean;
 }
 
-function harness(table: Row[]): Harness & { warden: ReturnType<typeof createWarden> } {
+function harness(
+  table: Row[],
+  options: { workdir?: string; cwds?: Map<number, string> } = {},
+): Harness & { warden: ReturnType<typeof createWarden> } {
   const h: Harness = { table, signals: [], dead: new Set(), failList: false };
   const warden = createWarden({
+    workdir: options.workdir ?? null,
+    home: "/Users/alice",
+    findCwds: async (pids) => new Map([...(options.cwds ?? new Map<number, string>())].filter(([pid]) => pids.includes(pid))),
     rootPid: 30,
     tag: "t",
     hostPid: 10,
@@ -186,5 +192,87 @@ describe("the warden", () => {
 
   it("names its tag variable", () => {
     expect(TAG_ENV).toBe("PLC_LAUNCH_TAG");
+  });
+});
+
+// 宿主机实测（2026-12-14）：真实 Claude Code 和 pi 每个命令起一个自己领进程组的 shell。`(cmd &)` 里这个 shell
+// 几毫秒就退出，看守看不到它；setsid 脱离的进程连进程组都换了；macOS 又读不到它们的环境。
+// 收尾时留下的是父进程为 1、进程组的领头进程已经不在的循环。它们的工作目录仍是这次执行的工作目录。
+describe("leftovers matched by the run's working directory", () => {
+  // 进程的启动时间要在看守启动之后。
+  const now = () => new Date(Date.now() + 1_000).toString();
+  const WORK = "/Users/alice/worktrees/item-7";
+
+  it("takes an adopted process that started during the run in the run's working directory, and its children", async () => {
+    const started = now();
+    const h = harness([
+      row(10, 1, 10), row(20, 10, 20), row(30, 20, 30),
+      row(71894, 1, 71888, 0, "sh -c while :; do sleep 1.04; done", started), // `(cmd &)`: its shell 71888 is gone
+      row(71934, 71894, 71888, 0, "sleep 1.04", started),
+      row(71918, 1, 71918, 0, "sh -c while :; do sleep 1.05; done", started), // setsid
+      row(80, 1, 80, 0, "an app the user opened", started), // its own working directory
+      row(81, 1, 81, 0, "the user's nohup job elsewhere", started),
+    ], {
+      workdir: WORK,
+      cwds: new Map([[71894, WORK], [71918, `${WORK}/packages/x`], [80, "/"], [81, "/Users/alice/other"]]),
+    });
+    h.warden.start();
+    await sleep(120);
+    h.dead.add(30);
+    await h.warden.reap();
+    expect(h.warden.records.map((entry) => entry.pid).sort()).toEqual([71894, 71918, 71934]);
+    expect(h.signals.some(([pid]) => pid === 80 || pid === 81 || pid === 10 || pid === 20)).toBe(false);
+  });
+
+  it("does not use the working directory while another run works in the same directory", async () => {
+    const started = now();
+    const h = harness([
+      row(10, 1, 10), row(20, 10, 20), row(30, 20, 30),
+      row(40, 10, 40, 0, "node /app/launcher-shim.mjs"), row(41, 40, 41, 0, "claude -p"), // another run
+      row(71894, 1, 71888, 0, "sh -c while :; do sleep 1.04; done", started),
+    ], { workdir: WORK, cwds: new Map([[41, `${WORK}/sub`], [71894, WORK]]) });
+    h.warden.start();
+    await sleep(120);
+    h.dead.add(30);
+    await h.warden.reap();
+    expect(h.warden.records).toEqual([]);
+    expect(h.signals).toEqual([]);
+  });
+
+  it("still uses the working directory when the other run works in a wide directory, such as the home directory", async () => {
+    const started = now();
+    const h = harness([
+      row(10, 1, 10), row(20, 10, 20), row(30, 20, 30),
+      row(40, 10, 40, 0, "node /app/launcher-shim.mjs"), row(41, 40, 41, 0, "claude -p"),
+      row(71894, 1, 71888, 0, "sh -c while :; do sleep 1.04; done", started),
+    ], { workdir: WORK, cwds: new Map([[41, "/Users/alice"], [71894, WORK]]) });
+    h.warden.start();
+    await sleep(120);
+    h.dead.add(30);
+    await h.warden.reap();
+    expect(h.warden.records.map((entry) => entry.pid)).toEqual([71894]);
+  });
+
+  it("does not take a process that started before the run", async () => {
+    const h = harness([
+      row(10, 1, 10), row(20, 10, 20), row(30, 20, 30),
+      row(70, 1, 70, 0, "a server from an earlier run", "Mon Dec 1 10:00:00 2025"),
+    ], { workdir: WORK, cwds: new Map([[70, WORK]]) });
+    h.warden.start();
+    await sleep(120);
+    h.dead.add(30);
+    await h.warden.reap();
+    expect(h.signals).toEqual([]);
+  });
+
+  it("is off for a working directory that is too wide", () => {
+    expect(usableWorkdir("/", "/Users/alice")).toBe(false);
+    expect(usableWorkdir("/Users/alice", "/Users/alice")).toBe(false);
+    expect(usableWorkdir("/Users", "/Users/alice")).toBe(false);
+    expect(usableWorkdir(null, "/Users/alice")).toBe(false);
+    expect(usableWorkdir("relative/dir", "/Users/alice")).toBe(false);
+    expect(usableWorkdir(WORK, "/Users/alice")).toBe(true);
+    expect(inside("/a/bc", "/a/b")).toBe(false);
+    expect(inside("/a/b/c", "/a/b")).toBe(true);
   });
 });
