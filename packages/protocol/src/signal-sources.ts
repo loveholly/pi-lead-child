@@ -35,8 +35,12 @@ export const SIGNAL_SOURCE_LIMITS = {
   maxRules: 12,
   rule: 300,
   policy: 1_000,
-  // 连续出错几次就暂停，并叫醒 Lead 一次。
+  // 连续出错几次就暂停，并叫醒 Lead 一次。连接侧的原因（连接断了、连不上、授权失效）不算：那时信号源照常到点再试，
+  // 连接恢复后马上跑一次（工单 #685：连接恢复了，暂停的信号源却一直停着，日程断了 20 天）。
   maxConsecutiveErrors: 5,
+  // 多久没成功同步算「停了」，要告诉用户：staleAfterRuns 个间隔，最少 staleAfterMinSeconds 秒。
+  staleAfterRuns: 6,
+  staleAfterMinSeconds: 3_600,
 } as const;
 
 /** 一句规则的级别：马上告诉我、进汇总、不用管。 */
@@ -127,10 +131,29 @@ export interface SignalSourceDto {
   lastStatus: "ok" | "error" | null;
   lastError: string | null;
   consecutiveErrors: number;
+  // 最近一次成功运行的时刻。还没有成功过时为 null。
+  lastOkAt: string | null;
+  // 这一段连续失败从什么时候开始（成功一次就清掉）。没在失败时为 null。
+  failingSince: string | null;
+  // 最近一次失败是因为这个连接现在用不了（连接侧的原因）。不是时为 null。这种失败不算进连续出错。
+  blockedBy: string | null;
   // 到现在一共写了几个事件。
   emitted: number;
   // The external agenda feed this source hands its `agenda` output to, or null.
   agendaFeed: string | null;
+}
+
+/**
+ * 信号源是不是很久没同步成功了：在失败，而且这一段失败超过 staleAfterRuns 个间隔（最少 staleAfterMinSeconds 秒）。
+ * 用户自己暂停的不算（暂停的时候连续出错没到上限；系统暂停的连续出错正好到上限）。
+ */
+export function signalSourceStaleSince(
+  source: Pick<SignalSourceDto, "enabled" | "lastStatus" | "failingSince" | "everySeconds" | "consecutiveErrors">, now: Date,
+): string | null {
+  if (source.lastStatus !== "error" || !source.failingSince) return null;
+  if (!source.enabled && source.consecutiveErrors < SIGNAL_SOURCE_LIMITS.maxConsecutiveErrors) return null;
+  const limit = Math.max(source.everySeconds * SIGNAL_SOURCE_LIMITS.staleAfterRuns, SIGNAL_SOURCE_LIMITS.staleAfterMinSeconds) * 1000;
+  return now.getTime() - Date.parse(source.failingSince) >= limit ? source.failingSince : null;
 }
 
 /** 缺省的策略，Lead 建完信号源照着告诉用户（用户建的时候没有说能不能代他处理时）。 */

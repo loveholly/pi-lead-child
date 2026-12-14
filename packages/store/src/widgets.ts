@@ -6,6 +6,9 @@ import {
   type UiSurface, type WidgetActor, type WidgetDto, type WidgetSourceDto, type WidgetSurfaceInput,
 } from "@pi-lead-child/protocol";
 import type { Db } from "./db.js";
+import { getLocale } from "./design-preferences.js";
+import { getSignalSource } from "./signal-sources.js";
+import { widgetUpstreamMessages } from "./widgets.messages.js";
 
 interface WidgetRow {
   id: number;
@@ -38,18 +41,75 @@ interface WidgetSourceRow {
   paused: 0 | 1;
 }
 
-function sourceDto(row: WidgetSourceRow | undefined): WidgetSourceDto | null {
+// 数据源的命令读的数据由哪些信号源同步（工单 #685）。放在 kv 里，一个控件一行，不给 widget_sources 加列。
+const UPSTREAM_PREFIX = "widget-source-upstream:";
+
+function upstreamOf(db: Db, widgetId: number): string[] {
+  const row = db.prepare("SELECT value FROM kv WHERE key = ?").get(`${UPSTREAM_PREFIX}${widgetId}`) as { value: string } | undefined;
+  if (!row) return [];
+  try {
+    const value = JSON.parse(row.value) as unknown;
+    return Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeUpstream(db: Db, widgetId: number, names: readonly string[]): void {
+  if (!names.length) {
+    db.prepare("DELETE FROM kv WHERE key = ?").run(`${UPSTREAM_PREFIX}${widgetId}`);
+    return;
+  }
+  db.prepare(
+    `INSERT INTO kv (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(`${UPSTREAM_PREFIX}${widgetId}`, JSON.stringify([...new Set(names)]));
+}
+
+/** 用了这个信号源的数据的控件（信号源的状态变了时，页面要重读控件）。 */
+export function widgetsUsingSignalSource(db: Db, name: string): number[] {
+  const rows = db.prepare("SELECT key, value FROM kv WHERE key >= ? AND key < ?").all(UPSTREAM_PREFIX, `${UPSTREAM_PREFIX}￿`) as Array<{ key: string; value: string }>;
+  return rows.map((row) => Number(row.key.slice(UPSTREAM_PREFIX.length)))
+    .filter((id) => Number.isSafeInteger(id) && upstreamOf(db, id).includes(name));
+}
+
+const earlier = (a: string | null, b: string | null): string | null => (a === null ? b : b === null ? a : Date.parse(a) <= Date.parse(b) ? a : b);
+
+/**
+ * 页面看到的数据源状态。数据来自信号源、信号源上一次同步失败时，控件的数据其实停在信号源上一次成功的时候：
+ * lastOkAt 取两者里早的那个，lastError 写明是哪个信号源、为什么（页面已经会把这两项画成「显示的是 X 的数据。原因：…」）。
+ * 不加新字段：WidgetSourceDtoSchema 是严格的，旧的客户端会拒绝多出来的字段。
+ */
+function sourceDto(db: Db, row: WidgetSourceRow | undefined): WidgetSourceDto | null {
   if (!row) return null;
+  let lastOkAt = row.last_ok_at;
+  const reasons: string[] = row.last_error ? [row.last_error] : [];
+  const names = upstreamOf(db, row.widget_id);
+  if (names.length) {
+    const m = widgetUpstreamMessages(getLocale(db));
+    for (const name of names) {
+      const upstream = getSignalSource(db, name);
+      if (!upstream) {
+        reasons.push(m.missing(name));
+        continue;
+      }
+      if (upstream.lastStatus !== "error") continue;
+      lastOkAt = earlier(lastOkAt, upstream.lastOkAt);
+      const reason = upstream.lastError ?? m.unknown;
+      reasons.push(upstream.enabled ? m.failing(upstream.label, reason) : m.paused(upstream.label, reason));
+    }
+  }
   return {
-    everySeconds: row.every_seconds, lastRunAt: row.last_run_at, lastOkAt: row.last_ok_at, lastError: row.last_error, paused: row.paused === 1,
+    everySeconds: row.every_seconds, lastRunAt: row.last_run_at, lastOkAt, lastError: reasons.length ? reasons.join(" ") : null,
+    paused: row.paused === 1,
   };
 }
 
-function toDto(row: WidgetRow, source: WidgetSourceRow | undefined): WidgetDto {
+function toDto(db: Db, row: WidgetRow, source: WidgetSourceRow | undefined): WidgetDto {
   // surface 的 id 跟着控件编号（建控件时还不知道编号）。
   const surface = { ...(JSON.parse(row.surface) as UiSurface), id: widgetSurfaceId(row.id) };
   return {
-    id: row.id, title: row.title, view: row.view, surface, source: sourceDto(source),
+    id: row.id, title: row.title, view: row.view, surface, source: sourceDto(db, source),
     createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
@@ -58,12 +118,12 @@ function toDto(row: WidgetRow, source: WidgetSourceRow | undefined): WidgetDto {
 export function listWidgets(db: Db): WidgetDto[] {
   const rows = db.prepare("SELECT * FROM widgets ORDER BY position, id").all() as WidgetRow[];
   const sources = new Map((db.prepare("SELECT * FROM widget_sources").all() as WidgetSourceRow[]).map((row) => [row.widget_id, row]));
-  return rows.map((row) => toDto(row, sources.get(row.id)));
+  return rows.map((row) => toDto(db, row, sources.get(row.id)));
 }
 
 export function getWidget(db: Db, id: number): WidgetDto | null {
   const row = db.prepare("SELECT * FROM widgets WHERE id = ?").get(id) as WidgetRow | undefined;
-  return row ? toDto(row, sourceRow(db, id)) : null;
+  return row ? toDto(db, row, sourceRow(db, id)) : null;
 }
 
 function sourceRow(db: Db, widgetId: number): WidgetSourceRow | undefined {
@@ -137,6 +197,7 @@ export function deleteWidget(db: Db, id: number): WidgetDto | null {
     const widget = getWidget(db, id);
     if (!widget) return null;
     db.prepare("DELETE FROM widget_sources WHERE widget_id = ?").run(id);
+    writeUpstream(db, id, []);
     db.prepare("DELETE FROM widgets WHERE id = ?").run(id);
     return widget;
   })();
@@ -180,30 +241,35 @@ export interface WidgetSource {
   lastError: string | null;
   consecutiveErrors: number;
   paused: boolean;
+  // 命令读的数据由哪些信号源同步。
+  signalSources: string[];
 }
 
-function toSource(row: WidgetSourceRow): WidgetSource {
+function toSource(row: WidgetSourceRow, signalSources: string[] = []): WidgetSource {
   return {
     widgetId: row.widget_id, template: JSON.parse(row.template) as WidgetSurfaceInput, command: row.command,
     everySeconds: row.every_seconds, nextRunAt: row.next_run_at, runningSince: row.running_since, lastRunAt: row.last_run_at,
     lastOkAt: row.last_ok_at, lastError: row.last_error, consecutiveErrors: row.consecutive_errors, paused: row.paused === 1,
+    signalSources,
   };
 }
 
 export function getWidgetSource(db: Db, widgetId: number): WidgetSource | null {
   const row = sourceRow(db, widgetId);
-  return row ? toSource(row) : null;
+  return row ? toSource(row, upstreamOf(db, widgetId)) : null;
 }
 
 const later = (at: Date, seconds: number) => new Date(at.getTime() + seconds * 1000).toISOString();
 
 /**
  * 给控件设数据源（或者换掉原来的）：模板、命令、间隔。设的时候操作层已经用这条命令跑过一次、解析过模板，
- * 所以这一次算成功：清掉出错和暂停，下一次在 everySeconds 以后。
+ * 所以这一次算成功：清掉出错和暂停，下一次在 everySeconds 以后。signalSources 不给时不改。
  */
 export function setWidgetSource(
-  db: Db, widgetId: number, input: { template: WidgetSurfaceInput; command: string; everySeconds: number; now?: Date },
+  db: Db, widgetId: number,
+  input: { template: WidgetSurfaceInput; command: string; everySeconds: number; signalSources?: readonly string[]; now?: Date },
 ): WidgetSource {
+  if (input.signalSources !== undefined) writeUpstream(db, widgetId, input.signalSources);
   const now = input.now ?? new Date();
   const at = now.toISOString();
   db.prepare(
@@ -223,6 +289,7 @@ export function setWidgetTemplate(db: Db, widgetId: number, template: WidgetSurf
 
 /** 去掉数据源：控件停在最后一次的内容上，变回快照。返回原来有没有。 */
 export function clearWidgetSource(db: Db, widgetId: number): boolean {
+  writeUpstream(db, widgetId, []);
   return db.prepare("DELETE FROM widget_sources WHERE widget_id = ?").run(widgetId).changes > 0;
 }
 
@@ -231,7 +298,7 @@ export function dueWidgetSources(db: Db, now = new Date()): WidgetSource[] {
   const rows = db.prepare(
     "SELECT * FROM widget_sources WHERE paused = 0 AND running_since IS NULL AND (next_run_at IS NULL OR next_run_at <= ?) ORDER BY next_run_at, widget_id",
   ).all(now.toISOString()) as WidgetSourceRow[];
-  return rows.map(toSource);
+  return rows.map((row) => toSource(row, upstreamOf(db, row.widget_id)));
 }
 
 /** 记下开始跑。别人已经在跑、或者暂停了、或者没有了时返回 false。 */

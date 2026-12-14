@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { SIGNAL_SOURCE_LIMITS, isExternalEventSource, type SignalRule } from "@pi-lead-child/protocol";
-import { createSignalSource, getSignalSource, listEvents, openDb, type Db } from "@pi-lead-child/store";
+import {
+  createSignalSource, createWidget, getSignalSource, listEvents, openDb, setWidgetSource, type Db,
+} from "@pi-lead-child/store";
 import {
   collectSignalItems, createSignalSourceRunner, type SignalCommandResult, type SignalGrader,
 } from "../src/index.js";
@@ -267,5 +269,179 @@ describe("collecting items without writing events", () => {
     expect(result.items[0]!.fields).not.toHaveProperty("nested");
     expect(result.items[1]).not.toHaveProperty("at");
     expect(events()).toEqual([]);
+  });
+});
+
+// 工单 #685：连接 mcp 暂时连不上，日历信号源连续出错 5 次被暂停；连接恢复以后它一直停着，日程和会前提醒断了 20 天，
+// 只在暂停那一刻叫醒了 Lead 一次。连接侧的原因不再算进连续出错；停得久了告诉用户。
+describe("a signal source whose connection cannot be used for a while", () => {
+  const staleNotes = () => db.prepare("SELECT summary, payload FROM inbox WHERE json_extract(payload, '$.kind') = 'signal_source_stale'")
+    .all() as Array<{ summary: string; payload: string }>;
+  const staleNotifications = () => db.prepare("SELECT title, body, urgency FROM notifications WHERE kind = 'signal_source_stale' ORDER BY id")
+    .all() as Array<{ title: string; body: string; urgency: string }>;
+  const minutes = (count: number) => { clock = new Date(clock.getTime() + count * 60_000); };
+
+  it("does not pause while the connection is down, and runs at once when the connection works again", async () => {
+    create();
+    await tick();
+    connectionProblem = "Cannot reach mcp.example.com now. The daemon tries again automatically";
+    for (let run = 0; run < SIGNAL_SOURCE_LIMITS.maxConsecutiveErrors + 3; run++) {
+      nextInterval();
+      await tick();
+    }
+    expect(getSignalSource(db, "work-mail")).toMatchObject({
+      enabled: true, lastStatus: "error", consecutiveErrors: 0, blockedBy: "workspace",
+    });
+    expect(pausedNotes()).toEqual([]);
+
+    // 连接恢复了：不等下一个间隔，下一拍就跑。
+    connectionProblem = null;
+    inbox(mail("m1"), mail("m2"), mail("m3"));
+    clock = new Date(clock.getTime() + 1_000);
+    await tick();
+    expect(getSignalSource(db, "work-mail")).toMatchObject({
+      enabled: true, lastStatus: "ok", blockedBy: null, failingSince: null, lastOkAt: clock.toISOString(),
+    });
+    expect(events().map((event) => (event.payload as { key: string }).key)).toEqual(["m1", "m2", "m3"]);
+  });
+
+  it("treats a call that fails because the connection just went down as a connection problem", async () => {
+    create();
+    reply = new Error("fetch failed");
+    const real = runner();
+    for (let run = 0; run < SIGNAL_SOURCE_LIMITS.maxConsecutiveErrors + 1; run++) {
+      // 连接中心在这次调用失败以后才把连接标成连不上。
+      connectionProblem = null;
+      const pending = real.runNow("work-mail");
+      connectionProblem = "Cannot reach mcp.example.com now";
+      await pending;
+      nextInterval();
+    }
+    expect(getSignalSource(db, "work-mail")).toMatchObject({ enabled: true, consecutiveErrors: 0, blockedBy: "workspace" });
+  });
+
+  it("still pauses for the source's own errors while the connection works", async () => {
+    create();
+    command = () => ({ exitCode: 1, output: "SyntaxError", timedOut: false });
+    for (let run = 0; run < SIGNAL_SOURCE_LIMITS.maxConsecutiveErrors; run++) {
+      await tick();
+      nextInterval();
+    }
+    expect(getSignalSource(db, "work-mail")).toMatchObject({ enabled: false, blockedBy: null });
+    expect(pausedNotes()).toHaveLength(1);
+  });
+
+  it("tells the user once, in the notifications and in needs-me, when the source has not synced for a long time", async () => {
+    createSignalSource(db, {
+      name: "work-mail", label: "Work mail", fetch: [{ connection: "workspace", tool: "list_messages" }],
+      command: "node tidy.mjs", everySeconds: 600,
+    }, { by: "lead", now: clock });
+    await tick();
+    connectionProblem = "Cannot reach mcp.example.com now";
+    const failedAt = new Date(clock.getTime() + 10 * 60_000);
+    // 6 个间隔（60 分钟）以内不说。
+    for (let run = 0; run < 6; run++) {
+      minutes(10);
+      await tick();
+    }
+    expect(staleNotifications()).toEqual([]);
+    minutes(10);
+    await tick();
+    minutes(10);
+    await tick();
+
+    const notifications = staleNotifications();
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]!.urgency).toBe("immediate");
+    expect(notifications[0]!.title).toContain("Work mail");
+    expect(notifications[0]!.body).toContain("Cannot reach mcp.example.com now");
+    expect(notifications[0]!.body).toContain("workspace");
+    const notes = staleNotes();
+    expect(notes).toHaveLength(1);
+    expect(JSON.parse(notes[0]!.payload)).toMatchObject({ signal: "work-mail", since: failedAt.toISOString(), needsUser: true, wakeLead: true });
+
+    // 恢复一次以后又断了很久：是新的一段，再说一次。
+    connectionProblem = null;
+    minutes(1);
+    await tick();
+    connectionProblem = "Cannot reach mcp.example.com now";
+    for (let run = 0; run < 8; run++) {
+      minutes(10);
+      await tick();
+    }
+    expect(staleNotifications()).toHaveLength(2);
+  });
+
+  it("says that the agenda and the meeting reminders stopped too, for a source that feeds an agenda", async () => {
+    createSignalSource(db, {
+      name: "work-cal", label: "Work calendar", fetch: [{ connection: "workspace", tool: "list_events" }],
+      command: "node tidy.mjs", everySeconds: 600,
+    }, { by: "lead", now: clock });
+    db.prepare("UPDATE kv SET value = json_set(value, '$.agendaFeed', 'work-cal') WHERE key = 'signal-source:work-cal'").run();
+    connectionProblem = "Cannot reach mcp.example.com now";
+    for (let run = 0; run < 8; run++) {
+      await tick();
+      minutes(10);
+    }
+    expect(staleNotifications()[0]!.body).toMatch(/agenda.*meeting reminders/u);
+  });
+
+  it("tells the user about a source that the system paused, even though it no longer runs", async () => {
+    create();
+    command = () => ({ exitCode: 1, output: "SyntaxError", timedOut: false });
+    for (let run = 0; run < SIGNAL_SOURCE_LIMITS.maxConsecutiveErrors; run++) {
+      await tick();
+      nextInterval();
+    }
+    expect(getSignalSource(db, "work-mail")?.enabled).toBe(false);
+    expect(staleNotifications()).toEqual([]);
+    minutes(61);
+    await tick();
+    expect(staleNotifications()).toHaveLength(1);
+    expect(staleNotifications()[0]!.body).toContain("SyntaxError");
+    await tick();
+    expect(staleNotifications()).toHaveLength(1);
+  });
+
+  it("does not tell the user about a source the user paused, or about old rows that predate the record of the failure start", async () => {
+    create();
+    connectionProblem = "Cannot reach mcp.example.com now";
+    await tick();
+    db.prepare("UPDATE kv SET value = json_set(value, '$.enabled', json('false')) WHERE key = 'signal-source:work-mail'").run();
+    createSignalSource(db, {
+      name: "old-cal", label: "Old calendar", fetch: [{ connection: "workspace", tool: "list_events" }], command: "node tidy.mjs",
+    }, { by: "lead", now: clock });
+    // 比这次修复早的行：暂停了、在失败，但没有记失败从什么时候开始。
+    db.prepare(`UPDATE kv SET value = json_set(value, '$.enabled', json('false'), '$.lastStatus', 'error', '$.consecutiveErrors', 5)
+      WHERE key = 'signal-source:old-cal'`).run();
+    minutes(24 * 60);
+    await tick();
+    expect(staleNotifications()).toEqual([]);
+  });
+
+  it("asks the pages to reload the widgets that use the source when its sync starts or stops failing", async () => {
+    create();
+    await tick();
+    const widget = createWidget(db, { title: "Mail", createdBy: "lead", now: clock }, (id) => ({
+      id: `widget_${id}`, catalogVersion: 1, root: "t", fallbackText: "mail", nodes: [{ id: "t", type: "Text", props: { text: "mail" } }],
+    }) as never);
+    setWidgetSource(db, widget.id, {
+      template: { root: "t", nodes: [{ id: "t", type: "Text", props: { text: "{{n}}" } }], fallback_text: "{{n}}" },
+      command: "mail.sh", everySeconds: 300, signalSources: ["work-mail"], now: clock,
+    });
+    const reloads = () => db.prepare("SELECT payload FROM gateway_events WHERE event_type = 'snapshot.required'").all()
+      .filter((row: any) => JSON.parse(row.payload).resource === "widgets").length;
+    const before = reloads();
+    connectionProblem = "Cannot reach mcp.example.com now";
+    nextInterval();
+    await tick();
+    expect(reloads()).toBe(before + 1);
+    nextInterval();
+    await tick();
+    expect(reloads()).toBe(before + 1);
+    connectionProblem = null;
+    nextInterval();
+    await tick();
+    expect(reloads()).toBe(before + 2);
   });
 });

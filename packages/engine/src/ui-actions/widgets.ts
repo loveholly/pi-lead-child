@@ -14,7 +14,7 @@ import {
   type WidgetSurfaceInput, type WidgetUpdateRequest,
 } from "@pi-lead-child/protocol";
 import {
-  clearWidgetSource, countWidgets, createWidget, deleteWidget, getItem, getWidget, getWidgetSource, listWidgets, publishGatewayEvent, renameView,
+  clearWidgetSource, countWidgets, createWidget, deleteWidget, getItem, getSignalSource, getWidget, getWidgetSource, listWidgets, publishGatewayEvent, renameView,
   reorderWidgets, requestWidgetRefresh, setWidgetSource, updateWidget, WidgetStoreError, type Db, type WidgetSource,
 } from "@pi-lead-child/store";
 import { runWidgetSource } from "../pipeline/widget-source-runner.js";
@@ -70,7 +70,9 @@ export const WIDGET_TARGET: UiActionTargetKind<WidgetTarget> = {
     surface: widget.config?.template ?? { root: widget.surface.root, nodes: widget.surface.nodes, fallback_text: widget.surface.fallbackText },
     source: widget.config ? {
       command: widget.config.command, every_seconds: widget.config.everySeconds, last_ok_at: widget.config.lastOkAt,
-      last_error: widget.config.lastError, paused: widget.config.paused,
+      last_error: widget.config.lastError, paused: widget.config.paused, signal_sources: widget.config.signalSources,
+      // 页面上看到的状态：数据来自信号源、信号源同步失败时，写明数据停在什么时候、为什么。
+      shown: widget.source ? { last_ok_at: widget.source.lastOkAt, problem: widget.source.lastError } : null,
     } : null,
     createdBy: widget.createdBy,
     updatedAt: widget.updatedAt,
@@ -98,6 +100,16 @@ function viewName(value: string | undefined): string | undefined {
   const name = value.trim();
   if (!name) throw new UiActionError("invalid_input", "视图名不能是空的");
   return name;
+}
+
+// 数据源写明的信号源要在（名字写错了，控件就不会显示信号源停了）。
+function signalSourcesOf(db: Db, source: WidgetSourceInput): string[] {
+  const names = source.signal_sources ?? [];
+  const missing = names.filter((name) => !getSignalSource(db, name));
+  if (missing.length) {
+    throw new UiActionError("invalid_input", `没有信号源 ${missing.join("、")}（用 list_actions(target_type='signal_sources', target_id='signals') 看有哪些）`);
+  }
+  return names;
 }
 
 /** 模板变成控件的 surface。不合格时拒绝，错误带路径（和 render_ui 给 Lead 的一样）。 */
@@ -164,6 +176,8 @@ export const WIDGET_BOARD_ACTIONS = {
       + `间隔至少 ${WIDGET_SOURCE_LIMITS.minEverySeconds} 秒）。surface 这时是模板：属性的整个值写 {"$data": "字段"}（例如 Tile 的 value、`
       + "BarChart 的 bars），文字里写 {{字段}}（例如 caption 写 \"更新于 {{time}}\"），路径用点分，数组用数字下标。涨跌颜色、格式化都在命令里算好。"
       + "建的时候系统先跑一次，跑不通就不建。之后刷新不叫醒你，不花 token；连续出错 5 次会暂停并叫醒你一次。"
+      + "command 读的是信号源同步来的数据（例如信号源脚本写的缓存文件）时，在 source 里写 signal_sources: [信号源的名字]："
+      + "信号源同步失败时控件会写明数据停在什么时候、为什么，不会看起来像正常数据。"
       + "不要用后台检查（watch）加你重画来刷新控件",
     defaultReason: "用户要一个常驻的控件",
     available: (board: WidgetBoard) => (board.widgets.length >= WIDGET_LIMITS.widgets
@@ -172,6 +186,7 @@ export const WIDGET_BOARD_ACTIONS = {
     run: async (run: UiActionRun<WidgetBoard, WidgetCreateRequest>) => {
       const view = viewName(run.input.view);
       const source = run.input.source;
+      const signalSources = source ? signalSourcesOf(run.db, source) : [];
       // 有数据源时先跑一次，用这次的数据解析模板；控件的内容是解析好的那一块。
       const shown = source ? await firstRun(run.env, 1, run.input.surface, source) : run.input.surface;
       // 模板不合格时 surfaceOf 抛错，建行的事务整个撤回。
@@ -181,7 +196,11 @@ export const WIDGET_BOARD_ACTIONS = {
           { title: run.input.title, ...(view === undefined ? {} : { view }), createdBy: actorOf(run), now: run.env.now },
           (id) => surfaceOf(run.db, id, shown),
         );
-        if (source) setWidgetSource(run.db, created.id, { template: run.input.surface, command: source.command, everySeconds: source.every_seconds, now: run.env.now });
+        if (source) {
+          setWidgetSource(run.db, created.id, {
+            template: run.input.surface, command: source.command, everySeconds: source.every_seconds, signalSources, now: run.env.now,
+          });
+        }
         return getWidget(run.db, created.id)!;
       })());
       changed(run.db, run.env.now);
@@ -239,7 +258,8 @@ export const WIDGET_ACTIONS = {
     permission: "lead_allowed", changesRules: false, external: false, irreversible: false,
     where: WIDGETS_WHERE,
     hint: "改一个控件的标题、模板（surface，写法和 render_ui 的参数一样，整块替换）、所在的视图（view，移到别的 tab）"
-      + "或者数据源（source：{ command, every_seconds }；给 null 去掉数据源，控件停在最后一次的内容上）。"
+      + "或者数据源（source：{ command, every_seconds, signal_sources? }；给 null 去掉数据源，控件停在最后一次的内容上）。"
+      + "signal_sources 写 command 读的数据来自哪些信号源；给 source 时不写 signal_sources 就是清掉它。"
       + "有数据源的控件，surface 是带 {\"$data\": …} 绑定的模板，改了以后系统马上跑一次命令，跑不通就不改。"
       + "改模板前先用 list_actions 读现在的模板，在它上面改。",
     defaultReason: "按用户的要求改控件",
@@ -251,6 +271,8 @@ export const WIDGET_ACTIONS = {
       }
       const view = viewName(input.view);
       const current = run.target.config;
+      // 给了新的数据源时，它写的信号源一起换掉；没给时不动。
+      const signalSources = input.source ? signalSourcesOf(run.db, input.source) : undefined;
       // 用哪个数据源、哪个模板：给了新的用新的；source 是 null 时去掉数据源；都没给时沿用现在的。
       const source = input.source === null ? null : input.source ?? (current ? { command: current.command, every_seconds: current.everySeconds } : null);
       const template = input.surface ?? current?.template;
@@ -262,7 +284,12 @@ export const WIDGET_ACTIONS = {
         const updated = updateWidget(run.db, run.target.id, { title: input.title, surface, view, now: run.env.now });
         if (!updated) return null;
         if (input.source === null) clearWidgetSource(run.db, run.target.id);
-        else if (rerun) setWidgetSource(run.db, run.target.id, { template: template!, command: source!.command, everySeconds: source!.every_seconds, now: run.env.now });
+        else if (rerun) {
+          setWidgetSource(run.db, run.target.id, {
+            template: template!, command: source!.command, everySeconds: source!.every_seconds, now: run.env.now,
+            ...(signalSources === undefined ? {} : { signalSources }),
+          });
+        }
         return getWidget(run.db, run.target.id);
       })());
       if (!widget) throw new UiActionError("not_found", `控件 #${run.target.id} 不在了`);
