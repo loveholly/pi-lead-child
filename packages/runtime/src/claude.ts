@@ -294,6 +294,7 @@ export function classifyClaudeFailure(evidence: FailureEvidence): TypedFailure {
   // agent 用完了回合数：它确实在做任务，只是没做完。
   if (evidence.errorCode === "claude_error_max_turns") return typedFailure("task_failed", evidence);
   if (evidence.errorCode === "claude_tool_channel_unavailable") return typedFailure("tool_channel_unavailable", evidence);
+  if (evidence.errorCode === "claude_tool_channel_failed") return typedFailure("tool_channel_failed", evidence);
   if (SESSION_NOT_FOUND.test(evidence.message ?? "")) return typedFailure("session_not_found", evidence);
   if (MODEL_NOT_AVAILABLE.test(evidence.message ?? "")) return typedFailure("model_unsupported", evidence);
   return typedFailure(matchProviderFailure(evidence.message) ?? residualFailureCode(evidence), evidence);
@@ -312,16 +313,44 @@ const MODEL_NOT_AVAILABLE = /issue with the selected model|is not available on y
 // { name, status } 的数组，status 取 connected、failed、needs-auth、pending、disabled；
 // 配置校验失败的服务器另列在 mcp_server_errors 里。只有 connected 算就绪。
 // plc 设了 alwaysLoad，CLI 在会话开始前就连接它，所以 pending 也说明它没有连上。
-export function toolChannelProblem(init: JsonRecord): string | null {
+// 没就绪分两类（工单 #694）：
+//   - transient：plc 的状态是 failed。Claude Code 连它超时（30 秒内没有回 initialize，例如机器负载高时）就是这样，
+//     初始化消息里看不出更多原因。这一次执行失败，内核退避后重试；同一个 profile 连续失败才算故障。
+//   - config：plc 的配置被拒（mcp_server_errors 里有它）、初始化消息里没有 plc，或者其他状态。重试也一样，直接算故障。
+export interface ToolChannelProblem {
+  kind: "transient" | "config";
+  message: string;
+}
+
+export function toolChannelProblem(init: JsonRecord): ToolChannelProblem | null {
   const server = TOOL_CHANNEL_SERVER;
   const records = (value: unknown) => (Array.isArray(value) ? value.map(jsonRecord) : []);
   if (records(init.mcp_server_errors).some((entry) => entry?.name === server)) {
-    return `MCP 服务器 ${server} 的配置无效，plc 工具通道没有就绪`;
+    return { kind: "config", message: `MCP 服务器 ${server} 的配置无效，plc 工具通道没有就绪` };
   }
   const entry = records(init.mcp_servers).find((candidate) => candidate?.name === server);
-  if (!entry) return `初始化事件里没有 MCP 服务器 ${server}，plc 工具通道没有就绪`;
+  if (!entry) return { kind: "config", message: `初始化事件里没有 MCP 服务器 ${server}，plc 工具通道没有就绪` };
   const status = stringValue(entry.status) ?? "unknown";
-  return status === "connected" ? null : `MCP 服务器 ${server} 的状态是 ${status}，plc 工具通道没有就绪`;
+  if (status === "connected") return null;
+  if (status === "failed") {
+    return {
+      kind: "transient",
+      message: `MCP 服务器 ${server} 的状态是 failed，plc 工具通道没有就绪。`
+        + `多半是 ${server} 没有在 Claude Code 的握手时限内回 initialize（例如机器负载高时）`,
+    };
+  }
+  return { kind: "config", message: `MCP 服务器 ${server} 的状态是 ${status}，plc 工具通道没有就绪` };
+}
+
+// plc 工具通道的握手时限（工单 #694）。Claude Code 缺省给 MCP 服务器 30 秒回 initialize；12-14 机器负载高时 plc 超过了它，
+// 那次执行就没有工具通道。MCP_TIMEOUT 只放宽启动握手，不影响工具调用（那是 MCP_TOOL_TIMEOUT）。
+// 依据：官方文档 https://code.claude.com/docs/en/env-vars 写着「Timeout in milliseconds for MCP server startup
+// (default: 30000)」；在 Claude Code 2.1.340 上实测过：40 秒才回 initialize 的服务器，缺省时状态是 failed，
+// 设 MCP_TIMEOUT=60000 后是 connected。用户自己设了这个变量时不改。
+export const CLAUDE_MCP_HANDSHAKE_TIMEOUT_MS = 120_000;
+
+export function mcpHandshakeEnv(inherited: Record<string, string | undefined>): Record<string, string> {
+  return inherited.MCP_TIMEOUT ? {} : { MCP_TIMEOUT: String(CLAUDE_MCP_HANDSHAKE_TIMEOUT_MS) };
 }
 
 // plc 工具通道的 MCP 配置文件（工单 10）。配置的 env 里有工具桥 token，所以配置不进 argv。
@@ -431,7 +460,8 @@ export class ClaudeRuntime implements AgentRuntime {
         // 包管理器的缓存指到临时目录（沙箱里写不了 home 下面的缓存）。Run 自己给的同名变量优先。
         // 根证书（core 的 sandboxTrustEnv）：Claude Code 沙箱里的 curl、Python 也要能验证证书。用户自己设了的不改。
         env: childEnvironment(this.profile.environment, this.env, {
-          ...sandboxCacheEnv(), ...sandboxTrustEnv({ ...process.env, ...this.env, ...request.env }), ...request.env,
+          ...sandboxCacheEnv(), ...sandboxTrustEnv({ ...process.env, ...this.env, ...request.env }),
+          ...(mcpConfig ? mcpHandshakeEnv({ ...process.env, ...this.env }) : {}), ...request.env,
         }),
         baseDir: request.launchDir, removeOnExit: mcpConfig ? [mcpConfig.dir] : [],
       });
@@ -501,7 +531,7 @@ export class ClaudeRuntime implements AgentRuntime {
     let protocolError: string | null = null;
     let spawnError: string | null = null;
     // plc 工具通道没有就绪（工单 05）。这时 Run 在初始化阶段就结束，agent 不在没有交接工具的情况下工作。
-    let channelError: string | null = null;
+    let channelError: ToolChannelProblem | null = null;
     let interruptedReason: string | null = null;
     let closed = false;
     let malformedLines = 0;
@@ -959,7 +989,7 @@ function resolveExit(input: {
   signal: NodeJS.Signals | null;
   externalSessionId: string | null;
   spawnError: string | null;
-  channelError: string | null;
+  channelError: ToolChannelProblem | null;
   interruptedReason: string | null;
   protocolError: string | null;
   resultState: ResultState | null;
@@ -971,8 +1001,8 @@ function resolveExit(input: {
     errorCode = "claude_spawn_error";
     errorMessageValue = input.spawnError;
   } else if (input.channelError) {
-    errorCode = "claude_tool_channel_unavailable";
-    errorMessageValue = input.channelError;
+    errorCode = input.channelError.kind === "transient" ? "claude_tool_channel_failed" : "claude_tool_channel_unavailable";
+    errorMessageValue = input.channelError.message;
   } else if (input.interruptedReason) {
     errorCode = "claude_interrupted";
     errorMessageValue = input.interruptedReason;

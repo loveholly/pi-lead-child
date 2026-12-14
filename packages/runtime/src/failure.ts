@@ -68,6 +68,31 @@ export function recoversOnlyOnRecheck(failure: Pick<TypedFailure, "code">): bool
   return (RECHECK_ONLY_CODES as readonly string[]).includes(failure.code);
 }
 
+// plc 工具通道连续没连上时升级成故障（工单 #694）。一次 tool_channel_failed 多半是机器一时太忙，只让这一次执行失败、退避重试；
+// 同一个 profile 连着 TOOL_CHANNEL_ESCALATION_RUNS 次都没连上，就不像是一时的事了，升级成 tool_channel_unavailable，
+// 开 profile 级故障、挂起派发，探针真的起一次通道看它好没好（engine 的 tool-channel-probe.ts）。
+export const TOOL_CHANNEL_ESCALATION_RUNS = 2;
+const TOOL_CHANNEL_CODES: readonly string[] = ["tool_channel_failed", "tool_channel_unavailable"];
+
+// previousCodes：同一个 profile 上、这次之前结束的最近几个 Run 的失败码，新的在前；成功的 Run 记 null。
+// 只看最近 TOOL_CHANNEL_ESCALATION_RUNS - 1 个：它们都是通道失败才升级，中间有一次别的结果就不算连续。
+export function escalateToolChannelFailure(failure: TypedFailure, previousCodes: readonly (string | null)[]): TypedFailure {
+  if (failure.code !== "tool_channel_failed") return failure;
+  const window = previousCodes.slice(0, TOOL_CHANNEL_ESCALATION_RUNS - 1);
+  if (window.length < TOOL_CHANNEL_ESCALATION_RUNS - 1) return failure;
+  if (!window.every((code) => code !== null && TOOL_CHANNEL_CODES.includes(code))) return failure;
+  const { scope, retry, needs } = FAILURE_CLASSES.tool_channel_unavailable;
+  return {
+    scope, retry, needs, code: "tool_channel_unavailable",
+    evidence: `同一个 profile 连续 ${TOOL_CHANNEL_ESCALATION_RUNS} 次没有连上 plc 工具通道。\n${failure.evidence}`,
+  };
+}
+
+// 哪些故障的重检要真的起一次 plc 工具通道（工单 #694）。CLI 的版本和登录检查看不出通道好没好。
+export function probesToolChannel(failure: Pick<TypedFailure, "code">): boolean {
+  return failure.code === "tool_channel_unavailable";
+}
+
 // 用量额度用完、报错里没写重置时间（工单 #117 的 Run 151–155：「resets Oct 26 at 4pm」这种写法认不出）。
 // 探针只查登录和模型，看不到额度：这样的故障到了退避时间就被探针关闭，挂起的请求放回同一个用完的模型，又失败。
 // 所以它和账号停用一样，只在用户 plc recheck 时探针（health-recovery.ts）。写了重置时间的，探针等到那个时间以后。
@@ -127,6 +152,9 @@ export function runtimeFailureTitle(runtime: RuntimeId, failure: TypedFailure): 
   if (failure.code === "network_error") return `${agent} 网络中断`;
   if (failure.code === "content_filtered") return `${agent} 的回答被 provider 的内容过滤拦下`;
   if (failure.code === "workspace_setup_failed") return "工作区没有准备好";
+  // 不说「配置错误」（工单 #694）：这一类里有握手超时连着发生的情况，配置不一定有错。
+  if (failure.code === "tool_channel_unavailable") return `${agent} 连不上 plc 工具通道`;
+  if (failure.code === "tool_channel_failed") return `${agent} 这次没连上 plc 工具通道`;
   switch (failureCategory(failure)) {
     case "authentication": return `${agent} 认证失败`;
     case "account_quota": return `${agent} 账号余额不足`;
@@ -163,7 +191,10 @@ export function failureNextStep(runtime: RuntimeId, failure: TypedFailure, trans
   }
   const fault = failure.code === "content_filtered"
     ? "provider 的内容过滤拦下了这次回答。这常常是误判，再来一次往往就过。"
-    : "这是瞬时失败，例如模型满载或网络中断。";
+    : failure.code === "tool_channel_failed"
+      ? "plc 的 MCP 服务器没有在握手时限内回复，多半是机器当时负载高，不是配置错误。"
+        + `同一个 ${agent} 配置连续 ${TOOL_CHANNEL_ESCALATION_RUNS} 次没连上时，系统才把它当成故障处理。`
+      : "这是瞬时失败，例如模型满载或网络中断。";
   if (transient?.kind === "retry") {
     const session = transient.resume ? "接着原来的 session 继续" : "重新开始这次尝试";
     return `${fault}系统会在 ${localIso(new Date(transient.notBefore))} 自动重试`
@@ -198,7 +229,8 @@ function healthRepair(agent: string, failure: Pick<TypedFailure, "needs" | "code
     return `${agent} 运行在不符合要求的 Node 版本上。需要换成符合要求的 Node 版本。`;
   }
   if (failure.code === "tool_channel_unavailable") {
-    return `${agent} 的会话没有连上 plc 工具通道，agent 无法交接成果。需要检查 plc 的 MCP 服务器能否启动。`;
+    return `${agent} 的会话连不上 plc 工具通道（plc 的配置被拒，或者连续几次握手都没成功），agent 无法交接成果。`
+      + "需要检查 plc 的 MCP 服务器能否启动。";
   }
   if (failure.code === "workspace_setup_failed") {
     return "需要按失败原因修正本地仓库的设置（例如加上 PR 所在的 git 远端），然后重试这张工单。";

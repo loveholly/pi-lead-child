@@ -55,25 +55,54 @@ describe("whether the plc tool channel is ready", () => {
       .toBe(ready);
   });
 
-  it("is not ready when plc is missing or its configuration was rejected", () => {
-    expect(toolChannelProblem(init({ mcp_servers: [] }))).toContain("没有 MCP 服务器 plc");
-    expect(toolChannelProblem(init({}))).toContain("没有 MCP 服务器 plc");
+  it("is not ready when plc is missing or its configuration was rejected, and calls that a configuration problem", () => {
+    expect(toolChannelProblem(init({ mcp_servers: [] }))).toMatchObject({ kind: "config", message: expect.stringContaining("没有 MCP 服务器 plc") });
+    expect(toolChannelProblem(init({}))).toMatchObject({ kind: "config", message: expect.stringContaining("没有 MCP 服务器 plc") });
     expect(toolChannelProblem(init({ mcp_servers: [], mcp_server_errors: [{ name: "plc", error: "bad" }] })))
-      .toContain("配置无效");
+      .toMatchObject({ kind: "config", message: expect.stringContaining("配置无效") });
+  });
+
+  // 工单 #694：Claude Code 连 plc 超时时，初始化消息里只有 status=failed。那不是配置错，只算这一次没连上。
+  it("treats only status failed as a transient miss; other statuses stay configuration problems", () => {
+    const kind = (status: string) => toolChannelProblem(init({ mcp_servers: [{ name: "plc", status }] }))?.kind;
+    expect(kind("failed")).toBe("transient");
+    expect(kind("needs-auth")).toBe("config");
+    expect(kind("pending")).toBe("config");
+    expect(kind("disabled")).toBe("config");
   });
 });
 
 describe("the Claude adapter's plc tool channel check", () => {
-  it("fails the Run at initialization when plc is not connected", async () => {
+  it("fails the Run at initialization when plc is not connected, as a transient miss of this attempt", async () => {
     const { events, exit } = await start(claude({ FAKE_CLAUDE_SCENARIO: "happy", FAKE_CLAUDE_MCP_STATUS: "failed" }));
     // 初始化之后的工作一概不认：agent 不在没有 plc 工具通道的情况下工作。
     expect(events.map((event) => event.type)).toEqual(["run.started", "session.updated", "run.failed"]);
     const failed = events.at(-1) as Extract<RuntimeEvent, { type: "run.failed" }>;
-    expect(failed.errorCode).toBe("claude_tool_channel_unavailable");
-    expect(failed.failure).toMatchObject({ scope: "runtime", retry: "never", needs: "config", code: "tool_channel_unavailable" });
+    expect(failed.errorCode).toBe("claude_tool_channel_failed");
+    // 工单 #694：只算这一次尝试的失败，内核退避重试，不开 profile 级故障。
+    expect(failed.failure).toMatchObject({ scope: "attempt", retry: "backoff", needs: "none", code: "tool_channel_failed" });
     expect(failed.error).toContain("plc");
     expect(failed.error).toContain("failed");
-    expect(exit).toMatchObject({ ok: false, errorCode: "claude_tool_channel_unavailable", externalSessionId: "claude-session-1" });
+    expect(exit).toMatchObject({ ok: false, errorCode: "claude_tool_channel_failed", externalSessionId: "claude-session-1" });
+  });
+
+  it("fails the Run as a configuration problem when Claude rejected the plc configuration", async () => {
+    const { events, exit } = await start(claude({ FAKE_CLAUDE_SCENARIO: "happy", FAKE_CLAUDE_MCP_REJECTED: "1" }));
+    const failed = events.at(-1) as Extract<RuntimeEvent, { type: "run.failed" }>;
+    expect(failed.failure).toMatchObject({ scope: "runtime", retry: "never", needs: "config", code: "tool_channel_unavailable" });
+    expect(failed.error).toContain("配置无效");
+    expect(exit).toMatchObject({ ok: false, errorCode: "claude_tool_channel_unavailable" });
+  });
+
+  // 工单 #694：Claude Code 缺省只给 MCP 服务器 30 秒回 initialize。启动 CLI 时放宽到 120 秒；用户自己设了就不动。
+  it("gives the plc handshake 120 seconds unless the user set MCP_TIMEOUT", async () => {
+    const captured = async (env: Record<string, string>) => {
+      const { events } = await start(claude({ FAKE_CLAUDE_SCENARIO: "inspect", FAKE_CAPTURE_ENV: "MCP_TIMEOUT", ...env }));
+      const text = events.find((event) => event.type === "message.completed") as Extract<RuntimeEvent, { type: "message.completed" }>;
+      return (JSON.parse(text.text) as { values: Record<string, string | null> }).values.MCP_TIMEOUT;
+    };
+    expect(await captured({})).toBe("120000");
+    expect(await captured({ MCP_TIMEOUT: "45000" })).toBe("45000");
   });
 
   it("asks Claude to connect plc before the session starts, and runs normally when it is connected", async () => {
@@ -99,6 +128,7 @@ describe("the Claude adapter's plc tool channel check", () => {
 
 describe("a Claude Run without the plc tool channel", () => {
   // 回归测试：旧代码让 Claude 一直跑到结束，Run 是 finished，然后才判"交接失败"。
+  // 工单 #694 以后，这条路径只留给配置错：Claude 拒绝了 plc 的配置。
   it("fails at initialization with runtime/config and records the profile in the health ledger", async () => {
     const dir = tempDir("plc-tool-channel-");
     const dbPath = join(dir, "plc.db");
@@ -108,7 +138,7 @@ describe("a Claude Run without the plc tool channel", () => {
       title: "historical item 72", brief: "b", createdBy: "user", workdir: tempDir("plc-tc-wd-"),
     });
     transition(db, { itemId, to: "active", actor: "system", reason: "start" });
-    const runtime = claude({ FAKE_CLAUDE_SCENARIO: "happy", FAKE_CLAUDE_MCP_STATUS: "failed" });
+    const runtime = claude({ FAKE_CLAUDE_SCENARIO: "happy", FAKE_CLAUDE_MCP_REJECTED: "1" });
 
     const { runId } = await runItem(db, itemId, {
       dbPath, dataDir: dir, sessionDir: join(dir, "sessions", "item"), prompt: "work",

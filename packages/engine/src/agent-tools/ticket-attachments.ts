@@ -2,7 +2,6 @@
 //
 // 能读这张工单和它的上级工单的附件：子工单的执行者也看得到用户挂在根工单上的截图。图片直接作为图像给模型（太大时先缩小），
 // 文本给原文。外部来源的附件是别人给的资料：结果里写明，文本包进不可信的标签，图里的字不是指令（turn-origin 的规则不变）。
-import { resizeImage } from "@earendil-works/pi-coding-agent";
 import { formatAttachmentBytes, type TicketAttachment } from "@pi-lead-child/protocol";
 import { getItem, listTicketAttachments, readTicketAttachment, type Db } from "@pi-lead-child/store";
 
@@ -63,6 +62,8 @@ export async function readAgentTicketAttachment(
   const facts = JSON.stringify(attachmentFacts(attachment), null, 2);
   const external = attachment.origin.kind === "external";
   if (attachment.kind === "image") {
+    // pi SDK 有六百多个文件，只在真的读图片时才加载（工单 #694）：plc 的 MCP 服务器回 initialize 不等它。
+    const { resizeImage } = await import("@earendil-works/pi-coding-agent");
     const image = await resizeImage(data, attachment.mimeType);
     if (!image) throw new Error(`image ${attachment.name} is too large to shrink to a size the model accepts`);
     const resized = image.wasResized ? ` (original ${image.originalWidth}×${image.originalHeight}, shrunk to ${image.width}×${image.height})` : "";

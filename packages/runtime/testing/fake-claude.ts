@@ -119,18 +119,29 @@ function userMcpServers(): string[] {
 // 两个 flag 对 MCP 服务器的影响，按 Claude Code 2.1.258 的代码核实（读安装的二进制，没有发起模型调用）：
 // - --strict-mcp-config：只用 --mcp-config 的服务器，不加载用户的服务器。
 // - --safe-mode：不加载用户的服务器，并且丢掉 --mcp-config 里所有不是 sdk 类型的服务器。plc 是 stdio，也被丢掉。
+// FAKE_CLAUDE_MCP_STATUS_FILE：从这个文件读状态。测试在两次执行之间改文件，adapter 的环境（也就是 profile）不变。
+function mcpStatus(): string {
+  const file = process.env.FAKE_CLAUDE_MCP_STATUS_FILE;
+  if (file) return readFileSync(file, "utf8").trim();
+  return process.env.FAKE_CLAUDE_MCP_STATUS ?? "connected";
+}
+
 function mcpServers(): Array<{ name: string; status: string }> {
   const safeMode = parsed.flags.includes("--safe-mode");
   const strict = parsed.flags.includes("--strict-mcp-config");
   const flagServers = Object.entries(mcpConfig()?.mcpServers ?? {})
     .filter(([, server]) => !safeMode || server.type === "sdk")
-    .map(([name]) => ({ name, status: process.env.FAKE_CLAUDE_MCP_STATUS ?? "connected" }));
+    .map(([name]) => ({ name, status: mcpStatus() }));
   const userServers = safeMode || strict ? [] : userMcpServers().map((name) => ({ name, status: "connected" }));
   return [...userServers, ...flagServers];
 }
 
+// FAKE_CLAUDE_MCP_REJECTED=1：--mcp-config 里的服务器配置校验失败。Claude Code 把它们列在 mcp_server_errors 里，
+// 不进 mcp_servers（工单 #694 区分「配置错」和「这次没连上」）。
 function init(): void {
-  const servers = mcpServers();
+  const rejected = process.env.FAKE_CLAUDE_MCP_REJECTED === "1";
+  const flagNames = new Set(Object.keys(mcpConfig()?.mcpServers ?? {}));
+  const servers = mcpServers().filter((server) => !rejected || !flagNames.has(server.name));
   out({
     type: "system",
     subtype: "init",
@@ -141,6 +152,7 @@ function init(): void {
       .filter((server) => server.status === "connected")
       .map((server) => `mcp__${server.name}__ticket_update`)],
     mcp_servers: servers,
+    ...(rejected ? { mcp_server_errors: [...flagNames].map((name) => ({ name, error: "invalid configuration" })) } : {}),
   });
 }
 

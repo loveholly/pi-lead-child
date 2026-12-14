@@ -1,4 +1,5 @@
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
+import { createRequire } from "node:module";
 import { schedLine } from "@pi-lead-child/core";
 import { basename } from "node:path";
 import {
@@ -40,6 +41,22 @@ import { dropLedgerGuards, installLedgerGuards, ledgerGuardsEnabled, registerLed
 import { migrateTokenUsageRecompute, TOKEN_USAGE_RECOMPUTE_MIGRATION_VERSION } from "./token-usage-recompute.js";
 
 export type Db = Database.Database;
+
+// better-sqlite3 是原生模块，加载它要时间。只在真的打开账本时才加载（工单 #694）：
+// plc 的 MCP 服务器走工具桥时不打开账本，它回 initialize 不该等这个原生模块。
+// 静态 import 会被 esbuild 提到 bundle 的最前面，所以这里用 require 按需加载。
+const requireModule = createRequire(import.meta.url);
+let sqliteModule: typeof Database | null = null;
+
+export function sqlite(): typeof Database {
+  sqliteModule ??= requireModule("better-sqlite3") as typeof Database;
+  return sqliteModule;
+}
+
+// 这个错误是不是 SQLite 自己报的。还没有加载 better-sqlite3 时，不会有它报的错。
+export function isSqliteError(error: unknown): error is InstanceType<typeof Database.SqliteError> {
+  return sqliteModule !== null && error instanceof sqliteModule.SqliteError;
+}
 
 // 编译过的语句按 SQL 原文留着，同一句不再每次重新编译。代码里有一千多处 db.prepare(...)，大多在每张工单都要走的路径上：
 // 2026-11-03 的 CPU profile 里，45 秒有 16.7 秒花在 prepare 上，daemon 主线程被占满，网页心跳答不上，刷新一次就断线重连。
@@ -193,7 +210,8 @@ export function cacheStatements(db: Db, size = STATEMENT_CACHE_SIZE): Db {
 }
 
 export function openDb(path: string): Db {
-  const db = cacheStatements(new Database(path));
+  const Sqlite = sqlite();
+  const db = cacheStatements(new Sqlite(path));
   try {
     db.pragma("journal_mode = WAL");
     db.pragma("foreign_keys = ON");
@@ -243,7 +261,8 @@ export function openDb(path: string): Db {
 // 打开已有的账本，不建表，也不执行迁移。给只读或只改一两行的 CLI 命令用：openDb 会顺手执行
 // 全部待执行迁移，CLI 的代码比运行中的 daemon 新时，就会越过 daemon 把真实账本迁走。
 export function openExistingDb(path: string, opts: { readonly?: boolean } = {}): Db {
-  const db = new Database(path, { readonly: opts.readonly ?? false, fileMustExist: true });
+  const Sqlite = sqlite();
+  const db = new Sqlite(path, { readonly: opts.readonly ?? false, fileMustExist: true });
   db.pragma("busy_timeout = 5000");
   registerLedgerWriter(db);
   return db;
