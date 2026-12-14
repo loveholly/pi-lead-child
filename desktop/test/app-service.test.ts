@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { AGENT_BOOT_EVAL } from "../src/agent-boot.js";
-import { answerAppServiceRequest, APP_SERVICE_PLIST, electronAppService, normalizeStatus, smAppServiceLogReason, type AppService } from "../src/app-service.js";
+import {
+  answerAppServiceRequest, APP_SERVICE_PLIST, electronAppService, normalizeStatus, SERVICE_LAUNCHER, serviceFingerprint, smAppServiceLogReason,
+  type AppService,
+} from "../src/app-service.js";
 import { APP_SERVICE_LABEL, SUPERVISOR_LABEL } from "../src/paths.js";
 
 const DESKTOP = join(import.meta.dirname, "..");
@@ -27,7 +30,8 @@ describe("the plist inside the App", () => {
     expect(value("Label")).toBe(APP_SERVICE_LABEL);
     expect(value("Label")).not.toBe(SUPERVISOR_LABEL);
     expect(APP_SERVICE_PLIST).toBe(`${APP_SERVICE_LABEL}.plist`);
-    expect(value("BundleProgram")).toBe(`Contents/MacOS/${builder.productName}`);
+    // launchd starts the launcher, which execs the App's own program (see the next describe).
+    expect(value("BundleProgram")).toBe(`Contents/MacOS/${SERVICE_LAUNCHER}`);
     const args = [...plistXml.slice(plistXml.indexOf("<array>"), plistXml.indexOf("</array>")).matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
     expect(args).toEqual([builder.productName, "-e", AGENT_BOOT_EVAL]);
     expect(value("ELECTRON_RUN_AS_NODE")).toBe("1");
@@ -43,6 +47,57 @@ describe("the plist inside the App", () => {
     expect(builder.afterSign).toBe("scripts/sign-app.cjs");
     // App 的程序要能当 Node 用（ELECTRON_RUN_AS_NODE）：不能关掉这个 fuse。
     expect(builder.electronFuses?.runAsNode).not.toBe(false);
+  });
+});
+
+// 2026-12-11: macOS pins the cdhash of BundleProgram (the App has no Team ID). With the App's own program there, every App
+// update made launchd refuse the service the next time it started it (a restart of the Mac). The launcher's bytes do not
+// change between versions; it execs the App's program, which may change.
+describe("the launcher that launchd starts", () => {
+  const source = readFileSync(join(DESKTOP, "native", "service-launcher.c"), "utf8");
+  const build = readFileSync(join(DESKTOP, "scripts", "build.mjs"), "utf8");
+
+  it("execs the App's own program by the product name", () => {
+    expect(/#define APP_PROGRAM "([^"]+)"/.exec(source)?.[1]).toBe(builder.productName);
+    expect(source).toMatch(/execv\(target, argv\)/);
+  });
+
+  it("is built with fixed flags and packed into Contents/MacOS", () => {
+    expect(builder.extraFiles).toContainEqual({ from: `dist/${SERVICE_LAUNCHER}`, to: `MacOS/${SERVICE_LAUNCHER}` });
+    expect(build).toContain(`join(dist, "${SERVICE_LAUNCHER}")`);
+    // Without these the bytes change with the SDK or carry a temporary file name.
+    for (const flag of ["-mmacosx-version-min=13.0", "-Wl,-platform_version,macos,13.0,13.0", "-Wl,-S", "-Wl,-x"]) expect(build).toContain(flag);
+  });
+});
+
+describe("serviceFingerprint", () => {
+  const CONTENTS = "/Applications/Bytezard Lead.app/Contents";
+  const plistWith = (program: string) => Buffer.from(plistXml.replace(/(<key>BundleProgram<\/key>\s*<string>)[^<]*/, `$1${program}`));
+  const codesign = (cdhash: string) => vi.fn(() => `Executable=…\nIdentifier=service-launcher\nCDHash=${cdhash}\nSignature size=4442\n`);
+
+  it("is the cdhash of BundleProgram and the SHA-256 of the plist", () => {
+    const run = codesign("dfde09aa426fa306179e05790d356b3b48fbc230");
+    const read = vi.fn(() => Buffer.from(plistXml));
+    const fingerprint = serviceFingerprint(CONTENTS, read, run);
+    expect(fingerprint).toMatch(/^dfde09aa426fa306179e05790d356b3b48fbc230:[0-9a-f]{64}$/);
+    expect(read).toHaveBeenCalledWith(join(CONTENTS, "Library", "LaunchAgents", APP_SERVICE_PLIST));
+    expect(run).toHaveBeenCalledWith("/usr/bin/codesign", ["-d", "--verbose=3", join(CONTENTS, "MacOS", SERVICE_LAUNCHER)]);
+    // Another plist, another fingerprint.
+    expect(serviceFingerprint(CONTENTS, () => Buffer.from(`${plistXml}\n`), run)).not.toBe(fingerprint);
+  });
+
+  it("is null when it cannot tell", () => {
+    const run = codesign("dfde09aa426fa306179e05790d356b3b48fbc230");
+    expect(serviceFingerprint(CONTENTS, () => { throw new Error("ENOENT"); }, run)).toBeNull();
+    expect(serviceFingerprint(CONTENTS, () => Buffer.from(plistXml), () => "code object is not signed at all")).toBeNull();
+    for (const program of ["Contents/MacOS/..", "Contents/Resources/x", "/usr/bin/env", "Contents/MacOS/a/b"]) {
+      expect(serviceFingerprint(CONTENTS, () => plistWith(program), run)).toBeNull();
+    }
+  });
+
+  it("comes with the App's service", () => {
+    const app = { getLoginItemSettings: vi.fn(() => ({ status: "enabled" })), setLoginItemSettings: vi.fn() };
+    expect(electronAppService(app as never, true, "darwin", () => "", () => "fp")!.fingerprint!()).toBe("fp");
   });
 });
 

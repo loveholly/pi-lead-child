@@ -27,7 +27,7 @@ import {
   runDataDirMigration, type DataDirMigrationCode, type DataDirMigrationDeps, type DataDirMigrationEvent, type DataDirMigrationResult,
 } from "./data-dir-migration.js";
 import { desktopInstallMessages } from "./desktop-install.messages.js";
-import { desktopPlistOptions, plistContent, plistWorkingDirectory } from "./launchd.js";
+import { APP_SERVICE_LABEL, desktopPlistOptions, plistContent, plistWorkingDirectory } from "./launchd.js";
 import { databaseSchemaVersion, readReleaseManifest, RELEASE_MANIFEST_FILE, releaseReadiness } from "./release.js";
 import { pruneRuntimeVersions, pruneSharedNodeModules } from "./runtime-versions.js";
 import { restartsService, updateKind, type UpdateKind } from "./update-kind.js";
@@ -43,7 +43,7 @@ export type DesktopInstallCode =
   | "takeover_refused" | "takeover_failed" | "takeover_rolled_back" | "takeover_rollback_failed"
   | "login_shell_path_unavailable" | "launchd_unchanged"
   | "launchd_bootstrap_failed" | "supervisor_timeout" | "daemon_refused" | "daemon_timeout"
-  | "app_service_needs_approval" | "app_service_fallback"
+  | "app_service_needs_approval" | "app_service_fallback" | "app_service_stale_signature"
   | "disk_full" | "unexpected";
 
 export interface DesktopInstallEvent {
@@ -89,6 +89,20 @@ export const APP_SERVICE_UNLOAD_WAIT_MS = 30_000;
 const APP_SERVICE_UNLOAD_POLL_MS = 250;
 /** 第一次注册没成功时，再等多久重试一次。 */
 export const APP_SERVICE_RETRY_DELAY_MS = 2_000;
+/**
+ * 注册以后，看 launchd 有没有因为后台项目记着旧 App 的签名而拒绝新程序，最多看多久。真机上拒绝发生在拉起后 0.1 秒内
+ * （v1.17.0，2026-12-10）。程序起来了就不再看。
+ */
+export const APP_SERVICE_SPAWN_CHECK_MS = 5_000;
+const APP_SERVICE_SPAWN_POLL_MS = 250;
+/** 被拒绝以后，等 launchd 自己再拉一次（ThrottleInterval 是 30 秒）的上限。 */
+export const APP_SERVICE_REPAIR_WAIT_MS = 45_000;
+const APP_SERVICE_REPAIR_POLL_MS = 1_000;
+
+/** 后台服务指纹的样子：启动器的 cdhash（十六进制，SHA-1 40 位或 SHA-256 64 位），冒号，plist 的 SHA-256。 */
+export function isAppServiceFingerprint(value: string): boolean {
+  return /^[0-9a-f]{40,64}:[0-9a-f]{64}$/.test(value);
+}
 
 /** SMAppService 的状态（Electron 的 getLoginItemSettings 的 status，连字符换成下划线）。 */
 export type AppServiceStatus = "enabled" | "requires_approval" | "not_registered" | "not_found";
@@ -152,6 +166,12 @@ export interface DesktopInstallDeps {
   };
   /** 后台服务由 App 注册（工单 #541）。不给时照旧写 ~/Library/LaunchAgents 里的 plist（开发机、旧 App）。 */
   appService?: DesktopAppService;
+  /**
+   * App 算的后台服务指纹：plist 的 BundleProgram（App 包里的启动器）的 cdhash 加 plist 的哈希（desktop/src/app-service.ts
+   * 的 serviceFingerprint）。和上次注册时记下的不同，就重新注册一次，即使服务在跑：macOS 按注册时那个程序的 cdhash 认
+   * 后台服务，不重新注册，下次 launchd 拉起服务（例如重启 Mac）时就会拒绝新程序。不给时（旧 App、开发机）不比较。
+   */
+  appServiceFingerprint?: string;
   /** 切到 App 注册以后，清掉旧身份（com.bytezard.plc.agent 等）留下的隐私授权。尽力而为，失败不影响安装。 */
   cleanupLegacyIdentity?(): Promise<void>;
   /** 测试注入：等用户在「登录项」里批准的时间（缺省 APP_SERVICE_APPROVAL_WAIT_MS）。 */
@@ -186,6 +206,8 @@ interface InstallState {
   serviceVersion?: string;
   /** 上一次换版本是哪种更新（诊断用）。 */
   lastUpdate?: UpdateKind;
+  /** 上一次 App 注册后台服务时的指纹（DesktopInstallDeps.appServiceFingerprint）。退回旧 plist 时删掉。 */
+  appServiceFingerprint?: string;
   /** 这次装好以后删掉的旧版本（诊断用）。 */
   prunedVersions?: string[];
   startedAt: string;
@@ -321,6 +343,7 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
     ...(typeof previousState?.installedVersion === "string" ? { installedVersion: previousState.installedVersion } : {}),
     ...(typeof previousState?.previousVersion === "string" ? { previousVersion: previousState.previousVersion } : {}),
     ...(typeof previousState?.serviceVersion === "string" ? { serviceVersion: previousState.serviceVersion } : {}),
+    ...(typeof previousState?.appServiceFingerprint === "string" ? { appServiceFingerprint: previousState.appServiceFingerprint } : {}),
   };
   // 安装状态写不下（例如磁盘满了）不挡住安装：进度行照样输出，App 靠它显示。
   const saveState = () => {
@@ -428,6 +451,8 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
       const result = await takeOver(deps, found, root, (event) => emit(event), viaApp);
       if (!result.ok) throw takeoverFailure(m, result, upgrading);
       restarted = true;
+      // 接管用这份 App 注册过：launchd 一步不用为了指纹再注册一次。
+      if (viaApp && deps.appServiceFingerprint) state.appServiceFingerprint = deps.appServiceFingerprint;
       emit({ step, state: "done", message: upgrading ? m.upgrade.done(manifest.version) : m.takeover.done });
     }
 
@@ -448,7 +473,7 @@ export async function runDesktopInstall(deps: DesktopInstallDeps): Promise<Deskt
     mkdirSync(logDir, { recursive: true });
     const content = plistContent(desktopPlistOptions(deps.root, logDir));
     if (deps.appService) {
-      if (await switchToAppService(deps, deps.appService, content, (event) => emit(event))) restarted = true;
+      if (await switchToAppService(deps, deps.appService, content, state, (event) => emit(event))) restarted = true;
     } else {
       const previous = existsSync(deps.plistPath) ? readFileSync(deps.plistPath, "utf8") : null;
       if (previous === content && await deps.launchd.loaded() && await deps.supervisor.waitUntilAvailable(1_000)) {
@@ -535,30 +560,34 @@ async function bootstrapLegacy(deps: DesktopInstallDeps, content: string): Promi
 /**
  * launchd 一步，后台服务由 App 注册（工单 #541）。返回 true 表示这一次（重新）启动了后台服务。
  *
- * 已经是 App 注册的、没有旧 plist、服务在跑：什么都不动。否则：
+ * 已经是 App 注册的、没有旧 plist、服务在跑、指纹和上次注册时一样：什么都不动。否则：
  *   1. 有旧 plist 时先备份到 <安装根>/supervisor.legacy.plist（停旧任务会删掉它）；
  *   2. 停掉在跑的服务；已经注册过的先注销（重新注册才会按新的 App 拉起）；
  *   3. 注册，等 supervisor.sock。要用户在「登录项」里批准时，告诉用户去哪里点，最多等 5 分钟；
- *   4. 成功：删掉备份，清掉旧身份留下的隐私授权；
+ *   4. 成功：删掉备份，记下指纹，清掉旧身份留下的隐私授权；
  *   5. 失败：注销，把旧 plist 放回去（没有旧 plist 时按现在的运行包写一份）、bootstrap。服务照旧起来，安装接着做，
  *      这一步记 app_service_fallback 和原因。下次换版本时再试。
  */
 async function switchToAppService(
-  deps: DesktopInstallDeps, service: DesktopAppService, legacyContent: string, emit: (event: DesktopInstallEvent) => void,
+  deps: DesktopInstallDeps, service: DesktopAppService, legacyContent: string, state: Pick<InstallState, "appServiceFingerprint">,
+  emit: (event: DesktopInstallEvent) => void,
 ): Promise<boolean> {
   const m = desktopInstallMessages(deps.locale);
   const step = "launchd" as const;
   const legacyExists = existsSync(deps.plistPath);
   const before = await service.status().catch(() => "not_found" as AppServiceStatus);
+  // App 换了启动器或者 plist（指纹变了）：服务在跑也要重新注册，见 DesktopInstallDeps.appServiceFingerprint。
+  const fingerprint = deps.appServiceFingerprint;
+  const changed = fingerprint !== undefined && state.appServiceFingerprint !== fingerprint;
   // App 注册的服务有自己的 label（APP_SERVICE_LABEL），状态可信：已注册、没有旧 plist、supervisor 在回答，就什么都不动。
-  if (!legacyExists && before === "enabled" && await deps.supervisor.waitUntilAvailable(1_000)) {
+  if (!legacyExists && before === "enabled" && !changed && await deps.supervisor.waitUntilAvailable(1_000)) {
     emit({ step, state: "done", code: "launchd_unchanged", message: m.launchd.unchanged });
     return false;
   }
   const backup = join(deps.installRoot, LEGACY_PLIST_BACKUP);
   mkdirSync(deps.installRoot, { recursive: true });
   if (legacyExists) writeFileSync(backup, readFileSync(deps.plistPath));
-  emit({ step, state: "running", message: m.launchd.appService });
+  emit({ step, state: "running", message: !legacyExists && before === "enabled" && changed ? m.launchd.appServiceChanged : m.launchd.appService });
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   // 等 launchd 卸载完旧任务：print 找不到这个 label 为止。等不到也接着注册，注册失败时会说原因。
   const waitUnloaded = async () => {
@@ -585,6 +614,9 @@ async function switchToAppService(
       await sleep(APP_SERVICE_RETRY_DELAY_MS);
       status = await service.register();
     }
+    status = await refreshStaleSignature(deps, service, status, (message) => {
+      emit({ step, state: "running", code: "app_service_stale_signature", message });
+    });
     let waitMs = SUPERVISOR_WAIT_MS;
     if (status === "requires_approval") {
       emit({ step, state: "running", code: "app_service_needs_approval", message: m.launchd.needsApproval });
@@ -605,13 +637,76 @@ async function switchToAppService(
     const legacy = existsSync(backup) ? readFileSync(backup, "utf8") : legacyContent;
     await bootstrapLegacy(deps, legacy);
     rmSync(backup, { force: true });
+    delete state.appServiceFingerprint;
     emit({ step, state: "done", code: "app_service_fallback", message: m.launchd.fallback(reason) });
     return true;
   }
   rmSync(backup, { force: true });
+  if (fingerprint !== undefined) state.appServiceFingerprint = fingerprint;
   await deps.cleanupLegacyIdentity?.().catch(() => {});
   emit({ step, state: "done", message: m.launchd.appServiceDone });
   return true;
+}
+
+/** launchctl print 里 App 注册的服务的样子。没加载时为 null。 */
+interface AppServiceJob {
+  /** launchd 拉起过几次（注册以后从 1 数起）。 */
+  runs: number;
+  running: boolean;
+  /** 上一次拉起被 macOS 按签名拒绝（OS_REASON_CODESIGNING，Launch Constraint Violation）。 */
+  refusedBySignature: boolean;
+}
+
+async function appServiceJob(deps: DesktopInstallDeps): Promise<AppServiceJob | null> {
+  const result = await deps.takeover.launchctl(["print", `gui/${deps.takeover.uid}/${APP_SERVICE_LABEL}`]);
+  if (!result.ok) return null;
+  return {
+    runs: Number(/^\s*runs = (\d+)/m.exec(result.out)?.[1] ?? 0),
+    running: /^\s*job state = running\b/m.test(result.out),
+    refusedBySignature: /last exit reason = OS_REASON_CODESIGNING/.test(result.out),
+  };
+}
+
+/**
+ * 注册以后，launchd 因为后台项目还记着旧 App 的签名拒绝新程序时，等 launchd 把旧记录作废，再注册一次（v1.17.0，2026-12-10）。
+ * 返回最后的状态。没被拒绝时原样返回 status。
+ *
+ * App 没有 Team ID，后台项目的签名要求（LWCR）记的是 App 程序的 cdhash。App 换了版本，程序就换了；注销再注册沿用同一个
+ * 后台项目和旧的 cdhash，launchd 一拉起新程序，macOS 就杀掉它（OS_REASON_CODESIGNING，Launch Constraint Violation，
+ * 用户看到「Bytezard Lead 意外退出」）。launchd 过 ThrottleInterval（30 秒）再拉一次时请求修复，修复删掉这个后台项目，
+ * 这一次也失败。这以后再注册，才会按现在的程序记下新的 cdhash。被拒绝以后马上重新注册没有用：用一个测试 App 在
+ * macOS 27.2.1 上试过，换了三个版本，结果都一样。
+ */
+async function refreshStaleSignature(
+  deps: DesktopInstallDeps, service: DesktopAppService, status: AppServiceStatus, notify: (message: string) => void,
+): Promise<AppServiceStatus> {
+  if (status !== "enabled") return status;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let refused: AppServiceJob | null = null;
+  for (let waited = 0; waited < APP_SERVICE_SPAWN_CHECK_MS; waited += APP_SERVICE_SPAWN_POLL_MS) {
+    const job = await appServiceJob(deps);
+    if (job?.running) return status;
+    if (job?.refusedBySignature) {
+      refused = job;
+      break;
+    }
+    await sleep(APP_SERVICE_SPAWN_POLL_MS);
+  }
+  if (!refused) return status;
+  notify(desktopInstallMessages(deps.locale).launchd.staleSignature);
+  // launchd 再拉一次（runs 变大）就是它的修复。等不到也接着注册：注册失败时，调用方照常回滚或者退回旧方式。
+  for (let waited = 0; waited < APP_SERVICE_REPAIR_WAIT_MS; waited += APP_SERVICE_REPAIR_POLL_MS) {
+    await sleep(APP_SERVICE_REPAIR_POLL_MS);
+    const job = await appServiceJob(deps);
+    if (job?.running) return status;
+    if (!job || job.runs > refused.runs) break;
+  }
+  await service.unregister();
+  for (let waited = 0; waited < APP_SERVICE_UNLOAD_WAIT_MS; waited += APP_SERVICE_UNLOAD_POLL_MS) {
+    if (!(await appServiceJob(deps))) break;
+    await sleep(APP_SERVICE_UNLOAD_POLL_MS);
+  }
+  return service.register();
 }
 
 /** 用迁移模块接管（第 12.3–12.5 节）。迁移模块每一步的进度换成安装页的话，作为 takeover 这一步的进度发出去。 */
@@ -625,7 +720,9 @@ async function takeOver(
       appService: {
         stop: async () => { await appService.unregister(); },
         start: async () => {
-          const status = await appService.register();
+          const status = await refreshStaleSignature(deps, appService, await appService.register(), (message) => {
+            emit({ step: "takeover", state: "running", code: "app_service_stale_signature", message });
+          });
           if (status !== "enabled") throw new Error(`the background service was not registered (status: ${status})`);
         },
       },

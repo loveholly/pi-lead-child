@@ -28,6 +28,9 @@ extraResources:
 extraFiles:
   - from: assets/LaunchAgents
     to: Library/LaunchAgents
+  # 后台服务的启动器（desktop/native/service-launcher.c，desktop/scripts/build.mjs 编）：plist 的 BundleProgram。
+  - from: dist/service-launcher
+    to: MacOS/service-launcher
 # electron-builder 先按 mac.identity 做 ad-hoc 签名，再运行这个钩子：有发版证书时（环境变量里的 p12）用它重新签整个 App，
 # 让签名要求固定为「标识 + 证书」，App 更新以后 macOS 的隐私授权不丢（工单 #541，scripts/sign-app.cjs）。
 # 本机构建没有证书时留着 ad-hoc 并打印警告；发版流程设了 BYTEZARD_REQUIRE_CODESIGN=1，没有证书就失败。

@@ -154,21 +154,42 @@ function parseOpsEvent(line: string): OpsEvent | null {
   }
 }
 
-/** desktop-install 的参数（docs/desktop/runtime-bundle.md「desktop-install 的进度输出」）。--root 正好是 <安装根>/current。 */
-export function desktopInstallArgs(paths: Pick<ShellPaths, "current">, locale: Locale, appService = false): { file: string; args: string[] } {
+/**
+ * desktop-install 的参数（docs/desktop/runtime-bundle.md「desktop-install 的进度输出」）。--root 正好是 <安装根>/current。
+ * fingerprint 是 App 算的后台服务指纹（app-service.ts 的 serviceFingerprint），只和 --service app 一起传。
+ */
+export function desktopInstallArgs(
+  paths: Pick<ShellPaths, "current">, locale: Locale, appService = false, fingerprint: string | null = null,
+): { file: string; args: string[] } {
   const command = runtimeCommand(paths.current);
+  const service = appService ? ["--service", "app", ...(fingerprint ? ["--app-service-fingerprint", fingerprint] : [])] : [];
   return {
     file: command.node,
-    args: [command.ops, "desktop-install", "--root", paths.current, "--locale", locale, "--progress-json", ...(appService ? ["--service", "app"] : [])],
+    args: [command.ops, "desktop-install", "--root", paths.current, "--locale", locale, "--progress-json", ...service],
   };
+}
+
+/** desktop-install 上次注册后台服务时记下的指纹（install-state.json 的 appServiceFingerprint）。没有时为 null。 */
+export function registeredFingerprint(paths: Pick<ShellPaths, "installStateFile">): string | null {
+  try {
+    const value = (JSON.parse(readFileSync(paths.installStateFile, "utf8")) as { appServiceFingerprint?: unknown }).appServiceFingerprint;
+    return typeof value === "string" ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * 后台服务已经跑在这份 App 的运行包上：App 注册的服务开着、没有旧 plist（工单 #541），或者旧 plist 指向这份 App 的
  * <安装根>/current（App 注册失败、退回旧方式时也是这样）。
+ * fingerprint 是这份 App 的后台服务指纹：和上次注册时记下的不同（App 换了启动器或者 plist）时为 false，App 要跑一次
+ * desktop-install 重新注册。服务这时还在跑，但下次 launchd 拉起它（例如重启 Mac）时 macOS 会拒绝新程序。
  */
-export function serviceUsesRuntime(paths: Pick<ShellPaths, "supervisorPlist" | "current">, appService: AppService | null): boolean {
+export function serviceUsesRuntime(
+  paths: Pick<ShellPaths, "supervisorPlist" | "current" | "installStateFile">, appService: AppService | null, fingerprint: string | null = null,
+): boolean {
   if (appService && !existsSync(paths.supervisorPlist)) {
+    if (fingerprint !== null && registeredFingerprint(paths) !== fingerprint) return false;
     try {
       return appService.status() === "enabled";
     } catch {
@@ -184,7 +205,9 @@ export async function runInstall(deps: InstallDeps, onProgress: (progress: Insta
   const spawnLines = deps.spawnLines ?? realSpawnLines;
   const daemonStatus = deps.daemonStatus ?? daemonStatusOver(deps.paths.daemonSocket);
   const appService = deps.appService ?? null;
-  const serviceUsesThisRuntime = deps.serviceUsesThisRuntime ?? (() => serviceUsesRuntime(deps.paths, appService));
+  // 这份 App 的后台服务指纹，算一次（codesign 要几十毫秒）。
+  const fingerprint = appService?.fingerprint?.() ?? null;
+  const serviceUsesThisRuntime = deps.serviceUsesThisRuntime ?? (() => serviceUsesRuntime(deps.paths, appService, fingerprint));
   const now = () => deps.now?.() ?? new Date();
   const progress = initialProgress();
   const emit = () => onProgress(structuredClone(progress));
@@ -248,7 +271,7 @@ export async function runInstall(deps: InstallDeps, onProgress: (progress: Insta
   let gatewayUrl: string | null = null;
   let devInstall = false;
   let stderr = "";
-  const { file, args } = desktopInstallArgs(deps.paths, deps.locale, appService !== null);
+  const { file, args } = desktopInstallArgs(deps.paths, deps.locale, appService !== null, fingerprint);
   // 回答在进程对象拿到以前就可能要写（假的进程同步地交出行）：先排着，拿到以后再写。
   let child: LineProcess | null = null;
   const queued: string[] = [];
