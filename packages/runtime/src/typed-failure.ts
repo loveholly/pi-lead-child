@@ -45,7 +45,11 @@ export const FAILURE_CLASSES = {
   extension_missing: { scope: "runtime", retry: "never", needs: "config", category: "runtime_configuration" },
   interpreter_mismatch: { scope: "runtime", retry: "never", needs: "config", category: "runtime_configuration" },
   // 会话初始化后 plc 工具通道没有就绪（工单 05，runs 53、54）。agent 没有交接工具，干了也交不了。
+  // 这一行是配置错：plc 的配置被拒、CLI 根本没有 plc，或者同一个 profile 连续几次都没连上（failure.ts 的 escalateToolChannelFailure）。
   tool_channel_unavailable: { scope: "runtime", retry: "never", needs: "config", category: "runtime_configuration" },
+  // plc 工具通道这一次没有连上（工单 #694）：CLI 报它 failed，配置本身没被拒。多半是机器负载高，plc 的 MCP 服务器
+  // 没在握手时限内回 initialize。只算这一次尝试的失败：内核退避后重试，不挂起这个 profile 的其他派发。
+  tool_channel_failed: { scope: "attempt", retry: "backoff", needs: "none", category: "runtime_unavailable" },
   provider_overloaded: { scope: "attempt", retry: "backoff", needs: "none", category: "model_capacity" },
   provider_unavailable: { scope: "attempt", retry: "backoff", needs: "none", category: "provider_unavailable" },
   network_error: { scope: "attempt", retry: "backoff", needs: "none", category: "provider_unavailable" },

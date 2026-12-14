@@ -15,13 +15,12 @@
 //     （构造信封出错、类型没注册、校验不过、分诊出错）不能让原来的写入回滚。它改记一条 system.event_rejected。
 //     SQL 的错误照常抛出，和原写入一起回滚。appendEvent 本身仍是严格模式。
 import { randomBytes } from "node:crypto";
-import Database from "better-sqlite3";
 import {
   ENTITY_KEY_PATTERN, EVENT_DISPOSITIONS, EVENT_LEVELS, eventKindDefinition, eventRequiresRootCause,
   SECURITY_ALERT_EVENT_KINDS, validateEventEnvelope,
   type EventDisposition, type EventEnvelope, type EventLevel, type EventSource, type RootCause, type TriageBasis,
 } from "@pi-lead-child/protocol";
-import type { Db } from "./db.js";
+import { isSqliteError, type Db } from "./db.js";
 import { triageEvent, type EventTriage, type TriageDecision } from "./event-triage.js";
 import { noteEventAppended } from "./event-notify.js";
 import { settleLeadWaits } from "./lead-waits.js";
@@ -237,8 +236,8 @@ function settleWaitsFor(db: Db, event: EventRecord): void {
     db.transaction(() => settleLeadWaits(db, event))();
   } catch (error) {
     // v49 之前的库还没有 lead_waits（openDb 的迁移在建表之前写事件时）：没有等待可了结。
-    if (error instanceof Database.SqliteError && /no such table: lead_waits/u.test(error.message)) return;
-    if (error instanceof Database.SqliteError) throw error;
+    if (isSqliteError(error) && /no such table: lead_waits/u.test(error.message)) return;
+    if (isSqliteError(error)) throw error;
     console.error(`[events] settling Lead's waits for event #${event.seq} (${event.kind}) failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
@@ -287,7 +286,7 @@ export function appendEventGuarded(db: Db, build: () => EventEnvelope, options: 
     envelope = build();
     prepared = prepareEvent(db, envelope, options);
   } catch (error) {
-    if (error instanceof Database.SqliteError) throw error;
+    if (isSqliteError(error)) throw error;
     prepared = prepareEvent(db, rejectedEnvelope(envelope, error));
   }
   return insertPrepared(db, prepared);

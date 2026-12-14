@@ -11,7 +11,10 @@ import type { RuntimeId } from "@pi-lead-child/core";
 import type { AgentRuntime, RuntimeProbeResult } from "@pi-lead-child/runtime";
 import { isRuntimeId, runtimeIds, runtimeProfileOf } from "@pi-lead-child/runtime";
 import { modelOwnershipProblem, runtimeProfileKey } from "@pi-lead-child/runtime";
-import { recoversOnlyOnRecheck, runtimeDisplayName, typedFailure, usageResetUnknown } from "@pi-lead-child/runtime";
+import {
+  probesToolChannel, recoversOnlyOnRecheck, runtimeDisplayName, typedFailure, usageResetUnknown,
+} from "@pi-lead-child/runtime";
+import { probeToolChannel, type ToolChannelProbe } from "./tool-channel-probe.js";
 import {
   closeLegacyCanaryIncidents, deferRuntimeProbe, dueProbeIncidents, incidentProbeModel, openRuntimeIncidents,
   recordProbeResult, runtimeIncidentTitle, type RuntimeIncident,
@@ -62,12 +65,15 @@ export function createHealthRecovery(
   options: {
     // 这个 daemon 里执行这个 runtime 的 adapter。探针必须检查执行时用的同一个 profile。
     runtime: (id: RuntimeId) => AgentRuntime | null;
+    // plc 工具通道的探针（工单 #694）。缺省照 agent 的 CLI 那样起一次 plc 的 MCP 服务器。测试换成假的。
+    toolChannel?: ToolChannelProbe;
     now?: () => Date;
     log?: (line: string) => void;
   },
 ): HealthRecovery {
   const now = options.now ?? (() => new Date());
   const log = options.log ?? (() => {});
+  const toolChannel = options.toolChannel ?? ((signal: AbortSignal) => probeToolChannel({ signal }));
   const inFlight = new Map<number, Promise<ProbeOutcome>>();
   const abort = new AbortController();
   let stopped = false;
@@ -106,6 +112,18 @@ export function createHealthRecovery(
           }),
         };
       }
+    }
+    // plc 工具通道的故障（工单 #694）：CLI 的版本和登录检查通过还不够，要真的起一次通道。起不来就不通过，故障不关闭。
+    if (result.ok && probesToolChannel(incident) && !stopped) {
+      const channel = await toolChannel(abort.signal);
+      result = channel.ok
+        ? { ok: true, checks: [...result.checks, "plc MCP initialize"] }
+        : {
+          ok: false, checks: [...result.checks, "plc MCP initialize"],
+          failure: typedFailure("tool_channel_unavailable", {
+            errorCode: "probe_failed", message: channel.detail ?? "plc 工具通道没有就绪",
+          }),
+        };
     }
     if (stopped) return { kind: "stopped" };
     const detail = probeDetail(result);

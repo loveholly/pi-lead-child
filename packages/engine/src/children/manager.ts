@@ -4,7 +4,8 @@ import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from "
 import type { Db } from "@pi-lead-child/store";
 import { getItem, getLocale, transition } from "@pi-lead-child/store";
 import {
-  createRun, getRun, markRunStopped, pauseRun, recordRunProfileHash, transitionRunState, updateRun, updateRunEffort,
+  createRun, getRun, markRunStopped, pauseRun, recentProfileRunFailureCodes, recordRunProfileHash, transitionRunState, updateRun,
+  updateRunEffort,
 } from "@pi-lead-child/store";
 import { assertRunAllowed, executorRetryBudget } from "@pi-lead-child/store";
 import { addActivity } from "@pi-lead-child/store";
@@ -42,8 +43,9 @@ import {
   attachWorkspaceToRun, createWorkspace, getWorkspace, resolveWorkspace, transitionWorkspace,
 } from "@pi-lead-child/store";
 import {
-  failureCategory, failureNextStep, healthLevel, leadDecides, runtimeDisplayName, runtimeFailureTitle,
-  sameTargetRetry, typedFailure, usageLimitLeadNextStep, type SameTargetRetry,
+  escalateToolChannelFailure, failureCategory, failureNextStep, healthLevel, leadDecides, runtimeDisplayName,
+  runtimeFailureTitle, sameTargetRetry, TOOL_CHANNEL_ESCALATION_RUNS, typedFailure, usageLimitLeadNextStep,
+  type SameTargetRetry,
 } from "@pi-lead-child/runtime";
 import {
   classifyFailure, createLocalRuntime, LOCAL_RUNTIME_ID, runtimeProfileOf,
@@ -621,11 +623,26 @@ async function runItemLifecycle(
     }).immediate();
   };
 
-  const recordRunCrash = (event: Extract<RuntimeEvent, { type: "run.failed" }>) => {
+  // plc 工具通道这一次没连上（tool_channel_failed）只算这一次的失败。同一个 profile 连续几次都没连上时，
+  // 升级成 tool_channel_unavailable，记进健康账本（工单 #694）。在写这个 Run 的失败之前判断，所以 Run 上记的就是升级后的失败。
+  const escalateChannelFailure = (
+    event: Extract<RuntimeEvent, { type: "run.failed" }>,
+  ): Extract<RuntimeEvent, { type: "run.failed" }> => {
+    if (event.failure?.code !== "tool_channel_failed") return event;
+    const previous = recentProfileRunFailureCodes(db, {
+      runId, runtime: runtime.id, profileHash: getRun(db, runId)?.runtime_profile_hash ?? null,
+      limit: TOOL_CHANNEL_ESCALATION_RUNS - 1,
+    });
+    const failure = escalateToolChannelFailure(event.failure, previous);
+    return failure === event.failure ? event : { ...event, failure };
+  };
+
+  const recordRunCrash = (reported: Extract<RuntimeEvent, { type: "run.failed" }>) => {
     if (quietRun(db, runId)) return;
-    const at = new Date(event.occurredAt);
+    const at = new Date(reported.occurredAt);
     db.transaction(() => {
       if (quietRun(db, runId)) return;
+      const event = escalateChannelFailure(reported);
       updateRun(db, runId, {
         exitCode: event.exitCode,
         errorCode: event.errorCode,

@@ -15,9 +15,9 @@ import { openDb, type Db } from "@pi-lead-child/store";
 import type { DispatchClaim } from "@pi-lead-child/engine";
 import { createItem } from "@pi-lead-child/store";
 import { listInbox } from "@pi-lead-child/store";
-import { probeBackoffMs } from "@pi-lead-child/store";
+import { probeBackoffMs, recordRuntimeHealthFailure } from "@pi-lead-child/store";
 import { CodexRuntime } from "@pi-lead-child/runtime";
-import { typedFailure } from "@pi-lead-child/runtime";
+import { runtimeProfileOf, typedFailure } from "@pi-lead-child/runtime";
 import type { AgentRuntime, RuntimeProbeRequest, RuntimeProbeResult } from "@pi-lead-child/runtime";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { readGatewayNotifications } from "../testing/gateway-reader.js";
@@ -463,6 +463,75 @@ describe("recovery of a deactivated account", () => {
     expect(unexpectedClaims).toEqual([]);
     expect(requestState(db, secondRequest)).toEqual({ state: "pending", suspended: 1 });
     expect(requestState(db, kernelRetry(db, first))).toEqual({ state: "pending", suspended: 1 });
+    db.close();
+  });
+});
+
+// 工单 #694：plc 工具通道的故障，以前的探针只跑 CLI 的版本和登录检查，通道起不来也照样通过、到时间就放行。
+// 现在这类故障的重检还要真的起一次通道（engine 的 tool-channel-probe.ts）。这里把那个探针换成假的。
+describe("recovery of a plc tool channel incident", () => {
+  function channelIncident(channelOk: boolean[]) {
+    const db = openDb(join(tempDir("plc-health-channel-"), "plc.db"));
+    const { adapter, calls } = probingCodex([PASS]);
+    const itemId = createItem(db, { title: "channel outage", brief: "b", createdBy: "user" });
+    recordRuntimeHealthFailure(db, {
+      profile: runtimeProfileOf(adapter), model: null, itemId, runId: null,
+      failure: typedFailure("tool_channel_unavailable", { errorCode: "claude_tool_channel_unavailable", message: "plc 没有就绪" }),
+    });
+    const channelCalls: number[] = [];
+    const recovery = createHealthRecovery(db, {
+      runtime: () => adapter,
+      now: () => new Date(Date.now() + 2 * HOUR),
+      toolChannel: async () => {
+        channelCalls.push(channelCalls.length);
+        const ok = channelOk[Math.min(channelCalls.length, channelOk.length) - 1]!;
+        return { ok, detail: ok ? null : "plc 的 MCP 服务器 30 秒内没有回 initialize 和 tools/list", elapsedMs: 1 };
+      },
+    });
+    return { db, recovery, calls, channelCalls };
+  }
+
+  it("keeps the incident open while the channel does not start, even though the CLI checks pass", async () => {
+    const { db, recovery, calls, channelCalls } = channelIncident([false]);
+    const { closed } = await recovery.tick();
+    expect(calls).toHaveLength(1);
+    expect(channelCalls).toHaveLength(1);
+    expect(closed).toEqual([]);
+    expect(openIncidents(db)).toHaveLength(1);
+    const [result] = await recovery.recheck();
+    expect(result).toMatchObject({ outcome: "probe_failed" });
+    expect(result!.summary).toContain("没有回 initialize");
+    db.close();
+  });
+
+  it("closes the incident once the channel answers", async () => {
+    const { db, recovery, channelCalls } = channelIncident([true]);
+    const { closed } = await recovery.tick();
+    expect(channelCalls).toHaveLength(1);
+    expect(closed).toHaveLength(1);
+    expect(openIncidents(db)).toEqual([]);
+    db.close();
+  });
+
+  it("does not start the channel for other incidents", async () => {
+    const { db, recovery, channelCalls } = await (async () => {
+      const db = openDb(join(tempDir("plc-health-other-"), "plc.db"));
+      const { adapter } = probingCodex([PASS]);
+      const itemId = createItem(db, { title: "logged out", brief: "b", createdBy: "user" });
+      recordRuntimeHealthFailure(db, {
+        profile: runtimeProfileOf(adapter), model: null, itemId, runId: null,
+        failure: typedFailure("auth_required", { errorCode: "x", message: "not logged in" }),
+      });
+      const channelCalls: number[] = [];
+      const recovery = createHealthRecovery(db, {
+        runtime: () => adapter, now: () => new Date(Date.now() + 2 * HOUR),
+        toolChannel: async () => { channelCalls.push(1); return { ok: false, detail: "x", elapsedMs: 1 }; },
+      });
+      return { db, recovery, channelCalls };
+    })();
+    const { closed } = await recovery.tick();
+    expect(closed).toHaveLength(1);
+    expect(channelCalls).toEqual([]);
     db.close();
   });
 });

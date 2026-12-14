@@ -82,6 +82,20 @@ export function recordRunProfileHash(db: Db, runId: number, hash: string): void 
   db.prepare("UPDATE runs SET runtime_profile_hash=? WHERE id=? AND runtime_profile_hash IS NULL").run(hash, runId);
 }
 
+// 同一个 runtime 和 profile 上、除这个 Run 以外最近结束的几个 Run 的失败码（工单 #694），新的在前；成功的记 null。
+// 被停下的 Run 不算：它说明不了通道好没好。内核用它判断 plc 工具通道是不是连续失败（runtime 的 escalateToolChannelFailure）。
+export function recentProfileRunFailureCodes(
+  db: Db, args: { runId: number; runtime: string; profileHash: string | null; limit: number },
+): Array<string | null> {
+  if (args.limit <= 0) return [];
+  const rows = db.prepare(
+    `SELECT failure_code FROM runs
+     WHERE id <> ? AND runtime = ? AND runtime_profile_hash IS ? AND state IN ('finished', 'failed') AND ended_at IS NOT NULL
+     ORDER BY ended_at DESC, id DESC LIMIT ?`,
+  ).all(args.runId, args.runtime, args.profileHash, args.limit) as Array<{ failure_code: string | null }>;
+  return rows.map((row) => row.failure_code);
+}
+
 export function getRun(db: Db, id: number): Run | undefined {
   return db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as Run | undefined;
 }

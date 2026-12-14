@@ -98,6 +98,7 @@ const ROW_OF: Partial<Record<FailureCode, D1Row>> = {
   extension_missing: "install",
   interpreter_mismatch: "install",
   tool_channel_unavailable: "install",
+  tool_channel_failed: "transient",
   provider_overloaded: "transient",
   provider_unavailable: "transient",
   network_error: "transient",
