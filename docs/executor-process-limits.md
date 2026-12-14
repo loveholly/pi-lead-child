@@ -73,3 +73,20 @@ Linux 上这些进程带着环境变量标记，仍然认得出。
 ```
 
 垫片的日志 `shim.log` 里也有同样的内容（前缀 `warden:`）。
+
+## 宿主机实测（2026-12-14，提交 e21e1b8）
+
+用真实的 Claude Code 和 pi，经启动垫片运行，CPU 上限设成 3 秒。模型是本机的假服务，它按顺序让 CLI 跑这些命令：一个死循环、`sleep 6`、三个后台循环（`(cmd &)`、`nohup … &` 或 Claude Code 的 `run_in_background`、setsid 后父进程马上退出的守护进程化循环）。
+
+| 检查 | Claude Code | pi |
+|---|---|---|
+| 死循环被 SIGXCPU 结束 | 是，3.1 秒 CPU | 是，3 秒 CPU |
+| 工具结果里执行者看到的报错 | `Exit code 152` | `Command exited with code 152` |
+| `sleep 6` 正常结束 | 是 | 是 |
+| CLI 本身没有被上限结束 | 是（停止前一直在跑） | 是（自己退出，退出码 0） |
+| 执行结束后留下的测试进程 | 没有 | 没有 |
+| 收尾时结束并记录的进程 | 2 个循环和它们的 `sleep` | 3 个循环和它们的 `sleep` |
+
+Claude Code 在 `-p` 模式下，只要还有 `run_in_background` 的任务就不会自己退出，所以脚本像 daemon 一样，在这一轮的结果出来后给它发 SIGTERM。那个 `run_in_background` 的循环是 Claude Code 自己结束的，其余两个由看守结束。
+
+同一次运行里，相关的回归测试（`packages/runtime/test/launcher.test.ts`、`launcher-warden.test.ts`，`packages/engine/test/ended-processes.test.ts`、`launcher-runtime.test.ts`）49 条全部通过。
