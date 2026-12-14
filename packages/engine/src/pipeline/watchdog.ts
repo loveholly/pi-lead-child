@@ -13,6 +13,7 @@ import {
 import { runtimeDisplayName, typedFailure } from "@pi-lead-child/runtime";
 import { createDispatcher } from "../coordinator/dispatch.js";
 import { createCoordinator } from "../coordinator/service.js";
+import { createRunActivityProbe, type RunActivity, type RunActivityProbe } from "./run-activity.js";
 import {
   checkpointReminderDue,
   readCheckpointPolicyState,
@@ -34,7 +35,12 @@ interface WatchdogOptions {
   log?: (line: string) => void;
   checkpointPolicy?: CheckpointPolicyConfig;
   sendReminder?: (itemId: number, runId: number, message: string) => Promise<void> | void;
+  // Run 没有事件时，它是不是还在干活（子进程的 CPU、后台输出）。不给时用 run-activity.ts 的缺省做法。
+  probeActivity?: RunActivityProbe;
 }
+
+// 同一段沉默里两次卡死报告之间最长隔多久。
+export const STALL_REPORT_MAX_GAP_MS = 4 * 60 * 60_000;
 
 function addNotificationActivity(
   db: Db,
@@ -196,6 +202,7 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
   const now = opts.now ?? (() => new Date());
   const log = opts.log ?? (() => {});
   const checkpointPolicy = opts.checkpointPolicy ?? loadCheckpointPolicyConfig();
+  const probeActivity = opts.probeActivity ?? createRunActivityProbe(db);
 
   const checkStartStalls = (at: Date): void => {
     const cutoff = new Date(at.getTime() - startStall).toISOString();
@@ -224,13 +231,13 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
     }
   };
 
-  const checkStalls = (at: Date): void => {
+  const checkStalls = async (at: Date): Promise<void> => {
     const threshold = new Date(at.getTime() - stallMs).toISOString();
     // 停滞判定的两处口径都随 Item/Run 分离改了（spec §5.2）：
     // 1. 运行态 stage 现在叫 active（旧 in_progress/assigned 已并入它）；
     // 2. item 停在 active 不再意味着有进程在跑——暂停时 Run 转 paused、item 不动。
     //    因此必须显式要求存在一个非暂停的活跃 Run，否则用户主动按下的暂停会被报成卡死。
-    const stalled = db.prepare(
+    const stalledQuery = db.prepare(
       `SELECT t.id, t.last_activity_at FROM items t
        WHERE t.stage='active'
          AND t.last_activity_at IS NOT NULL
@@ -239,25 +246,62 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
            SELECT 1 FROM runs a
            WHERE a.item_id = t.id AND a.state IN ('starting','running')
          )`,
-    ).all(threshold) as Array<{ id: number; last_activity_at: string }>;
+    );
+    const stalled = stalledQuery.all(threshold) as Array<{ id: number; last_activity_at: string }>;
 
-    for (const item of stalled) {
+    // 没有事件不等于没在干活（工单 #686）：后台跑测试时子进程在用 CPU、后台输出在写。有活动就不算卡死，这一轮不报。
+    // 第一次看它的进程时还没法比 CPU（unknown），也先不报，下一轮再看。
+    // 探测是异步的（ps、stat），几个 Run 一起探测；探测期间库里的状态可能变了，写之前再核对一次。
+    const candidates = stalled.flatMap((item) => {
       const child = liveChildren().get(item.id);
-      if (!child) continue;
+      if (!child) return [];
       // 它在等自己提的决定或审批的答复（工具调用挂着）：不是卡死。负责人的答复可能要几个小时。
+      if (hasPendingChildRequests(db, item.id)) return [];
+      const runId = db.prepare("SELECT 1 FROM runs WHERE id=?").get(child.runId) ? child.runId : null;
+      const pid = runId === null ? null : child.handle?.pid ?? child.proc?.pid
+        ?? (db.prepare("SELECT pid FROM runs WHERE id=?").get(runId) as { pid: number | null } | undefined)?.pid ?? null;
+      return [{ item, childRunId: child.runId, runId, pid }];
+    });
+    const probed = await Promise.all(candidates.map(async (candidate): Promise<RunActivity> => {
+      if (candidate.runId === null) return { state: "idle" };
+      try {
+        return await probeActivity({ runId: candidate.runId, pid: candidate.pid, at, windowMs: stallMs });
+      } catch (error) {
+        log(`[watchdog] run #${candidate.runId} activity probe failed: ${error instanceof Error ? error.message : String(error)}`);
+        return { state: "idle" };
+      }
+    }));
+    const stillStalled = new Map(
+      (stalledQuery.all(threshold) as Array<{ id: number; last_activity_at: string }>).map((row) => [row.id, row.last_activity_at]),
+    );
+
+    for (const [index, { item, childRunId, runId }] of candidates.entries()) {
+      const activity = probed[index]!;
+      if (activity.state === "active") {
+        log(`[watchdog] item #${item.id} run #${runId} quiet but active: ${activity.reason}`);
+        continue;
+      }
+      if (activity.state === "unknown") continue;
+      // 探测期间来了事件、Run 换了或者结束了：这一轮不报。
+      if (stillStalled.get(item.id) !== item.last_activity_at) continue;
+      if (liveChildren().get(item.id)?.runId !== childRunId) continue;
       if (hasPendingChildRequests(db, item.id)) continue;
-      const prior = (db.prepare(
-        `SELECT COUNT(*) AS n FROM activities
+      const reported = db.prepare(
+        `SELECT COUNT(*) AS n, MAX(created_at) AS last FROM activities
          WHERE item_id=? AND kind='notification'
            AND json_extract(payload, '$.kind')='watchdog_stall'
            AND julianday(created_at) > julianday(?)`,
-      ).get(item.id, item.last_activity_at) as { n: number }).n;
-      const strike = prior + 1;
+      ).get(item.id, item.last_activity_at) as { n: number; last: string | null };
+      const strike = reported.n + 1;
+      // 退避（工单 #686）：同一段沉默里，第 2 次报告离上一次至少一个阈值，之后每次间隔翻倍，最长 4 小时。
+      // 以前每分钟报一次，每次都叫醒 Lead，却没有新信息。
+      if (reported.last) {
+        const gap = Math.min(stallMs * 2 ** (strike - 2), STALL_REPORT_MAX_GAP_MS);
+        if (at.getTime() - Date.parse(reported.last) < gap) continue;
+      }
       addNotificationActivity(db, {
         itemId: item.id,
-        runId: db.prepare("SELECT 1 FROM runs WHERE id=?").get(child.runId)
-          ? child.runId
-          : null,
+        runId,
         payload: { kind: "watchdog_stall", strike },
         now: at,
       });
@@ -266,6 +310,9 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
         severity: strike >= 2 ? "blocker" : "attention",
         source: "structural",
         summary: `工单 #${item.id} 疑似卡死：超过 ${Math.round(stallMs / 60_000)} 分钟无任何事件（第 ${strike} 次探测）`,
+        payload: { kind: "watchdog_stall", runId, strike },
+        // 同一个 Run 的多次探测是同一个根因：还没交给 Lead 的并进一行，也不算成「异常频繁」。
+        repeatKey: `watchdog_stall:run:${runId ?? `item:${item.id}`}`,
       });
     }
   };
@@ -309,12 +356,21 @@ export function createWatchdog(db: Db, opts: WatchdogOptions = {}) {
     }
   };
 
+  // 上一轮的卡死探测还没做完时（ps 最多等 2 秒），这一轮不再起一次。
+  let stallCheck: Promise<void> | null = null;
   return {
-    check(): void {
+    // 卡死探测要等异步的活动探测，所以 check 返回一个 Promise；它不会 reject。
+    // 启动看门狗和 Checkpoint 提醒仍在调用时同步做完。
+    check(): Promise<void> {
       const at = now();
       checkStartStalls(at);
-      checkStalls(at);
       checkCheckpointSilence(at);
+      if (stallCheck) return stallCheck;
+      const current = checkStalls(at)
+        .catch((error: unknown) => { log(`[watchdog] stall check failed: ${error instanceof Error ? error.message : String(error)}`); })
+        .finally(() => { if (stallCheck === current) stallCheck = null; });
+      stallCheck = current;
+      return current;
     },
   };
 }

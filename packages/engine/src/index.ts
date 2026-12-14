@@ -67,6 +67,7 @@ export * from "./pipeline/signal-grade.js";
 export * from "./pipeline/terminal-handoff.js";
 export * from "./pipeline/transient-retry.js";
 export * from "./pipeline/watchdog.js";
+export * from "./pipeline/run-activity.js";
 export * from "./runtime-catalog.js";
 export * from "./background-health.js";
 export * from "./model-catalog.js";

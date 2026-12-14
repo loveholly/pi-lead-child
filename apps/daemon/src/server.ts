@@ -7015,7 +7015,8 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
 
   // 看门狗每分钟一次：卡在启动的 Run 停掉重排（PLC_START_STALL_MS，缺省 5 分钟），疑似卡死的提醒（PLC_STALL_MS）。
   const watchdog = createWatchdog(db, { log });
-  const wdTimer = setNodeInterval(() => watchdog.check(), 60_000) as unknown as NodeJS.Timeout;
+  // check 是异步的（卡死探测要等 ps，最多 2 秒），不会 reject；daemon 不等它。
+  const wdTimer = setNodeInterval(() => { void watchdog.check(); }, 60_000) as unknown as NodeJS.Timeout;
   wdTimer.unref();
 
   // 时间调度器（spec §10）：Trigger 到点 → 提醒到点 → 逾期 → 兜底投递。
