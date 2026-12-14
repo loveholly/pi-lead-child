@@ -44,6 +44,8 @@ await build({
 // 启动垫片（工单 14）是独立运行的脚本，不打包。launcher.ts 在自己所在的目录里找它，
 // 所以把它复制到 dist/，和同一次构建的 launcher 放在一起。
 copyFileSync(packageSource("runtime", "launcher-shim.mjs"), join(outdir, "launcher-shim.mjs"));
+// 垫片的进程看守（工单 #696）。垫片按相对路径 import 它，所以放在同一个目录里。
+copyFileSync(packageSource("runtime", "launcher-warden.mjs"), join(outdir, "launcher-warden.mjs"));
 // 运行时按路径加载的文件（core 的 RUNTIME_ASSETS，工单 #260）：桌面版的运行包里没有源码，从 dist/assets/ 加载。
 // pi 扩展打成 bundle，pi SDK、typebox 和 daemon 的 external 不打进去。
 // pi 用 jiti 加载扩展：.mjs 和 type 为 module 的 .js 走 Node 原生 import，不经过 pi 给 pi SDK、typebox 起的别名，
@@ -73,5 +75,5 @@ for (const asset of assets.filter((entry) => entry.kind === "copy")) {
 // 记下这次构建来自哪个 commit、构建时源码有没有改动。Lead 请求重启前按它检查（supervisor 的 deploy/readiness.ts）：
 // 没提交的代码不能部署。
 const provenance = writeBuildProvenance(projectRoot(), outdir);
-console.log(`build ok: ${outdir}/{supervisor,coordinatord,ops,mcp-server,task-mcp-server,hindsight,idle-compact,launcher-shim}.mjs, assets/`);
+console.log(`build ok: ${outdir}/{supervisor,coordinatord,ops,mcp-server,task-mcp-server,hindsight,idle-compact,launcher-shim,launcher-warden}.mjs, assets/`);
 console.log(`build provenance: ${provenance.commit}${provenance.dirty ? ` (dirty: ${provenance.dirtyFiles.join(", ")})` : ""}`);

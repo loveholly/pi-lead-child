@@ -25,6 +25,7 @@ import { clearTimeout, setTimeout } from "node:timers";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { executorCpuLimitSeconds } from "@pi-lead-child/core";
 import { attachJsonlReader } from "./jsonl.js";
 import { deliverOutputFrame } from "./output-cursor.js";
 import type { RuntimeProcess } from "./types.js";
@@ -84,6 +85,22 @@ export interface LaunchSpec {
   removeOnExit?: string[];
   // 垫片自己被终止时，SIGTERM 之后等多久再发 SIGKILL。
   killGraceMs?: number;
+  // CLI 起的每个进程的 CPU 秒数上限（launcher-warden.mjs，工单 #696）。CLI 本身不计。
+  // 没有给出时用配置（core 的 executorCpuLimitSeconds）；null 表示不设上限。执行结束时照样收掉留下的进程。
+  cpuLimitSeconds?: number | null;
+  // 看守多久看一次进程表。测试用它缩短等待。
+  wardenPollMs?: number;
+}
+
+// 看守结束的一个进程（launcher-warden.mjs）：撞了 CPU 上限（cpu_limit），或者执行结束时还在（run_ended）。
+// command 是命令行的前 200 个字符，cpuSeconds 是它到那时用的 CPU 秒数。
+export interface EndedProcessRecord {
+  pid: number;
+  command: string;
+  cpuSeconds: number;
+  reason: "cpu_limit" | "run_ended";
+  signal: string;
+  at: string;
 }
 
 // 退出记录（exit.json）。
@@ -97,6 +114,9 @@ export interface ExitRecord {
   spawnError: SpawnErrorRecord | null;
   outputBytes: number;
   endedAt: string;
+  // 看守结束的进程（工单 #696）。旧的垫片不写这两项。
+  processes?: EndedProcessRecord[];
+  processesOmitted?: number;
 }
 
 interface SpawnErrorRecord {
@@ -385,6 +405,12 @@ async function startShim(
     stdin: spec.stdin === true,
     removeOnExit,
     killGraceMs: spec.killGraceMs,
+    warden: {
+      cpuLimitSeconds: spec.cpuLimitSeconds === undefined ? executorCpuLimitSeconds() : spec.cpuLimitSeconds,
+      // daemon 自己（或测试进程）：看守从不碰它。
+      hostPid: process.pid,
+      pollMs: spec.wardenPollMs,
+    },
   }));
   const handshake = await readHandshake(shim);
   if (handshake.version !== PROTOCOL_VERSION) {
@@ -618,6 +644,14 @@ export class LauncherControl {
   }
 }
 
+// 退出记录是文件，读的时候核对每一项的形状。
+function validEndedProcess(value: unknown): value is EndedProcessRecord {
+  const entry = value as Partial<EndedProcessRecord> | null;
+  return typeof entry === "object" && entry !== null && Number.isInteger(entry.pid) && typeof entry.command === "string"
+    && typeof entry.cpuSeconds === "number" && (entry.reason === "cpu_limit" || entry.reason === "run_ended")
+    && typeof entry.signal === "string" && typeof entry.at === "string";
+}
+
 function integerOrNull(value: unknown): number | null {
   return Number.isInteger(value) ? value as number : null;
 }
@@ -634,6 +668,9 @@ export class LaunchedProcess extends EventEmitter implements RuntimeProcess {
   readonly launcher: LauncherIdentity;
   // output.jsonl 里已经交给 stdout、stderr 的字节数，总在帧的边界上。
   outputOffset = 0;
+  // 看守结束的进程（工单 #696）。进程退出（exit 事件）之前填好。
+  endedProcesses: EndedProcessRecord[] = [];
+  endedProcessesOmitted = 0;
 
   private readonly control: LauncherControl | null;
   private readonly shim: ChildProcess | null;
@@ -840,6 +877,8 @@ export class LaunchedProcess extends EventEmitter implements RuntimeProcess {
     active.delete(this);
     this.exitCode = record.exitCode;
     this.signalCode = record.signal;
+    this.endedProcesses = Array.isArray(record.processes) ? record.processes.filter(validEndedProcess) : [];
+    this.endedProcessesOmitted = Number.isInteger(record.processesOmitted) ? record.processesOmitted! : 0;
     void this.file?.close().catch(() => {});
     this.control?.close();
     // 先让已经推进流里的数据送达，再报告退出。pi 在 exit 事件里读 stderr，这时 stderr 已经完整。

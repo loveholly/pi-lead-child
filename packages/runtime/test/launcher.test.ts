@@ -385,3 +385,118 @@ describe("the shim", () => {
     await result;
   });
 });
+
+// 工单 #696：垫片的进程看守（launcher-warden.mjs）。CLI 是 node -e 脚本，它起的命令是真实的 sh 和 sleep。
+// 背景：一个执行者在后台跑的 grep 正则单核 99% 跑了 7 分半，没有上限；执行结束后它起的后台循环也没人收。
+describe("the process warden", () => {
+  // 测试失败时，留下的进程在这里停掉，不留给下一次运行。
+  const strays: number[] = [];
+  afterEach(() => {
+    for (const pid of strays.splice(0)) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* 已经退出 */ }
+    }
+  });
+
+  const pidsOf = (stdout: string): number[] => [...stdout.matchAll(/pid=(\d+)/g)].map((match) => Number(match[1]));
+  const WARDEN = { cpuLimitSeconds: 1, wardenPollMs: 100 } as const;
+
+  it("stops a spinning command at the CPU limit with SIGXCPU, and the CLI sees the signal", async () => {
+    const child = await launch(`
+      const c = require("node:child_process").spawn("sh", ["-c", "while :; do :; done"], { stdio: "ignore" });
+      console.log("pid=" + c.pid);
+      c.on("exit", (code, signal) => { console.log(JSON.stringify({ code, signal })); process.exit(0); });
+    `, WARDEN);
+    const result = await collect(child);
+    strays.push(...pidsOf(result.stdout));
+    expect(result.stdout).toContain(JSON.stringify({ code: null, signal: "SIGXCPU" }));
+    expect(result.exit).toEqual([0, null]);
+    const [record] = child.endedProcesses;
+    expect(record).toMatchObject({ pid: pidsOf(result.stdout)[0], reason: "cpu_limit", signal: "SIGXCPU" });
+    expect(record!.command).toContain("while :; do :; done");
+    expect(record!.cpuSeconds).toBeGreaterThanOrEqual(1);
+    expect(readExitRecord(child.launcher.dir)?.processes ?? child.endedProcesses).toHaveLength(1);
+  }, 20_000);
+
+  it("does not limit the CLI itself or a long command that waits", async () => {
+    // The CLI spins for more CPU than the limit, then waits for a 2-second sleep.
+    const child = await launch(`
+      const end = Date.now() + 1500; while (Date.now() < end) {}
+      const c = require("node:child_process").spawn("sleep", ["2"], { stdio: "ignore" });
+      c.on("exit", (code, signal) => { console.log(JSON.stringify({ code, signal })); process.exit(0); });
+    `, WARDEN);
+    const result = await collect(child);
+    expect(result.stdout).toContain(JSON.stringify({ code: 0, signal: null }));
+    expect(result.exit).toEqual([0, null]);
+    expect(child.endedProcesses).toEqual([]);
+  }, 20_000);
+
+  it("stops the background commands that the run leaves behind, also ones that left the process group", async () => {
+    const child = await launch(`
+      const { spawn } = require("node:child_process");
+      const loop = ["-c", "while :; do sleep 1; done"];
+      // Stays in the CLI's process group (like nohup or cmd &).
+      const a = spawn("sh", loop, { stdio: "ignore" });
+      // setsid: a new session and process group.
+      const b = spawn("sh", loop, { stdio: "ignore", detached: true });
+      a.unref(); b.unref();
+      console.log("pid=" + a.pid + " pid=" + b.pid);
+      setTimeout(() => process.exit(0), 600);
+    `, WARDEN);
+    const result = await collect(child);
+    const pids = pidsOf(result.stdout);
+    strays.push(...pids);
+    expect(pids).toHaveLength(2);
+    for (const pid of pids) expect(alive(pid)).toBe(false);
+    expect(child.endedProcesses.map((entry) => [entry.pid, entry.reason]).sort())
+      .toEqual(pids.map((pid) => [pid, "run_ended"]).sort());
+    expect(child.endedProcesses.every((entry) => entry.command.includes("while :; do sleep 1; done"))).toBe(true);
+  }, 20_000);
+
+  // 守护进程化（setsid 再让父进程马上退出）：看守来不及在进程树里看到它，只能靠环境变量标记认出。
+  // Linux 从 /proc 读得到别的进程的环境；macOS 的 ps 不一定读得到，所以只在 Linux 上断言。
+  it.runIf(process.platform === "linux")("finds a daemonized process by the run's tag", async () => {
+    const child = await launch(`
+      const c = require("node:child_process").spawn("sh", ["-c", "while :; do sleep 1; done"], { stdio: "ignore", detached: true });
+      c.unref();
+      console.log("pid=" + c.pid);
+      process.exit(0);
+    `, { cpuLimitSeconds: 1, wardenPollMs: 1_000 });
+    const result = await collect(child);
+    const [pid] = pidsOf(result.stdout);
+    strays.push(pid!);
+    expect(alive(pid!)).toBe(false);
+    expect(child.endedProcesses.map((entry) => entry.pid)).toEqual([pid]);
+  }, 20_000);
+
+  it("stops the leftovers when the run is stopped, and leaves another run's processes alone", async () => {
+    const script = `
+      const c = require("node:child_process").spawn("sh", ["-c", "while :; do sleep 1; done"], { stdio: "ignore", detached: true });
+      c.unref();
+      console.log("pid=" + c.pid);
+      setInterval(() => {}, 1000);
+    `;
+    const first = await launch(script, WARDEN);
+    const second = await launch(script, WARDEN);
+    const firstResult = collect(first);
+    const secondResult = collect(second);
+    const pidOf = async (proc: LaunchedProcess): Promise<number> => {
+      let text = "";
+      proc.stdout.on("data", (chunk: Buffer | string) => { text += String(chunk); });
+      await vi.waitFor(() => expect(pidsOf(text)).toHaveLength(1), { timeout: 5_000 });
+      return pidsOf(text)[0]!;
+    };
+    const [firstPid, secondPid] = await Promise.all([pidOf(first), pidOf(second)]);
+    strays.push(firstPid, secondPid);
+    // Let the warden see both trees before the first run is stopped.
+    await delay(400);
+    first.kill("SIGTERM");
+    await firstResult;
+    expect(alive(firstPid)).toBe(false);
+    expect(alive(secondPid)).toBe(true);
+    expect(alive(process.pid)).toBe(true);
+    expect(first.endedProcesses.map((entry) => entry.pid)).toEqual([firstPid]);
+    second.kill("SIGTERM");
+    await secondResult;
+    expect(alive(secondPid)).toBe(false);
+  }, 30_000);
+});

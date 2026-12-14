@@ -25,6 +25,7 @@ export const HASHED_FILES = [
   "apps/daemon/dist/hindsight.mjs",
   "apps/daemon/dist/idle-compact.mjs",
   "apps/daemon/dist/launcher-shim.mjs",
+  "apps/daemon/dist/launcher-warden.mjs",
   "apps/daemon/dist/web/index.html",
   "apps/cli/dist/cli.mjs",
   "node_modules/better-sqlite3/build/Release/better_sqlite3.node",
