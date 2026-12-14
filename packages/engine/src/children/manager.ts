@@ -847,7 +847,9 @@ async function runItemLifecycle(
     ? workspaceSection(db, itemId, runWorkspace, role)
     : "";
   // worktree 之外的临时目录（工单 #652，run-scratch.ts）：临时产物不进工作区，核查结论不因此作废，开 PR 也不被拦。
-  const scratchDir = ensureRunScratchDir({ itemId, runId, role });
+  // 它是工作区一节的补充，和工作区一节一样：有工作区时每次启动都带（续接的会话也带，目录不变）；没有工作区时不带，
+  // 不碰工作区的执行（对话、代查）提示不变。
+  const scratchDir = codingSkill ? ensureRunScratchDir({ itemId, runId, role }) : null;
   const scratchSection = scratchDir ? scratchPromptSection(scratchDir, role) : "";
   // 启动 runtime 的请求。resume 或 fork 的会话不存在时，同一个 Run 不带 resume、不 fork、换一个提示再启动一次
   // （startFreshSession）。工具桥在第一次启动之前建好，两次启动用同一个。
