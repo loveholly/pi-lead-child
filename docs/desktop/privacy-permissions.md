@@ -316,6 +316,25 @@ LWCR = {
 
 这个修法只管需要重启服务的更新。不重启服务的更新（update kind 是 none 或 web，或者运行包版本没变，App 打开时直接跳过 desktop-install）也会换掉 App 程序。服务进程照旧跑着，后台项目记的还是旧的 cdhash。重启 Mac 或者 supervisor 自己退出以后，launchd 拉不起服务，要等用户打开 App。
 
+#### v1.19.1 重新注册早了（2026-12-14）
+
+v1.19.0 升级到 v1.19.1 时还是回滚了。系统日志（摘录，本地时间）：
+
+```
+15:14:26.983 launchd … xpcproxy exited due to OS_REASON_CODESIGNING | Launch Constraint Violation
+15:14:57.002 launchd … Requesting repair LWCR update: runs=2
+15:14:57.047 launchd … removing service: com.bytezard.plc.service        （安装程序注销）
+15:14:57.116 launchd … xpcproxy exited due to OS_REASON_CODESIGNING …     （重新注册，又被拒绝）
+15:15:27.201 launchd … Unable to get updated LWCR for (C6F6F23F-…) …      （这时旧项目才作废）
+15:15:57.418 launchd … Submit job succeeded                               （回滚时注册，启动器跑起来了）
+```
+
+安装程序看到 runs 变大，45 毫秒以后就注销、注册。修复要过一会儿才作废旧项目，新注册沿用了旧的签名要求，又被拒绝。测试 App 上是手动等了几秒再注册，所以没有遇到。
+
+修法：看到修复开始以后先等 5 秒（`APP_SERVICE_REPAIR_SETTLE_MS`），再注销、注册。注册以后还被拒绝，就再等一次修复，最多三轮。假的 SMAppService 改成修复开始 100 毫秒以后才删掉旧项目。
+
+回滚时注册的已经是启动器，后台项目记下了启动器的 cdhash。这台 Mac 再点「Try Again」就不会被拒绝。
+
 #### BundleProgram 改成不随版本变的启动器（2026-12-11）
 
 plist 的 BundleProgram 不再是 App 的程序，改成 `Contents/MacOS/service-launcher`（`desktop/native/service-launcher.c`）。它只 exec App 的程序，参数和环境原样传下去。

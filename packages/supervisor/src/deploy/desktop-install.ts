@@ -98,6 +98,14 @@ const APP_SERVICE_SPAWN_POLL_MS = 250;
 /** 被拒绝以后，等 launchd 自己再拉一次（ThrottleInterval 是 30 秒）的上限。 */
 export const APP_SERVICE_REPAIR_WAIT_MS = 45_000;
 const APP_SERVICE_REPAIR_POLL_MS = 1_000;
+/**
+ * launchd 开始修复（第二次拉起）以后，等 macOS 作废旧的后台项目，再注销、注册。v1.19.1（2026-12-14）在修复开始后
+ * 45 毫秒就重新注册，那时旧项目还在，新注册沿用了旧的签名要求，又被拒绝。v1.17.0 的日志里作废发生在修复开始后
+ * 50 到 100 毫秒。
+ */
+export const APP_SERVICE_REPAIR_SETTLE_MS = 5_000;
+/** 被拒绝、等修复、重新注册，最多做几轮。 */
+const APP_SERVICE_REFRESH_ROUNDS = 3;
 
 /** 后台服务指纹的样子：启动器的 cdhash（十六进制，SHA-1 40 位或 SHA-256 64 位），冒号，plist 的 SHA-256。 */
 export function isAppServiceFingerprint(value: string): boolean {
@@ -680,33 +688,38 @@ async function appServiceJob(deps: DesktopInstallDeps): Promise<AppServiceJob | 
 async function refreshStaleSignature(
   deps: DesktopInstallDeps, service: DesktopAppService, status: AppServiceStatus, notify: (message: string) => void,
 ): Promise<AppServiceStatus> {
-  if (status !== "enabled") return status;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  let refused: AppServiceJob | null = null;
-  for (let waited = 0; waited < APP_SERVICE_SPAWN_CHECK_MS; waited += APP_SERVICE_SPAWN_POLL_MS) {
-    const job = await appServiceJob(deps);
-    if (job?.running) return status;
-    if (job?.refusedBySignature) {
-      refused = job;
-      break;
+  for (let round = 0; round < APP_SERVICE_REFRESH_ROUNDS && status === "enabled"; round += 1) {
+    let refused: AppServiceJob | null = null;
+    for (let waited = 0; waited < APP_SERVICE_SPAWN_CHECK_MS; waited += APP_SERVICE_SPAWN_POLL_MS) {
+      const job = await appServiceJob(deps);
+      if (job?.running) return status;
+      if (job?.refusedBySignature) {
+        refused = job;
+        break;
+      }
+      await sleep(APP_SERVICE_SPAWN_POLL_MS);
     }
-    await sleep(APP_SERVICE_SPAWN_POLL_MS);
+    if (!refused) return status;
+    if (round === 0) notify(desktopInstallMessages(deps.locale).launchd.staleSignature);
+    // launchd 再拉一次（runs 变大）就是它的修复。等不到也接着注册：注册失败时，调用方照常回滚或者退回旧方式。
+    for (let waited = 0; waited < APP_SERVICE_REPAIR_WAIT_MS; waited += APP_SERVICE_REPAIR_POLL_MS) {
+      await sleep(APP_SERVICE_REPAIR_POLL_MS);
+      const job = await appServiceJob(deps);
+      if (job?.running) return status;
+      if (!job || job.runs > refused.runs) break;
+    }
+    // 修复开始了，旧项目还没作废：马上注册会沿用旧的签名要求（v1.19.1）。
+    await sleep(APP_SERVICE_REPAIR_SETTLE_MS);
+    await service.unregister();
+    for (let waited = 0; waited < APP_SERVICE_UNLOAD_WAIT_MS; waited += APP_SERVICE_UNLOAD_POLL_MS) {
+      if (!(await appServiceJob(deps))) break;
+      await sleep(APP_SERVICE_UNLOAD_POLL_MS);
+    }
+    // 下一轮先看这次注册以后服务起来没有；又被拒绝时再等一次修复。
+    status = await service.register();
   }
-  if (!refused) return status;
-  notify(desktopInstallMessages(deps.locale).launchd.staleSignature);
-  // launchd 再拉一次（runs 变大）就是它的修复。等不到也接着注册：注册失败时，调用方照常回滚或者退回旧方式。
-  for (let waited = 0; waited < APP_SERVICE_REPAIR_WAIT_MS; waited += APP_SERVICE_REPAIR_POLL_MS) {
-    await sleep(APP_SERVICE_REPAIR_POLL_MS);
-    const job = await appServiceJob(deps);
-    if (job?.running) return status;
-    if (!job || job.runs > refused.runs) break;
-  }
-  await service.unregister();
-  for (let waited = 0; waited < APP_SERVICE_UNLOAD_WAIT_MS; waited += APP_SERVICE_UNLOAD_POLL_MS) {
-    if (!(await appServiceJob(deps))) break;
-    await sleep(APP_SERVICE_UNLOAD_POLL_MS);
-  }
-  return service.register();
+  return status;
 }
 
 /** 用迁移模块接管（第 12.3–12.5 节）。迁移模块每一步的进度换成安装页的话，作为 takeover 这一步的进度发出去。 */
