@@ -422,7 +422,7 @@ describe("widening a sub-agent's grant", () => {
     const itemId = createItem(db, { title: "通道派的工单", brief: "b", createdBy: "system", purpose: "lookup" });
     const runId = createRun(db, { itemId, purpose: "lookup" });
     updateRun(db, runId, { state: "running" });
-    const { grant } = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
+    const { grant } = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
     insertRunGrant(db, { itemId, runId, grant, bound: DEFAULT_INTENT_GRANT_BOUNDS.code_review, scope: { pullRequest: PR } });
     return { itemId, runId };
   }

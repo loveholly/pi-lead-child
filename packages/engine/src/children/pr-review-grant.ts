@@ -8,6 +8,7 @@
 // 这一天以前建的评审工单（模板记录里没有 deliver）不加清单，照旧。
 import { computeRunGrant, GRANT_REVIEW_EVENTS, USER_PR_REVIEW_BOUND, type GrantReviewEvent } from "@pi-lead-child/protocol";
 import { getRunGrant, insertRunGrant, type Db } from "@pi-lead-child/store";
+import { repositoryConnection } from "@pi-lead-child/core";
 
 const PR_REF = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d{1,7})$/u;
 
@@ -53,7 +54,11 @@ export function ensurePullRequestReviewGrant(
   if (!template) return { created: false, writes: false };
   const reviewEvents = template.deliver === "post" ? template.reviewEvents : [];
   const scope = { pullRequest: template.pr, reviewEvents };
-  const { grant, dropped } = computeRunGrant({ intent: "code_review", scope, bound: USER_PR_REVIEW_BOUND, resolveLocalRepo: () => null, locale: "zh" });
+  const { grant, dropped } = computeRunGrant({
+    intent: "code_review", scope, bound: USER_PR_REVIEW_BOUND, resolveLocalRepo: () => null, locale: "zh",
+    // PR 所在的连接从随 skill 发的工具元数据取（core 的 repositoryConnection）。
+    repositoryConnection: repositoryConnection(),
+  });
   insertRunGrant(db, {
     runId: run.runId, itemId: run.itemId, grant, bound: USER_PR_REVIEW_BOUND, scope, dropped, actor: "system",
     reason: template.deliver === "post"

@@ -33,7 +33,7 @@ describe("agent task contract", () => {
   });
 
   it("describes the outcome handed back to the originator", () => {
-    const { grant } = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
+    const { grant } = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
     expect(Value.Check(AgentTaskOutcomeSchema, {
       runId: 9, itemId: 3, callback: { kind: "channel", ref: "card-3" }, status: "finished",
       result: { found: "yes", answer: "a", sources: [], checked: [], caveats: [], replyDraft: "r" },

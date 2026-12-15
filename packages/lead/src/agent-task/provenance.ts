@@ -4,7 +4,7 @@
 //   - 连接的出处（via connection，例如 CDP、Jira）：连接要在清单里，这次运行用这个工具读到过的原文里找得到 quote。
 // 没通过的出处标 verified=false，原因并进 caveats。结果交回发起方（通道），由它决定能不能代你回。
 import {
-  LOCAL_REPO_CONNECTION, GITHUB_CONNECTION,
+  LOCAL_REPO_CONNECTION,
   type AgentTaskResult, type AgentTaskSource, type ConnectionSource, type LookupSource, type RunGrant,
 } from "@pi-lead-child/protocol";
 import type { RunReadContent } from "@pi-lead-child/connections";
@@ -27,7 +27,7 @@ export interface AgentTaskVerification {
 function grantRepos(grant: RunGrant): { local: Set<string>; github: Set<string> } {
   const github = new Set<string>();
   for (const rule of grant.rules) {
-    if (rule.connection.toLowerCase() !== GITHUB_CONNECTION) continue;
+    if (rule.connection === LOCAL_REPO_CONNECTION) continue;
     for (const owner of rule.args?.owner?.oneOf ?? []) {
       for (const repo of rule.args?.repo?.oneOf ?? []) github.add(`${String(owner)}/${String(repo)}`.toLowerCase());
     }

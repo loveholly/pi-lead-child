@@ -5,7 +5,7 @@
 // 同一个连接有好几份时，按路径排序取第一份，其余记进 problems。格式不对的文件跳过，也记进 problems。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseConnectionCapabilityProfile, type ConnectionCapabilityProfile } from "@pi-lead-child/protocol";
+import { parseConnectionCapabilityProfile, repositoryConnectionOf, type ConnectionCapabilityProfile } from "@pi-lead-child/protocol";
 import { runtimeAsset } from "./config.js";
 
 export interface LoadedCapabilityProfiles {
@@ -42,4 +42,9 @@ export function loadConnectionCapabilityProfiles(root: string = runtimeAsset("ch
     }
   }
   return { profiles, problems };
+}
+
+/** 代码仓库和 PR 所在的连接名，从随 skill 发的工具元数据取（protocol 的 repositoryConnectionOf）。没有时为 null。 */
+export function repositoryConnection(root?: string): string | null {
+  return repositoryConnectionOf(loadConnectionCapabilityProfiles(root).profiles);
 }

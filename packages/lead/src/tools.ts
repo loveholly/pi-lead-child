@@ -2297,7 +2297,8 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
         // PR 评审模板（templates/pr-review.ts）：brief 由系统写，workdir 缺省用登记过的那个仓库。
         const origin = turnOriginOf(deps);
         const template = params.template === "pr_review"
-          ? prReviewTemplate(db, params, origin.external, origin.external ? handbookApproveAuthority(db, origin.externalEvents ?? []) : null)
+          ? prReviewTemplate(db, params, origin.external, origin.external && params.pr_review
+            ? handbookApproveAuthority(db, origin.externalEvents ?? [], parsePullRequestRef(params.pr_review.pr)) : null)
           : null;
         // 结构化验收标准（工单 05，spec 5.1）：普通工单由 Lead 写，PR 评审模板由系统抄用户的原话。先校验，不合规时不建单。
         if (template && params.acceptance_criteria !== undefined) {

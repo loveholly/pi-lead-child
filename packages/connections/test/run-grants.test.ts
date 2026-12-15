@@ -65,7 +65,7 @@ const LOCAL = (): GrantLocalRepo => ({ name: "x", root: repoRoot, github: "Acme/
 function grantedRun(intent: GrantIntent, scope: GrantScope): { itemId: number; runId: number } {
   const itemId = createItem(db, { title: "通道的工单", brief: "b", createdBy: "system", purpose: "lookup" });
   const runId = createRun(db, { itemId, purpose: "lookup" });
-  const { grant, dropped } = computeRunGrant({ intent, scope, resolveLocalRepo: (name) => name === "x" ? LOCAL() : null });
+  const { grant, dropped } = computeRunGrant({ repositoryConnection: "github", intent, scope, resolveLocalRepo: (name) => name === "x" ? LOCAL() : null });
   insertRunGrant(db, { itemId, runId, grant, bound: DEFAULT_INTENT_GRANT_BOUNDS[intent], scope, dropped });
   return { itemId, runId };
 }

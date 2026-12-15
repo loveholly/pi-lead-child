@@ -37,6 +37,24 @@ function eventCeiling(db: Db, seq: number): Record<string, unknown> | null {
   }
 }
 
+/** 代码从这条消息的原话里认出的 PR（消息事件的 objects）里有没有这一个。owner 和 repo 不分大小写。 */
+function eventNamesPullRequest(db: Db, seq: number, pr: { owner: string; repo: string; number: number }): boolean {
+  const row = db.prepare("SELECT payload FROM events WHERE seq = ?").get(seq) as { payload: string } | undefined;
+  if (!row) return false;
+  let objects: unknown;
+  try {
+    objects = (JSON.parse(row.payload) as { objects?: unknown }).objects;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(objects)) return false;
+  const same = (a: unknown, b: string) => typeof a === "string" && a.toLowerCase() === b.toLowerCase();
+  return objects.some((entry) => {
+    const object = entry as { kind?: unknown; owner?: unknown; repo?: unknown; number?: unknown } | null;
+    return object?.kind === "pull_request" && same(object.owner, pr.owner) && same(object.repo, pr.repo) && object.number === pr.number;
+  });
+}
+
 /** 这几条消息事件按交接说明能不能建这张工单。没有一条带交接说明的结论时不管（allowed）。 */
 export function handbookAllowsTicket(
   db: Db, eventSeqs: readonly number[], ticket: { review: boolean },
@@ -58,11 +76,16 @@ export function handbookAllowsTicket(
  * 有「批准 PR」的能力（已经按对方的上限压过），并且这一句本身是「放手」，或者它的例外是「放手」（缺省的「同事请我 approve PR，
  * CI 过了、评论都解决了」）而做法没有被对方的上限或底线压低。例外里的条件（CI、评论、head）这里不核对：评审 agent 提交以前用
  * skill plc-pr-review 的校验脚本核对，不满足就降成 COMMENT。没有授权时为 null。
+ * 授权只给消息里说的那个 PR：代码从原话里认出的对象（消息事件的 objects）里要有要评审的 pr。消息里认不出 PR，或者认出的
+ * 是别的 PR 时，这条消息不算授权（APPROVE 照旧去掉，评审只能 COMMENT）。
  */
-export function handbookApproveAuthority(db: Db, eventSeqs: readonly number[]): { situation: string; exception: string | null } | null {
+export function handbookApproveAuthority(
+  db: Db, eventSeqs: readonly number[], pr: { owner: string; repo: string; number: number },
+): { situation: string; exception: string | null } | null {
   for (const seq of eventSeqs) {
     const ceiling = eventCeiling(db, seq);
     if (!ceiling) continue;
+    if (!eventNamesPullRequest(db, seq, pr)) continue;
     const abilities = Array.isArray(ceiling.abilities) ? ceiling.abilities : [];
     if (!abilities.includes("approve")) continue;
     const situation = ceiling.situation as { text?: unknown };

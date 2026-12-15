@@ -77,3 +77,15 @@ export function declaredToolCapabilities(profile: ConnectionCapabilityProfile | 
   if (!profile || !Object.hasOwn(profile.tools, tool)) return [];
   return profile.tools[tool] ?? [];
 }
+
+/**
+ * 代码仓库和 PR 所在的连接：工具元数据的 target 同时认 owner、repo 和 number（一个 PR 或 MR）的那一份。
+ * 正好一份时是它的连接名；没有或者不止一份时为 null（调用方不能授权仓库和 PR，GrantError 会说明）。
+ */
+export function repositoryConnectionOf(profiles: readonly ConnectionCapabilityProfile[]): string | null {
+  const found = profiles.filter((profile) => {
+    const parts = new Set<string>(Object.values(profile.target));
+    return CAPABILITY_TARGET_PARTS.every((part) => parts.has(part));
+  });
+  return found.length === 1 ? found[0]!.connection : null;
+}

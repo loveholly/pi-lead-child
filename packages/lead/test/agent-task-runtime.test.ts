@@ -56,7 +56,7 @@ async function hub(): Promise<ConnectionHub> {
 function grantedRun(intent: GrantIntent, scope: GrantScope): { itemId: number; runId: number } {
   const itemId = createItem(db, { title: "通道派的工单", brief: "b", createdBy: "system", purpose: "lookup" });
   const runId = createRun(db, { itemId, purpose: "lookup" });
-  const { grant } = computeRunGrant({
+  const { grant } = computeRunGrant({ repositoryConnection: "github",
     intent, scope, resolveLocalRepo: (name) => (name === "x" ? { name: "x", root: repoRoot, github: "Acme/x" } : null),
   });
   insertRunGrant(db, { itemId, runId, grant, bound: DEFAULT_INTENT_GRANT_BOUNDS[intent], scope });
@@ -155,7 +155,7 @@ describe("the agent task runtime", () => {
     // GitHub 的文件带上行号，和读取记录的行号一样（2026-11-02：子 agent 自己数行常数错）。
     expect(results[3]).toMatchObject({ name: "call_connection_tool", failed: false, text: expect.stringContaining("     1\\texport const limit = 10;") });
     expect(results[4]!.text).toContain("禁止名单");
-    expect(results[5]!.text).toContain("清单里没有这个写操作");
+    expect(results[5]!.text).toContain("清单里没有放行它的规则");
     expect(gh.calls.map((entry) => entry.tool)).toEqual(["get_file_contents"]);
     expect(listRunToolCalls(db, runId).map((entry) => `${entry.connection}.${entry.tool}:${entry.decision}`)).toEqual([
       "github.get_file_contents:allowed", "local.read_file:refused", "github.merge_pull_request:refused",
@@ -313,7 +313,7 @@ describe("the agent task runtime", () => {
 });
 
 describe("checking the sources of a result against what the run read", () => {
-  const grant = computeRunGrant({
+  const grant = computeRunGrant({ repositoryConnection: "github",
     intent: "knowledge", scope: { repos: ["Acme/x"], connections: ["cdp"] }, resolveLocalRepo: () => null,
   }).grant;
   const reads = {

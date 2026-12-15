@@ -18,7 +18,7 @@ const lifecycle = (db: Db) => db.prepare(
 const NEW_TABLES = ["run_grant_changes", "run_grants", "run_tool_calls"];
 
 const PR = { owner: "Acme", repo: "x", number: 101 };
-const reviewGrant = () => computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
+const reviewGrant = () => computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
 
 function seedRun(db: Db): { itemId: number; runId: number } {
   const itemId = createItem(db, { title: "代查", brief: "b", createdBy: "system", purpose: "lookup" });

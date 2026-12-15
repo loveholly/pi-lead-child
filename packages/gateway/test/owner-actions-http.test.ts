@@ -255,7 +255,7 @@ describe("every owner action records an event", () => {
       const pr = { owner: "Acme", repo: "x", number: 101 };
       insertRunGrant(db, {
         itemId: channelTicket, runId: grantedRun, bound: DEFAULT_INTENT_GRANT_BOUNDS.code_review, scope: { pullRequest: pr },
-        ...computeRunGrant({ intent: "code_review", scope: { pullRequest: pr }, resolveLocalRepo: () => null }),
+        ...computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: pr }, resolveLocalRepo: () => null }),
       });
       await ok("POST", `/v1/tickets/${channelTicket}/actions/widen_grant`, { input: { scope: { pullRequest: pr, reviewEvents: ["APPROVE"] } } });
       expect(getRunGrant(db, grantedRun)?.revision).toBe(2);

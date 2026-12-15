@@ -257,7 +257,7 @@ describe("approvals of a run that an external message started, through the daemo
     const review = createItem(db, { title: "评审 acme/x#12", brief: "b", createdBy: "lead" });
     const reviewRun = createRun(db, { itemId: review });
     const scope = { pullRequest: { owner: "acme", repo: "x", number: 12 }, reviewEvents: [] };
-    const { grant, dropped } = computeRunGrant({ intent: "code_review", scope, bound: USER_PR_REVIEW_BOUND, resolveLocalRepo: () => null, locale: "zh" });
+    const { grant, dropped } = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope, bound: USER_PR_REVIEW_BOUND, resolveLocalRepo: () => null, locale: "zh" });
     insertRunGrant(db, { runId: reviewRun, itemId: review, grant, bound: USER_PR_REVIEW_BOUND, scope, dropped, actor: "system" });
 
     const onCard = requestApproval(external, externalRun, "在 PR 上回复 Ethan").approvalId!;

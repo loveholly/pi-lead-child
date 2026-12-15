@@ -32,8 +32,6 @@ const Literals = <T extends readonly string[]>(values: T) =>
 
 // ── 连接的名字 ──────────────────────────────────────────────────────────────────────
 
-/** GitHub 连接的 key（connections 的目录）。 */
-export const GITHUB_CONNECTION = "github";
 /** 连接中心自带的本地仓库读取（packages/connections 的 local-repo.ts）。只读，路径由代码检查。 */
 export const LOCAL_REPO_CONNECTION = "local";
 /** CDP（客户数据平台）。它是一个自定义的远程 MCP，连接中心按服务器地址认出它，给它这个别名（C5）。 */
@@ -134,7 +132,7 @@ export const GRANT_HARD_FLOORS = [
 
 // ── 范围（Lead 选的，或者用户放宽时给的） ──────────────────────────────────────────────
 
-const GITHUB_REPO = "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$";
+const REPOSITORY_NAME = "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$";
 
 export const GrantPullRequestSchema = StrictObject({
   owner: Type.String({ minLength: 1, maxLength: 100 }),
@@ -152,7 +150,7 @@ export type GrantPullRequest = Static<typeof GrantPullRequestSchema>;
  *   connections      要只读的其他连接（例如 cdp、atlassian）。
  */
 const scopeProperties = <E extends readonly string[]>(events: E) => ({
-  repos: Type.Optional(Type.Array(Type.String({ pattern: GITHUB_REPO, maxLength: 140 }), { maxItems: 8 })),
+  repos: Type.Optional(Type.Array(Type.String({ pattern: REPOSITORY_NAME, maxLength: 140 }), { maxItems: 8 })),
   localRepos: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 8 })),
   pullRequest: Type.Optional(GrantPullRequestSchema),
   reviewEvents: Type.Optional(Type.Array(Literals(events), { maxItems: events.length })),
@@ -255,11 +253,11 @@ function eventsLabel(events: readonly GrantReviewEvent[], locale: Locale): strin
   return events.map((event) => event === "APPROVE" ? m.approve : event === "REQUEST_CHANGES" ? m.requestChanges : m.comment).join(m.eventSeparator);
 }
 
-/** GitHub 仓库的只读规则。 */
-export function githubReadRule(name: string, locale: Locale = "zh"): RunGrantRule {
+/** 代码仓库（owner/name）的只读规则。connection 是仓库所在的连接（工具元数据里声明了 PR 对象的那个，core 的 repositoryConnection）。 */
+export function repositoryReadRule(connection: string, name: string, locale: Locale = "zh"): RunGrantRule {
   const { owner, repo } = splitRepo(name);
   return {
-    id: `read:github:${lower(name)}`, connection: GITHUB_CONNECTION, tools: "read",
+    id: `read:${lower(connection)}:${lower(name)}`, connection, tools: "read",
     args: { owner: { oneOf: [owner] }, repo: { oneOf: [repo] } },
     label: runGrantMessages(locale).readOnly(name),
   };
@@ -273,10 +271,11 @@ export const REVIEW_EVENT_CAPABILITY: Readonly<Record<GrantReviewEvent, GrantCap
 /**
  * 在一个 PR 上发 review 的规则：一条能力规则，授予结论对应的能力，对象是这个 PR。放行哪些工具、参数是什么值，
  * 由连接的工具元数据决定（数据文件，connection-capabilities.ts）：授予了「批准」，元数据里批准用到的工具都放行。
- * 「什么时候能批准」由评审 agent 的 skill 和校验脚本判断。connection 缺省是范围里 PR 所在的连接（GrantScope 的 PR 按 GitHub 的格式写）。
+ * 「什么时候能批准」由评审 agent 的 skill 和校验脚本判断。connection 是 PR 所在的连接，由调用方从工具元数据取（core 的
+ * repositoryConnection），这里不写任何连接的名字。
  */
 export function pullRequestReviewRules(
-  pr: GrantPullRequest, events: readonly GrantReviewEvent[], locale: Locale = "zh", connection: string = GITHUB_CONNECTION,
+  connection: string, pr: GrantPullRequest, events: readonly GrantReviewEvent[], locale: Locale = "zh",
 ): RunGrantRule[] {
   if (!events.length) return [];
   const name = `${pr.owner}/${pr.repo}#${pr.number}`;
@@ -302,17 +301,31 @@ export function connectionReadRule(connection: string, locale: Locale = "zh"): R
   return { id: `read:${lower(connection)}`, connection, tools: "read", label: runGrantMessages(locale).readOnly(connection) };
 }
 
-/** 一份已经核对过的范围生成的规则。重复的规则（同一个 id）只留一条。 */
+/** 有仓库或 PR 要授权、调用方却没给仓库所在的连接时抛错。 */
+function requireRepositoryConnection(connection: string | null | undefined): string {
+  if (!connection) {
+    throw new GrantError("没有代码仓库所在的连接：工具元数据里没有声明 PR 对象的连接（skill 的 connections/*.json），不能授权仓库或 PR");
+  }
+  return connection;
+}
+
+/**
+ * 一份已经核对过的范围生成的规则。重复的规则（同一个 id）只留一条。
+ * repositoryConnection 是仓库和 PR 所在的连接（core 的 repositoryConnection 从工具元数据取）；有仓库或 PR 时必须给。
+ */
 export function grantRulesForScope(scope: {
   repos: readonly string[];
   localRepos: readonly GrantLocalRepo[];
   pullRequest: GrantPullRequest | null;
   reviewEvents: readonly GrantReviewEvent[];
   connections: readonly string[];
+  repositoryConnection?: string | null;
 }, locale: Locale = "zh"): RunGrantRule[] {
+  const repoConnection = scope.repos.length || (scope.pullRequest && scope.reviewEvents.length)
+    ? requireRepositoryConnection(scope.repositoryConnection) : "";
   const rules = [
-    ...scope.repos.map((name) => githubReadRule(name, locale)),
-    ...(scope.pullRequest ? pullRequestReviewRules(scope.pullRequest, scope.reviewEvents, locale) : []),
+    ...scope.repos.map((name) => repositoryReadRule(repoConnection, name, locale)),
+    ...(scope.pullRequest ? pullRequestReviewRules(repoConnection, scope.pullRequest, scope.reviewEvents, locale) : []),
     ...scope.localRepos.map((entry) => localReadRule(entry.name, locale)),
     ...scope.connections.map((connection) => connectionReadRule(connection, locale)),
   ];
@@ -340,6 +353,8 @@ export function computeRunGrant(input: {
   resolveLocalRepo: (name: string) => GrantLocalRepo | null;
   // 规则的 label 用的语言，缺省 zh。
   locale?: Locale;
+  // 仓库和 PR 所在的连接（core 的 repositoryConnection 从工具元数据取）。有仓库或 PR 时必须给。
+  repositoryConnection?: string | null;
 }): ComputedRunGrant {
   if (!(GRANT_INTENTS as readonly string[]).includes(input.intent)) throw new GrantError(`不认识的意图：${String(input.intent)}`);
   if (!Value.Check(GrantScopeSchema, input.scope)) {
@@ -416,22 +431,31 @@ export function computeRunGrant(input: {
     grant: {
       version: 1,
       intent: input.intent,
-      rules: grantRulesForScope({ repos, localRepos, pullRequest, reviewEvents, connections }, input.locale),
+      rules: grantRulesForScope({ repos, localRepos, pullRequest, reviewEvents, connections, repositoryConnection: input.repositoryConnection }, input.locale),
       localRepos,
     },
     dropped,
   };
 }
 
+/** 清单里已有的仓库所在的连接：能力规则的连接，或者只读规则里按 owner、repo 定仓库的那个连接。没有时为 null。 */
+function grantRepositoryConnection(grant: RunGrant): string | null {
+  const rule = grant.rules.find((entry) => entry.tools === "declared" && entry.target)
+    ?? grant.rules.find((entry) => entry.connection !== LOCAL_REPO_CONNECTION && entry.args?.owner && entry.args?.repo);
+  return rule?.connection ?? null;
+}
+
 /**
  * 用户放宽：把范围生成的规则加进清单（不受意图的上限限制）。已经有的规则不重复加。
  * 返回新清单和这次真正加上的规则（撤销时按它们的 id 删掉）。
+ * repositoryConnection 不给时用清单里已有的仓库所在的连接。
  */
 export function widenRunGrant(
   grant: RunGrant,
   scope: GrantScope,
   resolveLocalRepo: (name: string) => GrantLocalRepo | null,
   locale: Locale = "zh",
+  repositoryConnection?: string | null,
 ): { grant: RunGrant; added: RunGrantRule[]; addedLocalRepos: GrantLocalRepo[]; unresolved: string[] } {
   if (!Value.Check(GrantScopeSchema, scope)) throw new GrantError("范围的格式不对");
   if (scope.reviewEvents?.length && !scope.pullRequest) throw new GrantError("要给 review 结论，必须同时给 pullRequest");
@@ -456,6 +480,7 @@ export function widenRunGrant(
     pullRequest: scope.pullRequest ?? null,
     reviewEvents: scope.reviewEvents ?? [],
     connections: scope.connections ?? [],
+    repositoryConnection: repositoryConnection ?? grantRepositoryConnection(grant),
   }, locale);
   const added = candidates.filter((rule) => !grant.rules.some((existing) => existing.id === rule.id));
   return {

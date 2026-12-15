@@ -15,6 +15,7 @@ import {
   handbookAllowsTicket, handbookApproveAuthority, handbookGuardExtension, RULE_CHANGE_MEMORY_REFUSAL,
 } from "../src/handbook-guard.js";
 import { createLeadTools, type LeadDeps } from "../src/tools.js";
+import { findPullRequestRef } from "../src/templates/pr-review.js";
 import type { LeadTurnOrigin } from "../src/turn-origin.js";
 
 let db: Db;
@@ -45,6 +46,8 @@ function hub(): ChannelHub {
     } }),
     lookupCandidates: () => [{ repo: "acme/orders", root: "/work/orders", github: { owner: "acme", repo: "orders" } }],
     lead: { dispatcher, available: () => true }, audit: { rate: 0 },
+    // 和 daemon 一样，用 PR 引用的语法从原话里认出 PR（消息事件的 objects）。
+    pullRequestOf: (text) => findPullRequestRef(text),
   });
   dispatcher.hub = instance;
   hubs.push(instance);
@@ -131,7 +134,7 @@ describe("an approve request from someone's message, under the handbook's except
     profile: capabilityProfileFor(loadConnectionCapabilityProfiles().profiles, ["github"]),
   };
 
-  async function reviewFromMessage(origin: LeadTurnOrigin): Promise<{ itemId: number; runId: number }> {
+  async function reviewFromMessage(origin: LeadTurnOrigin, pr = "Acme/agent-app#101"): Promise<{ itemId: number; runId: number }> {
     const dir = tempDir("plc-handbook-approve-");
     const repo = tempDir("plc-handbook-approve-repo-");
     const project = createProject(db, { name: "agent", createdBy: "user" });
@@ -140,7 +143,7 @@ describe("an approve request from someone's message, under the handbook's except
     const createTask = createLeadTools(deps).find((tool: { name: string }) => tool.name === "create_task") as any;
     const result = await createTask.execute("c", {
       title: "PR #101 复核后 approve", brief: "", template: "pr_review", review_events: ["COMMENT", "APPROVE"],
-      pr_review: { pr: "Acme/agent-app#101", focus: "没有阻塞就 approve", acceptance: "" },
+      pr_review: { pr, focus: "没有阻塞就 approve", acceptance: "" },
     });
     const itemId = Number(/#(\d+)/.exec(result.content[0].text)![1]);
     const runtime: AgentRuntime = {
@@ -158,14 +161,30 @@ describe("an approve request from someone's message, under the handbook's except
     return { itemId, runId: run.id };
   }
 
-  it("finds the exception on the approve sentence, and nothing on the review sentence", async () => {
+  it("finds the exception on the approve sentence for the PR the message names, and nothing on the review sentence", async () => {
     const channels = hub();
     const approve = await messageEvent(channels, PR_TEXT);
-    expect(handbookApproveAuthority(db, [approve])).toEqual({
+    expect(handbookApproveAuthority(db, [approve], { owner: "acme", repo: "Agent-App", number: 101 })).toEqual({
       situation: "有人请我审批 Jira 工单、PR 或发版工单", exception: "同事请我 approve PR，CI 过了、评论都解决了",
     });
     const review = await messageEvent(channels, "帮我看下这个 PR https://github.com/acme/orders/pull/12");
-    expect(handbookApproveAuthority(db, [review])).toBeNull();
+    expect(handbookApproveAuthority(db, [review], { owner: "acme", repo: "orders", number: 12 })).toBeNull();
+  });
+
+  // 第 3 轮返工（2026-12-15）：授权只给消息里说的那个 PR。消息请批 PR A，评审的是 PR B，或者消息里认不出 PR，都不放行 APPROVE。
+  it("does not carry the approval over to another PR, or to a message that names no PR", async () => {
+    const channels = hub();
+    const approveA = await messageEvent(channels, PR_TEXT);
+    expect(handbookApproveAuthority(db, [approveA], { owner: "Acme", repo: "agent-app", number: 102 })).toBeNull();
+    expect(handbookApproveAuthority(db, [approveA], { owner: "Acme", repo: "other-app", number: 101 })).toBeNull();
+    const noPr = await messageEvent(channels, "麻烦 approve 一下我那个改动，CI 过了，评论都改完了");
+    expect(handbookApproveAuthority(db, [noPr], { owner: "Acme", repo: "agent-app", number: 101 })).toBeNull();
+    // 走到派活：评审对象是 PR B，评审 Run 的授权里没有 approve，提交 APPROVE 被拒。
+    const { runId } = await reviewFromMessage(externalTurn([approveA]), "Acme/agent-app#102");
+    const grant = getRunGrant(db, runId)!.grant;
+    expect(grant.rules.find((rule) => rule.tools === "declared")?.capabilities).toEqual(["review_comment"]);
+    expect(checkGrantCall(grant, { ...approveCall, facts: { ...approveCall.facts, pullNumber: 102 } }))
+      .toMatchObject({ ok: false, reason: expect.stringContaining("要用能力 approve") });
   });
 
   it("gives the review run APPROVE, and the review agent can submit it once the skill's checks pass", async () => {

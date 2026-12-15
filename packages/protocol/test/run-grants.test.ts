@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   capabilityProfileFor, checkGrantCall, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, GRANT_CAPABILITIES, GRANT_REVIEW_EVENTS,
-  GrantError, grantRuleCoversTool, grantRuleToolHint, isRunGrant, parseConnectionCapabilityProfile, pullRequestReviewRules,
+  GrantError, grantRuleCoversTool, repositoryConnectionOf, grantRuleToolHint, isRunGrant, parseConnectionCapabilityProfile, pullRequestReviewRules,
   REVIEW_EVENT_CAPABILITY, USER_PR_REVIEW_BOUND, widenRunGrant, withoutGrantRules, type ConnectionCapabilityProfile, type GrantLocalRepo,
   type RunGrant,
 } from "../src/index.ts";
@@ -24,7 +24,7 @@ const githubCall = (tool: string, facts: Record<string, unknown>, readOnly = fal
 
 describe("computeRunGrant: the upper bound by intent ∩ the scope Lead picked", () => {
   it("gives a code review read access to the PR's repo and COMMENT on that PR only", () => {
-    const { grant, dropped } = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo });
+    const { grant, dropped } = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo });
     expect(isRunGrant(grant)).toBe(true);
     expect(dropped).toEqual([]);
     expect(grant.rules.map((rule) => rule.label)).toEqual([
@@ -39,7 +39,7 @@ describe("computeRunGrant: the upper bound by intent ∩ the scope Lead picked",
   });
 
   it("drops what Lead asks beyond the bound and says what it dropped", () => {
-    const { grant, dropped } = computeRunGrant({
+    const { grant, dropped } = computeRunGrant({ repositoryConnection: "github",
       intent: "code_review",
       scope: { pullRequest: PR, repos: ["Acme/x", "Acme/secrets"], reviewEvents: ["COMMENT", "APPROVE"], connections: ["cdp"], localRepos: ["pi-lead-child", "x"] },
       resolveLocalRepo,
@@ -55,18 +55,18 @@ describe("computeRunGrant: the upper bound by intent ∩ the scope Lead picked",
   });
 
   it("lets Lead narrow an approve request down to COMMENT", () => {
-    const wide = computeRunGrant({ intent: "approve", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
+    const wide = computeRunGrant({ repositoryConnection: "github", intent: "approve", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
     expect(wide.rules.map((rule) => rule.label)).toContain("只在 Acme/x#101 上发 COMMENT，可以 APPROVE");
-    const narrow = computeRunGrant({ intent: "approve", scope: { pullRequest: PR, reviewEvents: ["COMMENT"] }, resolveLocalRepo }).grant;
+    const narrow = computeRunGrant({ repositoryConnection: "github", intent: "approve", scope: { pullRequest: PR, reviewEvents: ["COMMENT"] }, resolveLocalRepo }).grant;
     expect(narrow.rules.map((rule) => rule.label)).toContain("只在 Acme/x#101 上发 COMMENT");
   });
 
   it("requires a PR for the review intents", () => {
-    expect(() => computeRunGrant({ intent: "approve", scope: {}, resolveLocalRepo })).toThrow(GrantError);
+    expect(() => computeRunGrant({ repositoryConnection: "github", intent: "approve", scope: {}, resolveLocalRepo })).toThrow(GrantError);
   });
 
   it("gives a knowledge question the repos Lead picked, CDP read, and nothing to write", () => {
-    const { grant, dropped } = computeRunGrant({
+    const { grant, dropped } = computeRunGrant({ repositoryConnection: "github",
       intent: "knowledge",
       scope: { repos: ["Acme/a", "Acme/b"], localRepos: ["pi-lead-child", "nope"], pullRequest: PR },
       resolveLocalRepo,
@@ -81,14 +81,14 @@ describe("computeRunGrant: the upper bound by intent ∩ the scope Lead picked",
   });
 
   it("caps the number of repos", () => {
-    const { dropped } = computeRunGrant({
+    const { dropped } = computeRunGrant({ repositoryConnection: "github",
       intent: "progress", scope: { repos: ["o/a", "o/b", "o/c", "o/d", "o/e"] }, resolveLocalRepo,
     });
     expect(dropped).toEqual(["最多读 4 个 GitHub 仓库，丢掉了 o/e"]);
   });
 
   it("uses a bound the channel passes instead of the default table", () => {
-    const { grant } = computeRunGrant({
+    const { grant } = computeRunGrant({ repositoryConnection: "github",
       intent: "approve", scope: { pullRequest: PR },
       bound: { ...DEFAULT_INTENT_GRANT_BOUNDS.approve, reviewEvents: ["COMMENT"] },
       resolveLocalRepo,
@@ -105,13 +105,13 @@ describe("a review the user asked for", () => {
   });
 
   it("may request changes on that PR; a review someone outside asked for still may not", () => {
-    const own = computeRunGrant({
+    const own = computeRunGrant({ repositoryConnection: "github",
       intent: "code_review", scope: { pullRequest: PR, reviewEvents: ["COMMENT", "REQUEST_CHANGES"] }, bound: USER_PR_REVIEW_BOUND, resolveLocalRepo,
     });
     expect(own.dropped).toEqual([]);
     expect(checkGrantCall(own.grant, requestChanges).ok).toBe(true);
     expect(checkGrantCall(own.grant, { ...requestChanges, facts: { ...requestChanges.facts, pullNumber: 102 } }).ok).toBe(false);
-    const outside = computeRunGrant({
+    const outside = computeRunGrant({ repositoryConnection: "github",
       intent: "code_review", scope: { pullRequest: PR, reviewEvents: ["COMMENT", "REQUEST_CHANGES"] }, resolveLocalRepo,
     });
     expect(outside.dropped).toContain("这个意图不能发 REQUEST_CHANGES");
@@ -122,7 +122,7 @@ describe("a review the user asked for", () => {
 });
 
 describe("checkGrantCall: every call is checked against the grant's arguments", () => {
-  const review = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR, localRepos: ["x"] }, resolveLocalRepo }).grant;
+  const review = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR, localRepos: ["x"] }, resolveLocalRepo }).grant;
 
   it("allows reads of the granted repo, case-insensitively", () => {
     expect(checkGrantCall(review, githubCall("get_file_contents", { owner: "acme", repo: "X", path: "a.ts" }, true)).ok).toBe(true);
@@ -162,7 +162,7 @@ describe("checkGrantCall: every call is checked against the grant's arguments", 
   });
 
   it("matches a connection by its alias", () => {
-    const knowledge = computeRunGrant({ intent: "knowledge", scope: { connections: ["cdp"] }, resolveLocalRepo }).grant;
+    const knowledge = computeRunGrant({ repositoryConnection: "github", intent: "knowledge", scope: { connections: ["cdp"] }, resolveLocalRepo }).grant;
     expect(checkGrantCall(knowledge, { connection: "custom-3", aliases: ["cdp"], tool: "search_audiences", readOnly: true, facts: {} }).ok).toBe(true);
     expect(checkGrantCall(knowledge, { connection: "custom-3", tool: "search_audiences", readOnly: true, facts: {} }))
       .toEqual({ ok: false, reason: "清单里没有 custom-3 这个连接" });
@@ -175,7 +175,7 @@ describe("checkGrantCall: every call is checked against the grant's arguments", 
 });
 
 describe("widening by the user and undoing it", () => {
-  const review = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
+  const review = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
 
   it("adds APPROVE on the PR beyond the intent's bound, and only the rules that are new", () => {
     const widened = widenRunGrant(review, { pullRequest: PR, reviewEvents: ["COMMENT", "APPROVE"] }, resolveLocalRepo);
@@ -209,8 +209,8 @@ describe("widening by the user and undoing it", () => {
 // 工具和参数来自连接声明的工具元数据（connection-capabilities.ts）；检查的代码不认识工具名。
 describe("capabilities: what a grant gives and what the connection's tools declare", () => {
   const base = { owner: "Acme", repo: "x", pullNumber: 101 };
-  const approveGrant = computeRunGrant({ intent: "approve", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
-  const commentGrant = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
+  const approveGrant = computeRunGrant({ repositoryConnection: "github", intent: "approve", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
+  const commentGrant = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
 
   it("lets an approve grant use every tool approving needs: pending review, replies, resolving threads, APPROVE", () => {
     for (const facts of [
@@ -284,7 +284,7 @@ describe("capabilities: what a grant gives and what the connection's tools decla
     expect(capabilityProfileFor([GITHUB, forge], ["custom-9", "ACME-forge"])).toBe(forge);
     const grant: RunGrant = {
       version: 1, intent: "approve", localRepos: [],
-      rules: pullRequestReviewRules({ owner: "team", repo: "app", number: 7 }, ["COMMENT", "APPROVE"], "zh", "acme-forge"),
+      rules: pullRequestReviewRules("acme-forge", { owner: "team", repo: "app", number: 7 }, ["COMMENT", "APPROVE"], "zh"),
     };
     const call = (tool: string, facts: Record<string, unknown>) => ({ connection: "acme-forge", tool, readOnly: false, facts, profile: forge });
     const mr = { namespace: "team", project: "app", mr_iid: 7 };
@@ -293,8 +293,23 @@ describe("capabilities: what a grant gives and what the connection's tools decla
     expect(checkGrantCall(grant, call("discussion_resolve", { ...mr, resolved: false })).ok).toBe(false);
     expect(checkGrantCall(grant, call("merge_request_approve", { ...mr, mr_iid: 8 })).ok).toBe(false);
     expect(checkGrantCall(grant, call("merge_request_merge", mr)).ok).toBe(false);
-    const commentOnly: RunGrant = { ...grant, rules: pullRequestReviewRules({ owner: "team", repo: "app", number: 7 }, ["COMMENT"], "zh", "acme-forge") };
+    const commentOnly: RunGrant = { ...grant, rules: pullRequestReviewRules("acme-forge", { owner: "team", repo: "app", number: 7 }, ["COMMENT"], "zh") };
     expect((checkGrantCall(commentOnly, call("merge_request_approve", mr)) as { reason: string }).reason).toContain("要用能力 approve");
+  });
+
+  // protocol 不写任何连接的名字：仓库和 PR 所在的连接由调用方从工具元数据取（core 的 repositoryConnection）。
+  it("takes the repository connection from the metadata, and refuses to grant a PR without one", () => {
+    const forge = parseConnectionCapabilityProfile({ connection: "acme-forge", target: { ns: "owner", project: "repo", iid: "number" }, tools: {} });
+    const chat = parseConnectionCapabilityProfile({ connection: "acme-chat", target: { channel: "repo" }, tools: {} });
+    expect(repositoryConnectionOf([chat, forge])).toBe("acme-forge");
+    expect(repositoryConnectionOf([chat])).toBeNull();
+    expect(repositoryConnectionOf([GITHUB, forge])).toBeNull();
+    expect(repositoryConnectionOf([GITHUB])).toBe("github");
+    expect(() => computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo })).toThrow(GrantError);
+    const { grant } = computeRunGrant({ repositoryConnection: "acme-forge", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo });
+    expect(grant.rules.map((rule) => [rule.id, rule.connection])).toEqual([
+      ["read:acme-forge:acme/x", "acme-forge"], ["review:acme/x#101:comment", "acme-forge"],
+    ]);
   });
 
   it("rejects metadata files in the wrong shape", () => {
