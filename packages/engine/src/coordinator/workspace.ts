@@ -15,7 +15,7 @@ import {
 } from "@pi-lead-child/store";
 import { repositoryIdentity, warmRepositoryIdentity } from "./project-resolver.js";
 import {
-  chooseWorktreeBase, chooseWorktreeBaseAsync, originDefaultBranchAsync, recordWorktreeBase, workspaceTarget, type WorktreeBase,
+  chooseWorktreeBase, chooseWorktreeBaseAsync, fetchOrigin, originDefaultBranchAsync, recordWorktreeBase, workspaceTarget, type WorktreeBase,
 } from "./workspace-remote.js";
 import { workspaceContentHash } from "./workspace-integrity.js";
 import { readPullRequestStateWithGh, workspacePullRequestUrl, type PullRequestStateReader } from "./pull-request-state.js";
@@ -946,6 +946,7 @@ async function pullRequestVerdict(
  * 普通合并在本地也看不出来。所以先比 origin 的默认分支（daemon 每次执行前 fetch 过），再比用户 checkout 的 HEAD，
  * 每个目标先看祖先关系，再用 `git merge-tree --write-tree` 试合并：合并结果的 tree 和目标的 tree 一样，
  * 说明分支没有目标里还没有的改动。squash 合并以后分支又加了提交时，合并结果多了这些改动，不算已合并。
+ * 合并以后目标又改了同一行时，和目标现在的样子试合并会冲突：再看目标上 merge-base 以后的提交（landedEarlier，#699）。
  * 冲突、没有共同历史、git 太旧等任何错误都按「没合并」处理：出错永远不会导致删除。
  */
 // targets：要比的分支（名字给人看，ref 给 git）。交付视图传工作区的目标分支（workspaceTarget，#655）；
@@ -968,10 +969,49 @@ export async function contentMergedInto(
       ]);
       if (merged.split("\n")[0] === current) return target;
     } catch {
-      // 冲突（merge-tree 退出码 1）或解析不了：这个目标不算。
+      // 冲突（merge-tree 退出码 1）或解析不了：往下看目标以前的提交。
     }
+    if (await landedEarlier(repoRoot, ref, head)) return target;
   }
   return null;
+}
+
+// 目标上最多试这么多个提交（新的在前）。交付视图打开时也走这里，所以要有上限。
+const LANDED_CANDIDATE_LIMIT = 20;
+// 分支改过的文件太多时不试：路径要放进命令行。
+const LANDED_PATH_LIMIT = 500;
+
+/**
+ * 目标（ref）上 merge-base 以后，有没有一个提交已经含有分支的全部改动（#699）。squash 合并、rebase 合并以后
+ * 目标又改了分支改过的同一行时，和目标现在的样子试合并会冲突，contentMergedInto 的前两步认不出来；
+ * 但合并进去的那个提交 C 和分支试合并，结果的 tree 就是 C 的 tree。只试改过分支那些文件的提交，最多 LANDED_CANDIDATE_LIMIT 个。
+ * 分支在合并以后又有新改动时，和每个 C 试合并都会多出这些改动（或冲突），不算。任何错误都按「没有」处理。
+ */
+async function landedEarlier(repoRoot: string, ref: string, head: string): Promise<boolean> {
+  try {
+    const bases = (await git(["merge-base", "--all", ref, head], repoRoot)).split("\n").filter(Boolean);
+    // 交叉合并（多个 merge-base）不试：哪个 base 都不能单独说明分支改了什么。
+    if (bases.length !== 1) return false;
+    const files = (await git(["diff", "--no-renames", "--name-only", bases[0]!, head], repoRoot)).split("\n").filter(Boolean);
+    if (!files.length || files.length > LANDED_PATH_LIMIT) return false;
+    const candidates = (await git([
+      "--literal-pathspecs", "rev-list", `--max-count=${LANDED_CANDIDATE_LIMIT}`, ref, `^${bases[0]!}`, "--", ...files,
+    ], repoRoot)).split("\n").filter(Boolean);
+    for (const candidate of candidates) {
+      try {
+        const [merged, tree] = await Promise.all([
+          git(["merge-tree", "--write-tree", candidate, head], repoRoot),
+          git(["rev-parse", `${candidate}^{tree}`], repoRoot),
+        ]);
+        if (merged.split("\n")[0] === tree) return true;
+      } catch {
+        // 和这个提交冲突：试下一个。
+      }
+    }
+  } catch {
+    // 读不出来：按没合并处理。
+  }
+  return false;
 }
 
 function hasUnmergedChanges(changes: WorktreeChanges): boolean {
@@ -1340,6 +1380,8 @@ export interface WorkspaceSweepOptions {
   mergedRetentionMs?: number;
   // 读 PR 状态。缺省用本机的 gh；测试注入假的。
   readPullRequest?: PullRequestStateReader;
+  // 问合并决定之前取一次 origin（#699），取到了返回 true。缺省用 fetchOrigin（daemon 在沙箱外跑，用用户的 git 凭证）。
+  refreshRemote?: (repoRoot: string) => Promise<boolean>;
 }
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -1405,7 +1447,11 @@ function idleFor(workspace: Workspace, now: Date): number {
   return now.getTime() - at;
 }
 
-interface IsolatedSweepPolicy { ttlMs: number; mergedRetentionMs: number; readPullRequest: PullRequestStateReader }
+interface IsolatedSweepPolicy {
+  ttlMs: number; mergedRetentionMs: number; readPullRequest: PullRequestStateReader;
+  // 一次扫描里每个仓库最多取一次 origin；同一仓库后面的工作区不用再取，比的已经是新的 origin。
+  refreshRemote: (repoRoot: string) => Promise<boolean>;
+}
 
 async function sweepIsolatedWorktree(
   db: Db, listed: Workspace, now: Date, policy: IsolatedSweepPolicy,
@@ -1436,7 +1482,13 @@ async function sweepIsolatedWorktree(
     });
     return "cleaned";
   }
-  const settlement = await worktreeSettlement(db, workspace, policy.readPullRequest);
+  let settlement = await worktreeSettlement(db, workspace, policy.readPullRequest);
+  // 分支上有提交不在 origin 的默认分支里：问用户之前先取一次 origin 再比（#699）。daemon 只在启动执行前 fetch，
+  // PR 在 GitHub 上 squash 或 rebase 合并以后，本地的 origin/<默认分支> 还是合并以前的，拿它比永远是「没合并」。
+  if (!settlement.settled && settlement.changes.unmergedCommits > 0 && settlement.workspace.repo_root
+      && await policy.refreshRemote(settlement.workspace.repo_root)) {
+    settlement = await worktreeSettlement(db, settlement.workspace, policy.readPullRequest);
+  }
   const { changes } = settlement;
   // 目录已经不在了（有人手动删了它，或者 daemon 重启时把它标成了 failed）：没有没合并的 commit 时，只收拾 git 的登记和分支。
   // 已经放弃的（abandon 删目录时中断，#191）不再问合并决定：用户已经决定了，分支保留。
@@ -1616,6 +1668,21 @@ async function sweepOrphans(
   return { cleaned, awaiting };
 }
 
+// 一次扫描里同一个仓库只取一次 origin。取过以后同一仓库的工作区比的已经是新的 origin，返回 false，不用重算。出错按没取到。
+function oncePerRepository(refresh: (repoRoot: string) => Promise<boolean>): (repoRoot: string) => Promise<boolean> {
+  const tried = new Set<string>();
+  return async (repoRoot) => {
+    const key = realpathOr(repoRoot);
+    if (tried.has(key)) return false;
+    tried.add(key);
+    try {
+      return await refresh(repoRoot);
+    } catch {
+      return false;
+    }
+  };
+}
+
 /**
  * 清理扫描。daemon 在 notice 轮询里按间隔调用。一个工作区出错不影响别的：出错的记进 failed，下次再试。
  *   · PR 评审的临时检出：没有在跑的 Run 就删。
@@ -1632,6 +1699,8 @@ export async function sweepWorkspaces(db: Db, now = new Date(), options: Workspa
     ttlMs: isolatedTtlMs,
     mergedRetentionMs: options.mergedRetentionMs ?? DAY_MS,
     readPullRequest: options.readPullRequest ?? readPullRequestStateWithGh,
+    // force：执行启动时那条「60 秒内不再取」不管这里。扫描一小时一次，每个仓库最多取一次；被它跳过时，问的又是旧的 origin。
+    refreshRemote: oncePerRepository(options.refreshRemote ?? (async (repoRoot) => (await fetchOrigin(repoRoot, { force: true })).fetched)),
   };
   const result: WorkspaceSweepResult = { checked: 0, released: 0, cleaned: 0, awaitingDecision: 0, failed: [] };
   const workspaces = listWorkspaces(db);
