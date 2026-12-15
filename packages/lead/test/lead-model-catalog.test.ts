@@ -123,6 +123,31 @@ describe("the Lead model catalog", () => {
     expect(PRECIPITATE_RATIO * lead.contextWindow).toBeLessThan(lead.contextWindow - DEFAULT_COMPACTION_SETTINGS.reserveTokens);
   });
 
+  // Regression (2026-12-15): after a restart of the Mac the local gateway (magpie, 127.0.0.1:3425) was not running yet.
+  // Its provider has discover:true and no models in config.json, so the catalog failed with "fetch failed" and
+  // registerLeadProviders threw. The Lead session could not be created and the daemon exited at every start.
+  it("registers the chosen models when the provider in use cannot list its models, so Lead still starts", async () => {
+    const registered: Array<{ name: string; ids: string[] }> = [];
+    const down = (async () => { throw new TypeError("fetch failed", { cause: new Error("connect ECONNREFUSED 127.0.0.1:3425") }); }) as typeof fetch;
+    const notes = await registerLeadProviders(
+      { registerProvider(name: string, input: { models?: Array<{ id: string }> }) { registered.push({ name, ids: (input.models ?? []).map((model) => model.id) }); } } as never,
+      normalizeLeadModelConfig({
+        providers: {
+          magpie: { api: "anthropic-messages", baseUrl: "http://127.0.0.1:3425", apiKey: { value: "k" }, discover: true },
+          spare: { baseUrl: "http://127.0.0.1:9/v1", apiKey: { value: "k" }, discover: true },
+        },
+        models: ["magpie/claude/claude-opus-5-5", "magpie/auto/claude-opus-5-5"],
+      }),
+      {},
+      down,
+    );
+    expect(registered).toEqual([{ name: "magpie", ids: ["claude/claude-opus-5-5", "auto/claude-opus-5-5"] }]);
+    expect(notes).toEqual([
+      expect.stringMatching(/^magpie: discover failed, registered only the chosen model\(s\): TypeError: fetch failed/),
+      expect.stringMatching(/^spare: skipped/),
+    ]);
+  });
+
   // Regression (prompt cache, 2026-11-12): a gateway lists DeepSeek without a window, Lead assumed 128K and compacted
   // about every 20K tokens. A known model now gets its real window; an unknown one still gets 128K.
   it("registers the known window of a model the catalog lists without one, and 128K for an unknown model", async () => {
