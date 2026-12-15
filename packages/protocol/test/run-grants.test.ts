@@ -1,9 +1,16 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  checkGrantCall, computeRunGrant, CONNECTION_TOOL_CAPABILITIES, DEFAULT_INTENT_GRANT_BOUNDS, GRANT_CAPABILITIES, GRANT_REVIEW_EVENTS,
-  GrantError, grantRuleCoversTool, grantRuleToolHint, isRunGrant, pullRequestReviewRules, REVIEW_EVENT_CAPABILITY,
-  USER_PR_REVIEW_BOUND, widenRunGrant, withoutGrantRules, type GrantLocalRepo, type RunGrant,
+  capabilityProfileFor, checkGrantCall, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, GRANT_CAPABILITIES, GRANT_REVIEW_EVENTS,
+  GrantError, grantRuleCoversTool, grantRuleToolHint, isRunGrant, parseConnectionCapabilityProfile, pullRequestReviewRules,
+  REVIEW_EVENT_CAPABILITY, USER_PR_REVIEW_BOUND, widenRunGrant, withoutGrantRules, type ConnectionCapabilityProfile, type GrantLocalRepo,
+  type RunGrant,
 } from "../src/index.ts";
+
+// GitHub 的工具元数据：随评审 agent 的 skill 发的数据文件（连接中心运行时由 core 的 loadConnectionCapabilityProfiles 加载）。
+const GITHUB_PROFILE_PATH = join(import.meta.dirname, "..", "..", "engine", "src", "child-skills", "executor", "skills", "plc-pr-review", "connections", "github.json");
+const GITHUB: ConnectionCapabilityProfile = parseConnectionCapabilityProfile(JSON.parse(readFileSync(GITHUB_PROFILE_PATH, "utf8")));
 
 const LOCAL: Record<string, GrantLocalRepo> = {
   "pi-lead-child": { name: "pi-lead-child", root: "/repos/pi-lead-child", github: "loveholly/pi-lead-child" },
@@ -13,7 +20,7 @@ const resolveLocalRepo = (name: string) => LOCAL[name] ?? null;
 const PR = { owner: "Acme", repo: "x", number: 101 };
 
 const githubCall = (tool: string, facts: Record<string, unknown>, readOnly = false) =>
-  ({ connection: "github", tool, readOnly, facts });
+  ({ connection: "github", tool, readOnly, facts, profile: GITHUB });
 
 describe("computeRunGrant: the upper bound by intent ∩ the scope Lead picked", () => {
   it("gives a code review read access to the PR's repo and COMMENT on that PR only", () => {
@@ -25,8 +32,9 @@ describe("computeRunGrant: the upper bound by intent ∩ the scope Lead picked",
       "只在 Acme/x#101 上发 COMMENT",
     ]);
     // 评审的规则只写能力和对象：放行哪些工具由连接声明的工具元数据决定（connection-capabilities.ts）。
-    expect(grant.rules[1]).toMatchObject({
-      tools: "declared", capabilities: ["review_comment"], args: { owner: { oneOf: ["Acme"] }, repo: { oneOf: ["x"] }, pullNumber: { oneOf: [101] } },
+    expect(grant.rules[1]).toEqual({
+      id: "review:acme/x#101:comment", connection: "github", tools: "declared", capabilities: ["review_comment"],
+      target: { owner: "Acme", repo: "x", number: 101 }, label: "只在 Acme/x#101 上发 COMMENT",
     });
   });
 
@@ -233,29 +241,65 @@ describe("capabilities: what a grant gives and what the connection's tools decla
 
   it("decides which tools a rule covers from the declarations, and shows the agent what it may fill in", () => {
     const rule = approveGrant.rules.find((entry) => entry.tools === "declared")!;
-    expect(grantRuleCoversTool(rule, { connection: "github", tool: "pull_request_review_write", readOnly: false })).toBe(true);
-    expect(grantRuleCoversTool(rule, { connection: "github", tool: "add_reply_to_pull_request_comment", readOnly: false })).toBe(true);
-    expect(grantRuleCoversTool(rule, { connection: "github", tool: "merge_pull_request", readOnly: false })).toBe(false);
-    expect(grantRuleCoversTool(rule, { connection: "gitlab", tool: "pull_request_review_write", readOnly: false })).toBe(false);
+    const on = (tool: string, connection = "github", profile: ConnectionCapabilityProfile | null = GITHUB) => ({ connection, tool, readOnly: false, profile });
+    expect(grantRuleCoversTool(rule, on("pull_request_review_write"))).toBe(true);
+    expect(grantRuleCoversTool(rule, on("add_reply_to_pull_request_comment"))).toBe(true);
+    expect(grantRuleCoversTool(rule, on("merge_pull_request"))).toBe(false);
+    expect(grantRuleCoversTool(rule, on("pull_request_review_write", "github", null))).toBe(false);
+    expect(grantRuleCoversTool(rule, on("pull_request_review_write", "gitlab"))).toBe(false);
     const commentRule = commentGrant.rules.find((entry) => entry.tools === "declared")!;
-    expect(grantRuleCoversTool(commentRule, { connection: "github", tool: "add_reply_to_pull_request_comment", readOnly: false })).toBe(true);
-    expect(grantRuleToolHint(rule, { connection: "github", tool: "add_reply_to_pull_request_comment" }))
+    expect(grantRuleCoversTool(commentRule, on("add_reply_to_pull_request_comment"))).toBe(true);
+    expect(grantRuleToolHint(rule, { tool: "add_reply_to_pull_request_comment", profile: GITHUB }))
       .toBe("只在 Acme/x#101 上发 COMMENT，可以 APPROVE（review_comment；approve）");
-    expect(grantRuleToolHint(commentRule, { connection: "github", tool: "pull_request_review_write" })).toContain("event=COMMENT（可不填）");
+    expect(grantRuleToolHint(commentRule, { tool: "pull_request_review_write", profile: GITHUB })).toContain("event=COMMENT（可不填）");
   });
 
-  it("maps every review event to a capability, and every declaration names a known capability", () => {
+  it("maps every review event to a capability, and the shipped metadata names only known capabilities", () => {
     for (const event of GRANT_REVIEW_EVENTS) expect(GRANT_CAPABILITIES).toContain(REVIEW_EVENT_CAPABILITY[event]);
-    for (const [connection, profile] of Object.entries(CONNECTION_TOOL_CAPABILITIES)) {
-      expect(Object.keys(profile.target).length, connection).toBeGreaterThan(0);
-      for (const [tool, declarations] of Object.entries(profile.tools)) {
-        for (const declaration of declarations) expect(GRANT_CAPABILITIES, `${connection}.${tool}`).toContain(declaration.capability);
-      }
+    expect(Object.keys(GITHUB.target).length).toBeGreaterThan(0);
+    for (const [tool, declarations] of Object.entries(GITHUB.tools)) {
+      for (const declaration of declarations) expect(GRANT_CAPABILITIES, tool).toContain(declaration.capability);
     }
   });
 
-  it("refuses to grant a review on a connection that declares no tool capabilities", () => {
-    expect(() => pullRequestReviewRules(PR, ["COMMENT"], "zh", "gitlab")).toThrow(GrantError);
+  it("refuses every write on a connection without metadata, naming the rule", () => {
+    const check = checkGrantCall(approveGrant, { ...githubCall("pull_request_review_write", { ...base, method: "create" }), profile: null });
+    expect(check).toEqual({
+      ok: false,
+      reason: "连接 github 没有工具元数据，能力规则不放行它的写工具（规则 review:acme/x#101:approve+comment「只在 Acme/x#101 上发 COMMENT，可以 APPROVE」）",
+    });
+  });
+
+  // 换一个连接只加一份数据：这里是一个虚构的代码托管服务，参数名和工具名都和 GitHub 不同，检查的代码不用改。
+  it("works for any connection that ships metadata, with its own argument and tool names", () => {
+    const forge = parseConnectionCapabilityProfile({
+      connection: "acme-forge",
+      target: { project: "repo", namespace: "owner", mr_iid: "number" },
+      tools: {
+        merge_request_note: [{ capability: "review_comment" }, { capability: "approve" }],
+        merge_request_approve: [{ capability: "approve" }],
+        discussion_resolve: [{ capability: "approve", args: { resolved: { oneOf: [true] } } }],
+      },
+    });
+    expect(capabilityProfileFor([GITHUB, forge], ["custom-9", "ACME-forge"])).toBe(forge);
+    const grant: RunGrant = {
+      version: 1, intent: "approve", localRepos: [],
+      rules: pullRequestReviewRules({ owner: "team", repo: "app", number: 7 }, ["COMMENT", "APPROVE"], "zh", "acme-forge"),
+    };
+    const call = (tool: string, facts: Record<string, unknown>) => ({ connection: "acme-forge", tool, readOnly: false, facts, profile: forge });
+    const mr = { namespace: "team", project: "app", mr_iid: 7 };
+    expect(checkGrantCall(grant, call("merge_request_approve", mr)).ok).toBe(true);
+    expect(checkGrantCall(grant, call("discussion_resolve", { ...mr, resolved: true })).ok).toBe(true);
+    expect(checkGrantCall(grant, call("discussion_resolve", { ...mr, resolved: false })).ok).toBe(false);
+    expect(checkGrantCall(grant, call("merge_request_approve", { ...mr, mr_iid: 8 })).ok).toBe(false);
+    expect(checkGrantCall(grant, call("merge_request_merge", mr)).ok).toBe(false);
+    const commentOnly: RunGrant = { ...grant, rules: pullRequestReviewRules({ owner: "team", repo: "app", number: 7 }, ["COMMENT"], "zh", "acme-forge") };
+    expect((checkGrantCall(commentOnly, call("merge_request_approve", mr)) as { reason: string }).reason).toContain("要用能力 approve");
+  });
+
+  it("rejects metadata files in the wrong shape", () => {
+    expect(() => parseConnectionCapabilityProfile({ connection: "x", target: {}, tools: {} })).toThrow(/target/);
+    expect(() => parseConnectionCapabilityProfile({ connection: "x", target: { a: "owner" }, tools: { t: [{ capability: "merge" }] } })).toThrow(/格式不对/);
   });
 
   it("keeps grants stored before capabilities working: a rule that names its tools is checked as before", () => {
