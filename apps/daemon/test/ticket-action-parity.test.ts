@@ -209,7 +209,7 @@ const CASES: Case[] = [
     const pullRequest = { owner: "Acme", repo: "x", number: 101 };
     insertRunGrant(db, {
       itemId, runId, bound: DEFAULT_INTENT_GRANT_BOUNDS.code_review, scope: { pullRequest },
-      ...computeRunGrant({ intent: "code_review", scope: { pullRequest }, resolveLocalRepo: () => null }),
+      ...computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest }, resolveLocalRepo: () => null }),
     });
     return { itemId, input: { scope: { pullRequest, reviewEvents: ["APPROVE"] } } };
   } },

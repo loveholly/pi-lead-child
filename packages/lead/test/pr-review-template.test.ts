@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { buildChildPrompt } from "@pi-lead-child/core";
 import { createProject, getItem, getRunGrant, linkProjectRepository, openDb, type Db } from "@pi-lead-child/store";
-import { checkGrantCall } from "@pi-lead-child/protocol";
+import { loadConnectionCapabilityProfiles } from "@pi-lead-child/core";
+import { capabilityProfileFor, checkGrantCall } from "@pi-lead-child/protocol";
 import { runItem } from "@pi-lead-child/engine";
 import type { AgentRuntime, RuntimeHandle, RuntimeStartRequest } from "@pi-lead-child/runtime";
 import { createLeadTools, type LeadDeps } from "../src/tools.js";
@@ -77,6 +78,10 @@ describe("create_task with template=pr_review", () => {
     expect(item.brief).toContain("add_comment_to_pending_review");
     expect(item.brief).toContain("submit_pending");
     expect(item.brief).toContain("评审的链接");
+    // 工单 #707：批准的前置条件由评审 agent 的 skill 和校验脚本判断；写入被拒时照抄是哪条规则拒的。
+    expect(item.brief).toContain("skill plc-pr-review");
+    expect(item.brief).toContain("哪条规则（「规则 <id>「…」」）");
+    expect(item.brief).toContain("不要只写「需要用户放宽」");
     expect(item.brief).not.toContain("gh api");
     expect(item.brief).toContain("PLC_RUN_RUNTIME、PLC_RUN_MODEL");
     // child 拿到的第一条提示就是这份 brief。
@@ -156,7 +161,9 @@ describe("the run of a review that posts itself", () => {
     return { db, runId: run.id };
   }
   const target = { owner: "Acme", repo: "agent-app", pullNumber: 101 };
-  const write = (tool: string, facts: Record<string, unknown>) => ({ connection: "github", tool, readOnly: false, facts });
+  // 能力规则按 GitHub 的工具元数据放行（随 skill 发的数据文件，core 加载）。
+  const profile = capabilityProfileFor(loadConnectionCapabilityProfiles().profiles, ["github"]);
+  const write = (tool: string, facts: Record<string, unknown>) => ({ connection: "github", tool, readOnly: false, facts, profile });
 
   it("writes reviews and inline comments on this PR only, with COMMENT or REQUEST_CHANGES", async () => {
     const { db, runId } = await reviewRun({});

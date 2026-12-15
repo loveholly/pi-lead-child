@@ -20,6 +20,7 @@
 // 工具守卫（guards.ts）对所有调用方生效，带不带清单都一样。
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { loadConnectionCapabilityProfiles } from "@pi-lead-child/core";
 import {
   addConnectionEvent,
   CONNECTION_MERGED_EVENT,
@@ -59,7 +60,7 @@ import {
   type Db,
 } from "@pi-lead-child/store";
 import {
-  checkGrantCall,
+  capabilityProfileFor, checkGrantCall, grantRuleCoversTool, grantRuleToolHint, type ConnectionCapabilityProfile,
   LOCAL_REPO_CONNECTION,
   DEFAULT_CONNECTION_SETTINGS,
   normalizeConnectionSettings,
@@ -214,6 +215,9 @@ export interface ConnectionHubOptions {
   guards?: readonly ToolGuard[];
   // 本地仓库读取不能碰的目录：助手自己的数据目录（daemon 传它的 dataDir）。
   localDeniedRoots?: readonly string[];
+  // 各连接的工具元数据（能力规则按它放行，protocol 的 connection-capabilities.ts）。缺省按 core 的 loadConnectionCapabilityProfiles
+  // 从随 skill 发的数据文件加载。
+  capabilityProfiles?: readonly ConnectionCapabilityProfile[];
   localRepoLimits?: Partial<LocalRepoLimits>;
   clientName?: string;
   // 本地 MCP 进程的工作目录放在这里，每个连接一个子目录（daemon 传 <数据目录>/mcp）。不给时用系统的临时目录。
@@ -408,6 +412,7 @@ export class ConnectionHub {
   readonly #onAgentWrite: (write: AgentConnectionWrite) => void;
   readonly #guards: ReadonlyMap<string, ToolGuard>;
   readonly #localDeniedRoots: readonly string[];
+  readonly #capabilityProfiles: readonly ConnectionCapabilityProfile[];
   readonly #localRepoLimits: Partial<LocalRepoLimits>;
   // 带清单的 Run 读到的内容（出处核实用）。Run 结束后 releaseRun；超过上限时丢掉最早的。
   readonly #ledgers = new Map<number, RunReadLedger>();
@@ -449,6 +454,7 @@ export class ConnectionHub {
     this.#onAgentWrite = options.onAgentWrite ?? (() => {});
     this.#guards = new Map((options.guards ?? [createGithubGuard()]).map((guard) => [guard.connection, guard]));
     this.#localDeniedRoots = options.localDeniedRoots ?? [];
+    this.#capabilityProfiles = options.capabilityProfiles ?? this.#loadCapabilityProfiles();
     this.#localRepoLimits = options.localRepoLimits ?? {};
     this.#clientName = options.clientName ?? "Paimon (pi-lead-child)";
     this.#localMcpDir = options.localMcpDir ?? null;
@@ -1582,11 +1588,11 @@ export class ConnectionHub {
     const out: ConnectionToolForAgent[] = [];
     const push = (tool: CachedTool, connection: string, aliases: readonly string[]) => {
       const names = new Set([connection, ...aliases].map((name) => name.toLowerCase()));
-      const rules = record.grant.rules.filter((rule) => names.has(rule.connection.toLowerCase())
-        && (rule.tools === "read" ? tool.readOnly : rule.tools.includes(tool.name)));
+      const call = { connection, aliases, tool: tool.name, readOnly: tool.readOnly, profile: this.#profileOf([connection, ...aliases]) };
+      const rules = record.grant.rules.filter((rule) => names.has(rule.connection.toLowerCase()) && grantRuleCoversTool(rule, call));
       if (!rules.length) return;
       if (query && !`${tool.name} ${tool.title ?? ""} ${tool.description ?? ""}`.toLowerCase().includes(query)) return;
-      out.push({ ...tool, connection, allowedBy: rules.map((rule) => rule.label) });
+      out.push({ ...tool, connection, allowedBy: rules.map((rule) => grantRuleToolHint(rule, call)) });
     };
     const connections = [...new Set(record.grant.rules.map((rule) => rule.connection))];
     for (const name of connections) {
@@ -1606,6 +1612,17 @@ export class ConnectionHub {
       for (const tool of await this.#toolsOf(row)) push(tool, connectionKey(row), this.#aliasesOf(row));
     }
     return out.slice(0, Math.max(1, Math.min(input.limit ?? 30, 100)));
+  }
+
+  #loadCapabilityProfiles(): ConnectionCapabilityProfile[] {
+    const loaded = loadConnectionCapabilityProfiles();
+    for (const problem of loaded.problems) this.#log(`[connections] tool metadata ${problem.path} skipped: ${problem.reason}`);
+    return loaded.profiles;
+  }
+
+  // 这个连接（key 和别名）的工具元数据。没有时为 null：能力规则不放行它的写工具。
+  #profileOf(names: readonly string[]): ConnectionCapabilityProfile | null {
+    return capabilityProfileFor(this.#capabilityProfiles, names);
   }
 
   // 一个连接的别名（清单的规则和 Lead 可以按别名写）：按地址认出的服务（catalog.ts 的 KNOWN_SERVERS，例如 cdp）。
@@ -1700,6 +1717,7 @@ export class ConnectionHub {
       connection: row ? connectionKey(row) : key, aliases: row ? [key, ...this.#aliasesOf(row)] : [], tool: toolName,
       readOnly: key === LOCAL_REPO_CONNECTION || Boolean(tool?.readOnly),
       facts: { ...args, ...(guard?.facts?.(toolName, args) ?? {}) },
+      profile: row ? this.#profileOf([connectionKey(row), key, ...this.#aliasesOf(row)]) : null,
     });
     if (!check.ok) throw new ConnectionError("grant_denied", `拒绝：${check.reason}`, key);
   }
@@ -1750,7 +1768,10 @@ export class ConnectionHub {
     const guard = this.#guards.get(realKey) ?? this.#guards.get(key);
     const target = guard?.target?.(toolName, args) ?? null;
     const facts = { ...args, ...(guard?.facts?.(toolName, args) ?? {}) };
-    const check = checkGrantCall(grant, { connection: realKey, aliases: [key, ...this.#aliasesOf(row)], tool: toolName, readOnly: tool.readOnly, facts });
+    const aliases = [key, ...this.#aliasesOf(row)];
+    const check = checkGrantCall(grant, {
+      connection: realKey, aliases, tool: toolName, readOnly: tool.readOnly, facts, profile: this.#profileOf([realKey, ...aliases]),
+    });
     if (!check.ok) refuse(access, check.reason, target);
     const rule = (check as Extract<typeof check, { ok: true }>).rule;
     if (!tool.readOnly) {

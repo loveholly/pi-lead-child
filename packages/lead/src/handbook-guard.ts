@@ -13,33 +13,89 @@ import type { Db } from "@pi-lead-child/store";
 import { handsBlockedInTurn } from "./hands.js";
 import { authorityTurnId, type LeadTurnOrigin } from "./turn-origin.js";
 
+/** 一条消息事件的交接说明结论（daemon 记的权限上限，已经按对方的上限压过；Lead 改选过句子的按改选的）。没有时为 null。 */
+function eventCeiling(db: Db, seq: number): Record<string, unknown> | null {
+  const row = db.prepare("SELECT kind, payload FROM events WHERE seq = ?").get(seq) as { kind: string; payload: string } | undefined;
+  if (!row || row.kind !== MESSAGE_EVENT_KIND) return null;
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(row.payload) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const ceiling = payload.ceiling && typeof payload.ceiling === "object" ? payload.ceiling as Record<string, unknown> : null;
+  if (!ceiling?.situation) return null;
+  const repicked = db.prepare(
+    `SELECT payload FROM events WHERE source = 'system' AND kind = ? AND json_valid(payload)
+       AND json_extract(payload, '$.cardId') = ? AND json_extract(payload, '$.forSeq') = ? ORDER BY seq DESC LIMIT 1`,
+  ).get(CHANNEL_EVENT_KINDS.situationRepicked, payload.cardId, payload.forSeq) as { payload: string } | undefined;
+  if (!repicked) return ceiling;
+  try {
+    return JSON.parse(repicked.payload) as Record<string, unknown>;
+  } catch {
+    return ceiling;
+  }
+}
+
+/** 代码从这条消息的原话里认出的 PR（消息事件的 objects）里有没有这一个。owner 和 repo 不分大小写。 */
+function eventNamesPullRequest(db: Db, seq: number, pr: { owner: string; repo: string; number: number }): boolean {
+  const row = db.prepare("SELECT payload FROM events WHERE seq = ?").get(seq) as { payload: string } | undefined;
+  if (!row) return false;
+  let objects: unknown;
+  try {
+    objects = (JSON.parse(row.payload) as { objects?: unknown }).objects;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(objects)) return false;
+  const same = (a: unknown, b: string) => typeof a === "string" && a.toLowerCase() === b.toLowerCase();
+  return objects.some((entry) => {
+    const object = entry as { kind?: unknown; owner?: unknown; repo?: unknown; number?: unknown } | null;
+    return object?.kind === "pull_request" && same(object.owner, pr.owner) && same(object.repo, pr.repo) && object.number === pr.number;
+  });
+}
+
 /** 这几条消息事件按交接说明能不能建这张工单。没有一条带交接说明的结论时不管（allowed）。 */
 export function handbookAllowsTicket(
   db: Db, eventSeqs: readonly number[], ticket: { review: boolean },
 ): { allowed: true } | { allowed: false; situations: string[] } {
   const situations: string[] = [];
   for (const seq of eventSeqs) {
-    const row = db.prepare("SELECT kind, payload FROM events WHERE seq = ?").get(seq) as { kind: string; payload: string } | undefined;
-    if (!row || row.kind !== MESSAGE_EVENT_KIND) continue;
-    let payload: Record<string, unknown>;
-    try {
-      payload = JSON.parse(row.payload) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    let ceiling = payload.ceiling && typeof payload.ceiling === "object" ? payload.ceiling as Record<string, unknown> : null;
-    if (!ceiling?.situation) continue;
-    const repicked = db.prepare(
-      `SELECT payload FROM events WHERE source = 'system' AND kind = ? AND json_valid(payload)
-         AND json_extract(payload, '$.cardId') = ? AND json_extract(payload, '$.forSeq') = ? ORDER BY seq DESC LIMIT 1`,
-    ).get(CHANNEL_EVENT_KINDS.situationRepicked, payload.cardId, payload.forSeq) as { payload: string } | undefined;
-    if (repicked) ceiling = JSON.parse(repicked.payload) as Record<string, unknown>;
+    const ceiling = eventCeiling(db, seq);
+    if (!ceiling) continue;
     const abilities = Array.isArray(ceiling.abilities) ? ceiling.abilities : [];
     if (abilities.includes("coding_ticket") || (ticket.review && abilities.includes("review_comment"))) return { allowed: true };
     const situation = ceiling.situation as { text?: unknown };
     situations.push(typeof situation.text === "string" ? situation.text : "兜底的一句");
   }
   return situations.length ? { allowed: false, situations } : { allowed: true };
+}
+
+/**
+ * 外部消息叫醒的一轮里，交接说明有没有授权直接批准（工单 #707，用户 2026-12-15）。条件：这一轮交来的某条消息，起作用的那一句
+ * 有「批准 PR」的能力（已经按对方的上限压过），并且这一句本身是「放手」，或者它的例外是「放手」（缺省的「同事请我 approve PR，
+ * CI 过了、评论都解决了」）而做法没有被对方的上限或底线压低。例外里的条件（CI、评论、head）这里不核对：评审 agent 提交以前用
+ * skill plc-pr-review 的校验脚本核对，不满足就降成 COMMENT。没有授权时为 null。
+ * 授权只给消息里说的那个 PR：代码从原话里认出的对象（消息事件的 objects）里要有要评审的 pr。消息里认不出 PR，或者认出的
+ * 是别的 PR 时，这条消息不算授权（APPROVE 照旧去掉，评审只能 COMMENT）。
+ */
+export function handbookApproveAuthority(
+  db: Db, eventSeqs: readonly number[], pr: { owner: string; repo: string; number: number },
+): { situation: string; exception: string | null } | null {
+  for (const seq of eventSeqs) {
+    const ceiling = eventCeiling(db, seq);
+    if (!ceiling) continue;
+    if (!eventNamesPullRequest(db, seq, pr)) continue;
+    const abilities = Array.isArray(ceiling.abilities) ? ceiling.abilities : [];
+    if (!abilities.includes("approve")) continue;
+    const situation = ceiling.situation as { text?: unknown };
+    const text = typeof situation.text === "string" ? situation.text : "兜底的一句";
+    if (ceiling.final === "auto") return { situation: text, exception: null };
+    const exception = ceiling.exception && typeof ceiling.exception === "object" ? ceiling.exception as { text?: unknown; mode?: unknown } : null;
+    const lowered = ceiling.by === "cap" || ceiling.by === "floor" || ceiling.by === "switch";
+    if (exception?.mode === "auto" && !lowered) return { situation: text, exception: typeof exception.text === "string" ? exception.text : "" };
+  }
+  return null;
 }
 
 /** 改记忆的工具：底线 4 的一轮里不用。 */

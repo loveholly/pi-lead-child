@@ -46,7 +46,7 @@ async function hub(): Promise<ConnectionHub> {
 function approveRun(): number {
   const itemId = createItem(db, { title: "通道派的工单", brief: "b", createdBy: "system", purpose: "lookup" });
   const runId = createRun(db, { itemId, purpose: "lookup" });
-  const { grant } = computeRunGrant({ intent: "approve", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
+  const { grant } = computeRunGrant({ repositoryConnection: "github", intent: "approve", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
   insertRunGrant(db, { itemId, runId, grant, bound: DEFAULT_INTENT_GRANT_BOUNDS.approve, scope: { pullRequest: PR } });
   return runId;
 }

@@ -1,0 +1,21 @@
+{
+  "description": "GitHub 远程 MCP（github/github-mcp-server）的工具元数据：评审 PR 时，每个能力用到哪些工具、参数取什么值。review_comment（评论）：建、删待提交的评审，以 COMMENT 提交，加行内评论，回复评论，resolve、unresolve 线程。request_changes（要求改动）：以 REQUEST_CHANGES 提交，加行内评论。approve（批准）：以 APPROVE 提交，加行内评论，回复评论，resolve 线程。这里只管放行哪些写入；只 resolve 我方发起的线程、什么时候能批准，由同目录的 SKILL.md 和 scripts/check-review-preconditions.mjs 判断。",
+  "connection": "github",
+  "target": { "owner": "owner", "repo": "repo", "pullNumber": "number" },
+  "tools": {
+    "pull_request_review_write": [
+      { "capability": "review_comment", "args": { "method": { "oneOf": ["create", "submit_pending", "delete_pending", "resolve_thread", "unresolve_thread"] }, "event": { "oneOf": ["COMMENT"], "optional": true } } },
+      { "capability": "request_changes", "args": { "method": { "oneOf": ["create", "submit_pending", "delete_pending"] }, "event": { "oneOf": ["REQUEST_CHANGES"], "optional": true } } },
+      { "capability": "approve", "args": { "method": { "oneOf": ["create", "submit_pending", "delete_pending", "resolve_thread"] }, "event": { "oneOf": ["APPROVE"], "optional": true } } }
+    ],
+    "add_comment_to_pending_review": [
+      { "capability": "review_comment" },
+      { "capability": "request_changes" },
+      { "capability": "approve" }
+    ],
+    "add_reply_to_pull_request_comment": [
+      { "capability": "review_comment" },
+      { "capability": "approve" }
+    ]
+  }
+}

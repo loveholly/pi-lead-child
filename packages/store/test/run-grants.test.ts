@@ -18,7 +18,7 @@ const lifecycle = (db: Db) => db.prepare(
 const NEW_TABLES = ["run_grant_changes", "run_grants", "run_tool_calls"];
 
 const PR = { owner: "Acme", repo: "x", number: 101 };
-const reviewGrant = () => computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
+const reviewGrant = () => computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
 
 function seedRun(db: Db): { itemId: number; runId: number } {
   const itemId = createItem(db, { title: "代查", brief: "b", createdBy: "system", purpose: "lookup" });
@@ -86,7 +86,8 @@ describe("the v55 run grant migration", () => {
     reopened.close();
 
     const again = openDb(path);
-    expect(getRunGrant(again, fresh.runId)?.grant.rules).toHaveLength(3);
+    // 只读规则加一条评审的能力规则（工单 #707 以前评审是两条点名工具的规则）。
+    expect(getRunGrant(again, fresh.runId)?.grant.rules).toHaveLength(2);
     expect(again.pragma("integrity_check")).toEqual([{ integrity_check: "ok" }]);
     again.close();
   });

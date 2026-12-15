@@ -1,6 +1,7 @@
 // 假的子 agent 派单器（落地计划 B 的测试用）：照 C 的派单器的接口（protocol 的 AgentTaskDispatcher）。派单时用真的
 // computeRunGrant 算清单（上限 ∩ 范围，超出的丢掉），在库里建一张工单和一个 Run（工单 active）；测试用 finish 交回结果，
 // 和 daemon 一样按回调交给 hub.agentTaskFinished，工单跟着进 done 或 cancelled。
+import { repositoryConnection } from "@pi-lead-child/core";
 import {
   computeRunGrant, type AgentTaskAction, type AgentTaskDispatch, type AgentTaskDispatcher, type AgentTaskOutcome,
   type AgentTaskRequest, type AgentTaskResult, type GrantLocalRepo, type RunGrant,
@@ -23,7 +24,7 @@ export class FakeAgentTaskDispatcher implements AgentTaskDispatcher {
       throw new Error(message);
     }
     const resolveLocalRepo = (name: string): GrantLocalRepo | null => (this.localRepos[name] ? { name, root: this.localRepos[name]! } : null);
-    const { grant, dropped } = computeRunGrant({ intent: request.intent, scope: request.scope, ...(request.bound ? { bound: request.bound } : {}), resolveLocalRepo });
+    const { grant, dropped } = computeRunGrant({ intent: request.intent, scope: request.scope, ...(request.bound ? { bound: request.bound } : {}), resolveLocalRepo, repositoryConnection: repositoryConnection() });
     const ids = this.db.transaction(() => {
       const itemId = createItem(this.db, { title: `子 agent：${request.request.summary.slice(0, 40)}`, brief: "测试", createdBy: "system", purpose: "lookup" });
       const runId = createRun(this.db, { itemId, purpose: "lookup" });

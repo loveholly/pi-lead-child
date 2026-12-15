@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { runTicketAction } from "@pi-lead-child/engine";
-import { checkGrantCall, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS } from "@pi-lead-child/protocol";
+import { loadConnectionCapabilityProfiles } from "@pi-lead-child/core";
+import { capabilityProfileFor, checkGrantCall, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS } from "@pi-lead-child/protocol";
 import {
   createCliBinding, createItem, createPairing, createRun, getRunGrant, insertRunGrant, listRunGrantChanges, openDb, ownerActionView,
   recordOwnerAction, redeemPairingById, updateRun,
@@ -23,7 +24,7 @@ function channelTicket(): { itemId: number; runId: number } {
   const itemId = createItem(db, { title: "通道派的工单", brief: "b", createdBy: "system", purpose: "lookup" });
   const runId = createRun(db, { itemId, purpose: "lookup" });
   updateRun(db, runId, { state: "running" });
-  const { grant } = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
+  const { grant } = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
   insertRunGrant(db, { itemId, runId, grant, bound: DEFAULT_INTENT_GRANT_BOUNDS.code_review, scope: { pullRequest: PR } });
   return { itemId, runId };
 }
@@ -42,7 +43,8 @@ async function widen(itemId: number, scope: Record<string, unknown>): Promise<Ev
 
 const deps = () => ({ db, publish: () => {}, log: () => {} });
 const approve = { connection: "github", tool: "pull_request_review_write", readOnly: false,
-  facts: { owner: "Acme", repo: "x", pullNumber: 101, method: "submit_pending", event: "APPROVE" } };
+  facts: { owner: "Acme", repo: "x", pullNumber: 101, method: "submit_pending", event: "APPROVE" },
+  profile: capabilityProfileFor(loadConnectionCapabilityProfiles().profiles, ["github"]) };
 
 describe("undoing a widened grant", () => {
   it("removes only the rules that widening added, and records the revert", async () => {

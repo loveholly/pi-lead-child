@@ -3,7 +3,7 @@
 // available 是「现在能不能做」的唯一判断：GET /v1/tickets/:id/actions 和 list_ticket_actions 读它，runTicketAction
 // 执行前也查它。所以页面上能点的按钮，点下去不会因为另一套判断被拒（输入本身不对、或者查完以后状态又变了除外）。
 // run 调已有的实现（lifecycle.ts、delivery.ts、change-reviewer.ts、store 的 ticket-relations.ts……），不另写一份。
-import type { Item, Run, RuntimeId } from "@pi-lead-child/core";
+import { repositoryConnection, type Item, type Run, type RuntimeId } from "@pi-lead-child/core";
 import { canTransitionStage, GrantError, widenRunGrant } from "@pi-lead-child/protocol";
 import {
   activeDelegationPolicy, activeLeadGrant, addActivity, applyRunGrantChange, getLocale, getRunGrant, latestRunGrantOfItem, leadGrantAuthorityLabel,
@@ -673,7 +673,7 @@ export const TICKET_ACTIONS: TicketActionCatalog = {
       if (!record) throw new TicketActionError("unavailable", why!);
       let widened: ReturnType<typeof widenRunGrant>;
       try {
-        widened = widenRunGrant(record.grant, input.scope, env.host.resolveLocalRepo ?? (() => null), "zh");
+        widened = widenRunGrant(record.grant, input.scope, env.host.resolveLocalRepo ?? (() => null), "zh", repositoryConnection());
       } catch (error) {
         if (error instanceof GrantError) throw new TicketActionError("invalid_input", error.message);
         throw error;

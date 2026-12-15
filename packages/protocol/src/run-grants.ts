@@ -13,11 +13,15 @@
 //   3. 放宽只能由用户本人做（工单动作 widen_grant，凭已认证的配对用户轮次）。放宽用同一套范围（GrantScope），
 //      不受意图的上限限制，但仍受两条硬性底线（GRANT_HARD_FLOORS）限制：这两条由连接中心的代码执行，清单写什么都放不开。
 //
-// 规则里的工具名是各个连接自己的线上名字（例如 GitHub MCP 的 pull_request_review_write）。
-// 新加一个连接，只要给它写规则；新加一种任务，只要在上限表里加一行。中间的检查（checkGrantCall）不按连接、不按任务分支。
+// 写入按能力授予（工单 #707）：评审的规则只写能力（评论、要求改动、批准）和对象，放行哪些工具由连接声明的工具元数据决定
+// （connection-capabilities.ts）。这里的代码不写任何工具名。
+// 新加一个连接，只要给它声明工具元数据；新加一种任务，只要在上限表里加一行。中间的检查（checkGrantCall）不按连接、不按任务分支。
 import { Type, type Static, type TProperties } from "typebox";
 import { Value } from "typebox/value";
 import type { HandbookAbility } from "./channel-handbook.ts";
+import {
+  CAPABILITY_TARGET_PARTS, declaredToolCapabilities, GRANT_CAPABILITIES, type ConnectionCapabilityProfile, type GrantCapability,
+} from "./connection-capabilities.ts";
 import type { Locale } from "./i18n.ts";
 import { runGrantMessages } from "./run-grants.messages.ts";
 
@@ -28,24 +32,12 @@ const Literals = <T extends readonly string[]>(values: T) =>
 
 // ── 连接的名字 ──────────────────────────────────────────────────────────────────────
 
-/** GitHub 连接的 key（connections 的目录）。 */
-export const GITHUB_CONNECTION = "github";
 /** 连接中心自带的本地仓库读取（packages/connections 的 local-repo.ts）。只读，路径由代码检查。 */
 export const LOCAL_REPO_CONNECTION = "local";
 /** CDP（客户数据平台）。它是一个自定义的远程 MCP，连接中心按服务器地址认出它，给它这个别名（C5）。 */
 export const CDP_CONNECTION = "cdp";
 /** Jira 和 Confluence。 */
 export const ATLASSIAN_CONNECTION = "atlassian";
-
-/** GitHub MCP 里和 review 有关的工具（github/github-mcp-server 的线上名字）。 */
-export const GITHUB_REVIEW_TOOLS = {
-  read: "pull_request_read",
-  write: "pull_request_review_write",
-  comment: "add_comment_to_pending_review",
-} as const;
-
-/** 发 review 时 pull_request_review_write 能用的 method。resolve_thread 一类会改 review 线程的状态，不在里面。 */
-export const GITHUB_REVIEW_WRITE_METHODS = ["create", "submit_pending", "delete_pending"] as const;
 
 /**
  * review 的结论。外部的人请你 review 时（DEFAULT_INTENT_GRANT_BOUNDS），REQUEST_CHANGES 不在任何意图的上限里：
@@ -140,7 +132,7 @@ export const GRANT_HARD_FLOORS = [
 
 // ── 范围（Lead 选的，或者用户放宽时给的） ──────────────────────────────────────────────
 
-const GITHUB_REPO = "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$";
+const REPOSITORY_NAME = "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$";
 
 export const GrantPullRequestSchema = StrictObject({
   owner: Type.String({ minLength: 1, maxLength: 100 }),
@@ -158,7 +150,7 @@ export type GrantPullRequest = Static<typeof GrantPullRequestSchema>;
  *   connections      要只读的其他连接（例如 cdp、atlassian）。
  */
 const scopeProperties = <E extends readonly string[]>(events: E) => ({
-  repos: Type.Optional(Type.Array(Type.String({ pattern: GITHUB_REPO, maxLength: 140 }), { maxItems: 8 })),
+  repos: Type.Optional(Type.Array(Type.String({ pattern: REPOSITORY_NAME, maxLength: 140 }), { maxItems: 8 })),
   localRepos: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 8 })),
   pullRequest: Type.Optional(GrantPullRequestSchema),
   reviewEvents: Type.Optional(Type.Array(Literals(events), { maxItems: events.length })),
@@ -188,16 +180,28 @@ export type GrantArgRule = Static<typeof GrantArgRuleSchema>;
 
 /**
  * 一条规则。
- *   id          在这份清单里唯一，放宽和撤销按它增删（例如 read:github:acme/x）。
- *   connection  连接的 key 或别名（github、local、cdp、atlassian、custom-3）。
- *   tools       "read" 是这个连接上所有只读的工具；数组是点名的这几个工具（可以是写工具）。
- *   args        参数约束。连接中心检查的是参数加上守卫从参数里认出的事实（例如 GitHub 搜索词里的 repo:）。
- *   label       给人看的一句话。
+ *   id            在这份清单里唯一，放宽和撤销按它增删（例如 read:github:acme/x）。
+ *   connection    连接的 key 或别名（github、local、cdp、atlassian、custom-3）。
+ *   tools         "read" 是这个连接上所有只读的工具；"declared" 是声明属于 capabilities 里某个能力的工具
+ *                 （连接的工具元数据，connection-capabilities.ts），参数还要满足那条声明；数组是点名的这几个工具（可以是写工具）。
+ *   capabilities  tools 是 "declared" 时授予的能力（例如 review_comment、approve）。
+ *   target        tools 是 "declared" 时能力指向的对象（owner、repo、number）。哪个参数对应哪一部分，由工具元数据的 target 说。
+ *   args          参数约束。连接中心检查的是参数加上守卫从参数里认出的事实（例如 GitHub 搜索词里的 repo:）。
+ *   label         给人看的一句话。
  */
 export const RunGrantRuleSchema = StrictObject({
   id: Type.String({ minLength: 1, maxLength: 200 }),
   connection: Type.String({ minLength: 1, maxLength: 40 }),
-  tools: Type.Union([Type.Literal("read"), Type.Array(Type.String({ minLength: 1, maxLength: 100 }), { minItems: 1, maxItems: 20 })]),
+  tools: Type.Union([
+    Type.Literal("read"), Type.Literal("declared"),
+    Type.Array(Type.String({ minLength: 1, maxLength: 100 }), { minItems: 1, maxItems: 20 }),
+  ]),
+  capabilities: Type.Optional(Type.Array(Literals(GRANT_CAPABILITIES), { minItems: 1, maxItems: GRANT_CAPABILITIES.length })),
+  target: Type.Optional(StrictObject({
+    owner: Type.String({ minLength: 1, maxLength: 100 }),
+    repo: Type.String({ minLength: 1, maxLength: 100 }),
+    number: Type.Integer({ minimum: 1 }),
+  })),
   args: Type.Optional(Type.Record(Type.String({ minLength: 1, maxLength: 60 }), GrantArgRuleSchema)),
   label: Type.String({ minLength: 1, maxLength: 200 }),
 });
@@ -249,41 +253,38 @@ function eventsLabel(events: readonly GrantReviewEvent[], locale: Locale): strin
   return events.map((event) => event === "APPROVE" ? m.approve : event === "REQUEST_CHANGES" ? m.requestChanges : m.comment).join(m.eventSeparator);
 }
 
-/** GitHub 仓库的只读规则。 */
-export function githubReadRule(name: string, locale: Locale = "zh"): RunGrantRule {
+/** 代码仓库（owner/name）的只读规则。connection 是仓库所在的连接（工具元数据里声明了 PR 对象的那个，core 的 repositoryConnection）。 */
+export function repositoryReadRule(connection: string, name: string, locale: Locale = "zh"): RunGrantRule {
   const { owner, repo } = splitRepo(name);
   return {
-    id: `read:github:${lower(name)}`, connection: GITHUB_CONNECTION, tools: "read",
+    id: `read:${lower(connection)}:${lower(name)}`, connection, tools: "read",
     args: { owner: { oneOf: [owner] }, repo: { oneOf: [repo] } },
     label: runGrantMessages(locale).readOnly(name),
   };
 }
 
+/** review 结论 → 派活的能力（connection-capabilities.ts）。 */
+export const REVIEW_EVENT_CAPABILITY: Readonly<Record<GrantReviewEvent, GrantCapability>> = {
+  COMMENT: "review_comment", REQUEST_CHANGES: "request_changes", APPROVE: "approve",
+};
+
 /**
- * 在一个 PR 上发 review 的两条规则：pull_request_review_write（只能 create、submit_pending、delete_pending，
- * event 只能是给的那几种）和 add_comment_to_pending_review（行内评论）。APPROVE 还要过 GitHub 守卫的四条检查。
+ * 在一个 PR 上发 review 的规则：一条能力规则，授予结论对应的能力，对象是这个 PR。放行哪些工具、参数是什么值，
+ * 由连接的工具元数据决定（数据文件，connection-capabilities.ts）：授予了「批准」，元数据里批准用到的工具都放行。
+ * 「什么时候能批准」由评审 agent 的 skill 和校验脚本判断。connection 是 PR 所在的连接，由调用方从工具元数据取（core 的
+ * repositoryConnection），这里不写任何连接的名字。
  */
-export function pullRequestReviewRules(pr: GrantPullRequest, events: readonly GrantReviewEvent[], locale: Locale = "zh"): RunGrantRule[] {
+export function pullRequestReviewRules(
+  connection: string, pr: GrantPullRequest, events: readonly GrantReviewEvent[], locale: Locale = "zh",
+): RunGrantRule[] {
   if (!events.length) return [];
   const name = `${pr.owner}/${pr.repo}#${pr.number}`;
-  const target = { owner: { oneOf: [pr.owner] }, repo: { oneOf: [pr.repo] }, pullNumber: { oneOf: [pr.number] } };
-  return [
-    {
-      id: `review:${lower(name)}:${[...events].sort().join("+").toLowerCase()}`,
-      connection: GITHUB_CONNECTION, tools: [GITHUB_REVIEW_TOOLS.write],
-      args: {
-        ...target,
-        method: { oneOf: [...GITHUB_REVIEW_WRITE_METHODS] },
-        event: { oneOf: [...events], optional: true },
-      },
-      label: runGrantMessages(locale).reviewOn(name, eventsLabel(events, locale)),
-    },
-    {
-      id: `review-comment:${lower(name)}`, connection: GITHUB_CONNECTION, tools: [GITHUB_REVIEW_TOOLS.comment],
-      args: target,
-      label: runGrantMessages(locale).inlineComments(name),
-    },
-  ];
+  const capabilities = [...new Set(events.map((event) => REVIEW_EVENT_CAPABILITY[event]))];
+  return [{
+    id: `review:${lower(name)}:${[...events].sort().join("+").toLowerCase()}`,
+    connection, tools: "declared", capabilities, target: { owner: pr.owner, repo: pr.repo, number: pr.number },
+    label: runGrantMessages(locale).reviewOn(name, eventsLabel(events, locale)),
+  }];
 }
 
 /** 本地仓库的只读规则（连接中心的 local 连接，参数 repo 是仓库名）。 */
@@ -300,17 +301,31 @@ export function connectionReadRule(connection: string, locale: Locale = "zh"): R
   return { id: `read:${lower(connection)}`, connection, tools: "read", label: runGrantMessages(locale).readOnly(connection) };
 }
 
-/** 一份已经核对过的范围生成的规则。重复的规则（同一个 id）只留一条。 */
+/** 有仓库或 PR 要授权、调用方却没给仓库所在的连接时抛错。 */
+function requireRepositoryConnection(connection: string | null | undefined): string {
+  if (!connection) {
+    throw new GrantError("没有代码仓库所在的连接：工具元数据里没有声明 PR 对象的连接（skill 的 connections/*.json），不能授权仓库或 PR");
+  }
+  return connection;
+}
+
+/**
+ * 一份已经核对过的范围生成的规则。重复的规则（同一个 id）只留一条。
+ * repositoryConnection 是仓库和 PR 所在的连接（core 的 repositoryConnection 从工具元数据取）；有仓库或 PR 时必须给。
+ */
 export function grantRulesForScope(scope: {
   repos: readonly string[];
   localRepos: readonly GrantLocalRepo[];
   pullRequest: GrantPullRequest | null;
   reviewEvents: readonly GrantReviewEvent[];
   connections: readonly string[];
+  repositoryConnection?: string | null;
 }, locale: Locale = "zh"): RunGrantRule[] {
+  const repoConnection = scope.repos.length || (scope.pullRequest && scope.reviewEvents.length)
+    ? requireRepositoryConnection(scope.repositoryConnection) : "";
   const rules = [
-    ...scope.repos.map((name) => githubReadRule(name, locale)),
-    ...(scope.pullRequest ? pullRequestReviewRules(scope.pullRequest, scope.reviewEvents, locale) : []),
+    ...scope.repos.map((name) => repositoryReadRule(repoConnection, name, locale)),
+    ...(scope.pullRequest ? pullRequestReviewRules(repoConnection, scope.pullRequest, scope.reviewEvents, locale) : []),
     ...scope.localRepos.map((entry) => localReadRule(entry.name, locale)),
     ...scope.connections.map((connection) => connectionReadRule(connection, locale)),
   ];
@@ -338,6 +353,8 @@ export function computeRunGrant(input: {
   resolveLocalRepo: (name: string) => GrantLocalRepo | null;
   // 规则的 label 用的语言，缺省 zh。
   locale?: Locale;
+  // 仓库和 PR 所在的连接（core 的 repositoryConnection 从工具元数据取）。有仓库或 PR 时必须给。
+  repositoryConnection?: string | null;
 }): ComputedRunGrant {
   if (!(GRANT_INTENTS as readonly string[]).includes(input.intent)) throw new GrantError(`不认识的意图：${String(input.intent)}`);
   if (!Value.Check(GrantScopeSchema, input.scope)) {
@@ -414,22 +431,31 @@ export function computeRunGrant(input: {
     grant: {
       version: 1,
       intent: input.intent,
-      rules: grantRulesForScope({ repos, localRepos, pullRequest, reviewEvents, connections }, input.locale),
+      rules: grantRulesForScope({ repos, localRepos, pullRequest, reviewEvents, connections, repositoryConnection: input.repositoryConnection }, input.locale),
       localRepos,
     },
     dropped,
   };
 }
 
+/** 清单里已有的仓库所在的连接：能力规则的连接，或者只读规则里按 owner、repo 定仓库的那个连接。没有时为 null。 */
+function grantRepositoryConnection(grant: RunGrant): string | null {
+  const rule = grant.rules.find((entry) => entry.tools === "declared" && entry.target)
+    ?? grant.rules.find((entry) => entry.connection !== LOCAL_REPO_CONNECTION && entry.args?.owner && entry.args?.repo);
+  return rule?.connection ?? null;
+}
+
 /**
  * 用户放宽：把范围生成的规则加进清单（不受意图的上限限制）。已经有的规则不重复加。
  * 返回新清单和这次真正加上的规则（撤销时按它们的 id 删掉）。
+ * repositoryConnection 不给时用清单里已有的仓库所在的连接。
  */
 export function widenRunGrant(
   grant: RunGrant,
   scope: GrantScope,
   resolveLocalRepo: (name: string) => GrantLocalRepo | null,
   locale: Locale = "zh",
+  repositoryConnection?: string | null,
 ): { grant: RunGrant; added: RunGrantRule[]; addedLocalRepos: GrantLocalRepo[]; unresolved: string[] } {
   if (!Value.Check(GrantScopeSchema, scope)) throw new GrantError("范围的格式不对");
   if (scope.reviewEvents?.length && !scope.pullRequest) throw new GrantError("要给 review 结论，必须同时给 pullRequest");
@@ -454,6 +480,7 @@ export function widenRunGrant(
     pullRequest: scope.pullRequest ?? null,
     reviewEvents: scope.reviewEvents ?? [],
     connections: scope.connections ?? [],
+    repositoryConnection: repositoryConnection ?? grantRepositoryConnection(grant),
   }, locale);
   const added = candidates.filter((rule) => !grant.rules.some((existing) => existing.id === rule.id));
   return {
@@ -484,6 +511,8 @@ export interface GrantCall {
   readOnly: boolean;
   // 参数，加上守卫从参数里认出的事实（例如 GitHub 搜索词里 repo: 后面的 owner 和 repo）。事实优先于同名的参数。
   facts: Readonly<Record<string, unknown>>;
+  // 这个连接的工具元数据（连接中心按连接加载的数据文件）。能力规则按它放行；没有时能力规则不放行任何工具。
+  profile?: ConnectionCapabilityProfile | null;
 }
 
 export type GrantCheck =
@@ -496,8 +525,8 @@ function sameValue(allowed: string | number | boolean, actual: unknown): boolean
   return actual === allowed;
 }
 
-function argProblem(rule: RunGrantRule, facts: Readonly<Record<string, unknown>>): string | null {
-  for (const [name, constraint] of Object.entries(rule.args ?? {})) {
+function argProblem(args: Readonly<Record<string, GrantArgRule>> | undefined, facts: Readonly<Record<string, unknown>>): string | null {
+  for (const [name, constraint] of Object.entries(args ?? {})) {
     const value = facts[name];
     if (value === undefined || value === null) {
       if (constraint.optional) continue;
@@ -510,28 +539,97 @@ function argProblem(rule: RunGrantRule, facts: Readonly<Record<string, unknown>>
   return null;
 }
 
+const callNames = (call: Pick<GrantCall, "connection" | "aliases">): string[] => [call.connection, ...(call.aliases ?? [])];
+
 /**
- * 这一次调用在不在清单里。有一条规则放行就放行；都不放行时，给出最接近的那条规则说的原因。
- * 只看清单。守卫（例如 APPROVE 的四条检查）和硬性底线由连接中心另外检查。
+ * 这条规则管不管这个工具（只看工具，不看参数）：只读规则管只读工具，点名的规则管点到的工具，
+ * 能力规则管声明属于它某个能力的工具。连接中心给 agent 列工具时也按它筛。
+ */
+export function grantRuleCoversTool(rule: RunGrantRule, call: Pick<GrantCall, "connection" | "aliases" | "tool" | "readOnly" | "profile">): boolean {
+  if (!new Set(callNames(call).map(lower)).has(lower(rule.connection))) return false;
+  if (rule.tools === "read") return call.readOnly;
+  if (rule.tools === "declared") {
+    const granted = new Set(rule.capabilities ?? []);
+    return declaredToolCapabilities(call.profile, call.tool).some((entry) => granted.has(entry.capability));
+  }
+  return rule.tools.includes(call.tool);
+}
+
+/** 能力规则放行一个工具时，给 agent 看的参数说明：每个授予的能力下参数能填什么。 */
+export function grantRuleToolHint(rule: RunGrantRule, call: Pick<GrantCall, "tool" | "profile">): string {
+  if (rule.tools !== "declared") return rule.label;
+  const granted = new Set(rule.capabilities ?? []);
+  const uses = declaredToolCapabilities(call.profile, call.tool).filter((entry) => granted.has(entry.capability)).map((entry) => {
+    const args = Object.entries(entry.args ?? {}).map(([name, constraint]) => `${name}=${constraint.oneOf.join("/")}${constraint.optional ? "（可不填）" : ""}`);
+    return args.length ? `${entry.capability}：${args.join("，")}` : entry.capability;
+  });
+  return uses.length ? `${rule.label}（${uses.join("；")}）` : rule.label;
+}
+
+/** 能力规则的对象换成参数约束：参数名按工具元数据的 target。规则没写对象时，target 里的参数都要和一个不可能的值相等（拒绝）。 */
+function targetArgs(rule: RunGrantRule, profile: ConnectionCapabilityProfile): Record<string, GrantArgRule> {
+  const target = rule.target;
+  return Object.fromEntries(Object.entries(profile.target).map(([arg, part]) => {
+    if (!target || !(CAPABILITY_TARGET_PARTS as readonly string[]).includes(part)) return [arg, { oneOf: ["（规则没有写对象）"] }];
+    return [arg, { oneOf: [target[part]] }];
+  }));
+}
+
+const ruleName = (rule: RunGrantRule) => `规则 ${rule.id}「${rule.label}」`;
+
+/** 能力规则检查一次调用：对象对得上，并且有一条属于授予的能力的声明，参数满足它。不放行时返回原因（不带规则名）。 */
+function declaredProblem(rule: RunGrantRule, call: GrantCall): string | null {
+  const profile = call.profile;
+  if (!profile) return `连接 ${call.connection} 没有工具元数据，能力规则不放行它的写工具`;
+  const target = argProblem(targetArgs(rule, profile), call.facts);
+  if (target) return target;
+  const declared = declaredToolCapabilities(profile, call.tool);
+  if (!declared.length) return `${call.tool} 没有声明属于哪个能力，能力规则不放行它`;
+  const granted = rule.capabilities ?? [];
+  const usable = declared.filter((entry) => granted.includes(entry.capability));
+  if (usable.some((entry) => argProblem(entry.args, call.facts) === null)) return null;
+  // 这样的参数要用到哪个能力：授权里没有它时直接说出来，执行者交回时能写明缺的是哪一个能力。
+  const needed = [...new Set(declared.filter((entry) => argProblem(entry.args, call.facts) === null).map((entry) => entry.capability))];
+  if (needed.length) return `这样调用 ${call.tool} 要用能力 ${needed.join(" 或 ")}，授权里只有 ${granted.join("、")}`;
+  const first = usable[0] ?? declared[0]!;
+  return `${argProblem(first.args, call.facts)}（能力 ${first.capability} 下）`;
+}
+
+/**
+ * 这一次调用在不在清单里。有一条规则放行就放行；都不放行时，给出最接近的那条规则说的原因，写明规则的 id 和那句话：
+ * 执行者把它原样交回，看的人知道是哪条规则拒的。
+ * 只看清单。守卫（例如 APPROVE 的底线检查）和硬性底线由连接中心另外检查。
  */
 export function checkGrantCall(grant: RunGrant, call: GrantCall): GrantCheck {
-  const names = new Set([call.connection, ...(call.aliases ?? [])].map(lower));
+  const names = new Set(callNames(call).map(lower));
   const onConnection = grant.rules.filter((rule) => names.has(lower(rule.connection)));
   if (!onConnection.length) return { ok: false, reason: `清单里没有 ${call.connection} 这个连接` };
-  const forTool = onConnection.filter((rule) => rule.tools === "read" ? call.readOnly : rule.tools.includes(call.tool));
+  const forTool = onConnection.filter((rule) => grantRuleCoversTool(rule, call));
   if (!forTool.length) {
+    // 有能力规则、工具却不属于授予的能力：说清是缺工具元数据，还是缺哪个能力。
+    const declaredRule = onConnection.find((rule) => rule.tools === "declared");
+    if (declaredRule && !call.readOnly) {
+      if (!call.profile) return { ok: false, reason: `连接 ${call.connection} 没有工具元数据，能力规则不放行它的写工具（${ruleName(declaredRule)}）` };
+      const needed = [...new Set(declaredToolCapabilities(call.profile, call.tool)
+        .filter((entry) => argProblem(entry.args, call.facts) === null).map((entry) => entry.capability))];
+      if (needed.length) {
+        return { ok: false, reason: `这样调用 ${call.tool} 要用能力 ${needed.join(" 或 ")}，授权里只有 ${(declaredRule.capabilities ?? []).join("、")}（${ruleName(declaredRule)}）` };
+      }
+    }
+    const writers = onConnection.filter((rule) => rule.tools !== "read");
     return {
       ok: false,
       reason: call.readOnly
         ? `清单里没有 ${call.connection} 的 ${call.tool}`
-        : `${call.tool} 会写入 ${call.connection}，清单里没有这个写操作`,
+        : `${call.tool} 会写入 ${call.connection}，清单里没有放行它的规则`
+          + (writers.length ? `（这个连接上能写的规则：${writers.map(ruleName).join("、")}）` : ""),
     };
   }
   let reason: string | null = null;
   for (const rule of forTool) {
-    const problem = argProblem(rule, call.facts);
+    const problem = rule.tools === "declared" ? declaredProblem(rule, call) : argProblem(rule.args, call.facts);
     if (problem === null) return { ok: true, rule };
-    reason ??= `${problem}（规则：${rule.label}）`;
+    reason ??= `${problem}（${ruleName(rule)}）`;
   }
   return { ok: false, reason: reason ?? `清单不允许这次调用` };
 }

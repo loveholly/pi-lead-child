@@ -130,7 +130,7 @@ describe("the agent task dispatcher", () => {
     expect(f.hub.runReads(dispatched.runId).records()).toEqual([]);
     expect(f.gh.submitted(PR.owner, PR.repo, PR.number)).toMatchObject([{ state: "COMMENTED" }]);
     expect(listRunToolCalls(f.db, dispatched.runId).find((entry) => entry.decision === "refused")).toMatchObject({
-      tool: "pull_request_review_write", reason: expect.stringContaining("event 是 APPROVE"),
+      tool: "pull_request_review_write", reason: expect.stringContaining("要用能力 approve"),
     });
     // 工单跟着收尾：done；Run finished；不升 blocker。
     expect(getItem(f.db, dispatched.itemId)?.stage).toBe("done");

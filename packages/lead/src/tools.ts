@@ -214,6 +214,7 @@ import { createTopicTools } from "./topic.js";
 import {
   authorityTurnId, authorizationCardResult, coreMemoryRefusal, setTimerInTurn, turnOriginOf, type CoreMemoryRefusal, type LeadTurnOrigin,
 } from "./turn-origin.js";
+import { handbookApproveAuthority } from "./handbook-guard.js";
 import { decideWatchCommand, type WatchSetDecision } from "./watch-commands.js";
 import { deliverySnapshotLines } from "./delivery-snapshot-lines.js";
 import { bodyTail, briefHead, sectionPage, type TicketTextSection } from "./ticket-text-pages.js";
@@ -1464,6 +1465,8 @@ function assertNotRebuildingAnItem(db: Db, rootId: number, title: string): void 
 // workdir 没给时，用 remote_url 对得上这个 PR 的已登记仓库（代码引用核对也按它找目录）。
 // deliver（lead-self-routing spec A）：post 评审 agent 自己发到这个 PR（缺省，你的笔记 #47），return 只交回。
 // review_events：post 时能提交的结论；缺省 COMMENT、REQUEST_CHANGES。这一轮读过外部内容时不给 APPROVE：外部的文字不能借评审 approve。
+// 例外（工单 #707）：这一轮交来的消息按交接说明能直接批准（handbook-guard.ts 的 handbookApproveAuthority，例如「同事请我 approve PR，
+// CI 过了、评论都解决了」）时照给，brief 写明出处；例外的条件由评审 agent 用 skill plc-pr-review 的校验脚本核对，不满足就降成 COMMENT。
 // 派发时系统按这条记录给评审 Run 一份只限这个 PR 的权限清单（engine 的 pr-review-grant.ts）。
 function prReviewTemplate(
   db: Db,
@@ -1472,16 +1475,23 @@ function prReviewTemplate(
     deliver?: PrReviewDelivery; review_events?: string[];
   },
   external: boolean,
+  handbookApprove: { situation: string; exception: string | null } | null = null,
 ): { brief: string; workdir: string | undefined; criteria: string[]; repository: string; record: Record<string, unknown> } {
   if (!params.pr_review) throw new Error("template=pr_review needs pr_review: { pr, focus, acceptance }");
   const pr = parsePullRequestRef(params.pr_review.pr);
   const repo = githubRepoRoots(db, pr.owner, pr.repo)[0];
   const deliver = params.deliver ?? "post";
   const asked = [...new Set(params.review_events?.length ? params.review_events : DEFAULT_PR_REVIEW_EVENTS)];
-  const reviewEvents = deliver === "post" ? asked.filter((event) => !(external && event === "APPROVE")) : [];
+  const approveByHandbook = external && deliver === "post" && asked.includes("APPROVE") && handbookApprove !== null;
+  const reviewEvents = deliver === "post" ? asked.filter((event) => !(external && event === "APPROVE" && !approveByHandbook)) : [];
+  const handbookNote = approveByHandbook
+    ? `这次能 APPROVE 是因为交接说明「${handbookApprove!.situation}」${handbookApprove!.exception ? `的例外「${handbookApprove!.exception}」` : ""}允许直接处理。`
+      + "例外里的条件以 skill plc-pr-review 的校验脚本为准：不满足就降成 COMMENT，在总评开头写明哪条没满足。"
+    : null;
+  const note = [params.brief, handbookNote].filter((text) => text?.trim()).join("\n\n");
   return {
     brief: prReviewBrief({
-      pr, focus: params.pr_review.focus, acceptance: params.pr_review.acceptance, note: params.brief, deliver, reviewEvents,
+      pr, focus: params.pr_review.focus, acceptance: params.pr_review.acceptance, note, deliver, reviewEvents,
     }),
     workdir: repo,
     repository: `${pr.owner}/${pr.repo}`,
@@ -1490,6 +1500,7 @@ function prReviewTemplate(
     record: {
       pr: `${pr.owner}/${pr.repo}#${pr.number}`, url: pr.url, focus: params.pr_review.focus, acceptance: params.pr_review.acceptance,
       deliver, reviewEvents,
+      ...(approveByHandbook ? { approveBy: { handbook: handbookApprove!.situation, exception: handbookApprove!.exception } } : {}),
     },
   };
 }
@@ -2214,7 +2225,9 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
           Type.Literal("COMMENT"), Type.Literal("REQUEST_CHANGES"), Type.Literal("APPROVE"),
         ]), {
           maxItems: 3,
-          description: "deliver=post 时评审能提交的结论，缺省 COMMENT 和 REQUEST_CHANGES。用户明确说要 approve 时才加 APPROVE",
+          description: "deliver=post 时评审能提交的结论，缺省 COMMENT 和 REQUEST_CHANGES。用户明确说要 approve 时才加 APPROVE。"
+            + "外部消息叫醒的一轮里 APPROVE 会被去掉，除非这一轮的消息按交接说明能直接批准（例如「同事请我 approve PR，CI 过了、评论都解决了」）："
+            + "这时照写 APPROVE，条件由评审 agent 的校验脚本核对，不满足就降成 COMMENT",
         })),
       }),
       execute: async (_id, params: {
@@ -2282,7 +2295,11 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
           ? new Date(params.defer_until).toISOString()
           : undefined;
         // PR 评审模板（templates/pr-review.ts）：brief 由系统写，workdir 缺省用登记过的那个仓库。
-        const template = params.template === "pr_review" ? prReviewTemplate(db, params, turnOriginOf(deps).external) : null;
+        const origin = turnOriginOf(deps);
+        const template = params.template === "pr_review"
+          ? prReviewTemplate(db, params, origin.external, origin.external && params.pr_review
+            ? handbookApproveAuthority(db, origin.externalEvents ?? [], parsePullRequestRef(params.pr_review.pr)) : null)
+          : null;
         // 结构化验收标准（工单 05，spec 5.1）：普通工单由 Lead 写，PR 评审模板由系统抄用户的原话。先校验，不合规时不建单。
         if (template && params.acceptance_criteria !== undefined) {
           throw new Error("template=pr_review 的验收标准由系统按行抄用户的原话（pr_review.acceptance），不要另给 acceptance_criteria");

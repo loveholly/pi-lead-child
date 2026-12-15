@@ -10,7 +10,7 @@
 // 这张工单的 Run 的 purpose 是 lookup：内核里「进程内的受限 Run，结果交给通道，不是交付」这一类。代查（lookup.ts）退役以后它只剩这一种。
 import { join } from "node:path";
 import { Value } from "typebox/value";
-import type { Item } from "@pi-lead-child/core";
+import { repositoryConnection, type Item } from "@pi-lead-child/core";
 import type { ConnectionHub } from "@pi-lead-child/connections";
 import { runItem, liveChildren } from "@pi-lead-child/engine";
 import {
@@ -300,7 +300,11 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
       });
     const timeoutMs = timeoutOf(request.intent);
     const bound = request.bound ?? DEFAULT_INTENT_GRANT_BOUNDS[request.intent];
-    const { grant, dropped } = computeRunGrant({ intent: request.intent, scope: request.scope, bound, resolveLocalRepo: options.resolveLocalRepo, locale: "zh" });
+    const { grant, dropped } = computeRunGrant({
+      intent: request.intent, scope: request.scope, bound, resolveLocalRepo: options.resolveLocalRepo, locale: "zh",
+      // 仓库和 PR 所在的连接从随 skill 发的工具元数据取，daemon 不写连接的名字。
+      repositoryConnection: repositoryConnection(),
+    });
     const labels = describeRunGrant(grant);
     const brief = [
       `${INTENT_WORDS[request.intent]}（通道派的工单）。${oneLine(request.request.summary, 300)}`,

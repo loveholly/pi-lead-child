@@ -4,7 +4,8 @@
 //   - pull_request_read（只读）：get、get_diff、get_files、get_review_comments（review 线程，带 isResolved）、get_reviews、
 //     get_check_runs、get_status；
 //   - pull_request_review_write（写）：create（不带 event 时建 pending review）、submit_pending、delete_pending、resolve_thread；
-//   - add_comment_to_pending_review（写）、add_issue_comment（写）、merge_pull_request（写，测试检查没有人调用它）；
+//   - add_comment_to_pending_review（写）、add_reply_to_pull_request_comment（写，回复线程的第一条评论）、add_issue_comment（写）、
+//     merge_pull_request（写，测试检查没有人调用它）；
 //   - get_file_contents、search_code（只读）。
 // 提交的 review 里每一条行内评论开一个没 resolve 的 review 线程（和 GitHub 一样）。
 // 行为照 GitHub 的规则：一个人在一个 PR 上同时只能有一个 pending review；列 review 时只看得到自己的 pending review；
@@ -31,7 +32,10 @@ export interface FakePullRequest {
   threads?: FakeThread[];
 }
 
-export interface FakeThread { id: string; isResolved: boolean; path?: string; line?: number; body?: string }
+// author：发起线程的账号（第一条评论的作者），不给时是登录的账号。commentId：第一条评论的 id。replies：回复的正文。
+export interface FakeThread {
+  id: string; isResolved: boolean; path?: string; line?: number; body?: string; author?: string; commentId?: number; replies?: string[];
+}
 
 export interface FakeReviewComment { path: string; line: number; side: string; body: string }
 
@@ -207,7 +211,12 @@ export class FakeGithub {
               text: JSON.stringify({
                 reviewThreads: this.threads(pr.owner, pr.repo, pr.number).map((thread) => ({
                   id: thread.id, isResolved: thread.isResolved, isOutdated: false,
-                  comments: { nodes: [{ path: thread.path ?? null, line: thread.line ?? null, body: thread.body ?? "" }] },
+                  comments: {
+                    nodes: [
+                      { id: thread.commentId ?? null, author: { login: thread.author ?? this.login }, path: thread.path ?? null, line: thread.line ?? null, body: thread.body ?? "" },
+                      ...(thread.replies ?? []).map((body) => ({ author: { login: this.login }, body })),
+                    ],
+                  },
                 })),
               }),
               isError: false,
@@ -273,6 +282,12 @@ export class FakeGithub {
         review.comments.push({ path: String(args.path), line, side, body: String(args.body) });
         return { text: "pull request review comment successfully added to pending review", isError: false };
       }
+      case "add_reply_to_pull_request_comment": {
+        const thread = this.threads(pr.owner, pr.repo, pr.number).find((entry) => entry.commentId !== undefined && entry.commentId === Number(args.commentId));
+        if (!thread) return error("comment not found");
+        (thread.replies ??= []).push(String(args.body ?? ""));
+        return { text: JSON.stringify({ id: 1, html_url: `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}#discussion_r${String(args.commentId)}` }), isError: false };
+      }
       case "merge_pull_request":
         return { text: "merged", isError: false };
       default:
@@ -296,11 +311,15 @@ const TOOLS = [
   },
   {
     name: "pull_request_review_write", description: "Create and/or submit, delete review of a pull request",
-    inputSchema: object({ method: { type: "string" }, owner: { type: "string" }, repo: { type: "string" }, pullNumber: { type: "number" }, body: { type: "string" }, event: { type: "string" }, commitID: { type: "string" } }, ["method", "owner", "repo", "pullNumber"]),
+    inputSchema: object({ method: { type: "string" }, owner: { type: "string" }, repo: { type: "string" }, pullNumber: { type: "number" }, body: { type: "string" }, event: { type: "string" }, commitID: { type: "string" }, threadId: { type: "string" } }, ["method", "owner", "repo", "pullNumber"]),
   },
   {
     name: "add_comment_to_pending_review", description: "Add review comment to the requester's latest pending pull request review",
     inputSchema: object({ owner: { type: "string" }, repo: { type: "string" }, pullNumber: { type: "number" }, path: { type: "string" }, body: { type: "string" }, subjectType: { type: "string" }, line: { type: "number" }, side: { type: "string" } }, ["owner", "repo", "pullNumber", "path", "body", "subjectType"]),
+  },
+  {
+    name: "add_reply_to_pull_request_comment", description: "Add a reply to an existing pull request comment",
+    inputSchema: object({ owner: { type: "string" }, repo: { type: "string" }, pullNumber: { type: "number" }, commentId: { type: "number" }, body: { type: "string" } }, ["owner", "repo", "pullNumber", "commentId", "body"]),
   },
   {
     name: "add_issue_comment", description: "Add a comment to an issue or pull request",

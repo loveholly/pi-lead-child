@@ -1324,6 +1324,7 @@ export * from "./lead-queue.ts";
 export * from "./lead-follow-ups.ts";
 export * from "./channel-lookup.ts";
 export * from "./run-grants.ts";
+export * from "./connection-capabilities.ts";
 export * from "./agent-tasks.ts";
 export * from "./channel-settings.ts";
 export * from "./memory.ts";

@@ -40,7 +40,7 @@ function userPrReview(): { itemId: number; runId: number } {
   const itemId = createItem(db, { title: "评审 acme/x#12", brief: "b", createdBy: "lead" });
   const runId = createRun(db, { itemId });
   const scope = { pullRequest: { owner: "acme", repo: "x", number: 12 }, reviewEvents: [] };
-  const { grant, dropped } = computeRunGrant({ intent: "code_review", scope, bound: USER_PR_REVIEW_BOUND, resolveLocalRepo: () => null, locale: "zh" });
+  const { grant, dropped } = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope, bound: USER_PR_REVIEW_BOUND, resolveLocalRepo: () => null, locale: "zh" });
   insertRunGrant(db, { runId, itemId, grant, bound: USER_PR_REVIEW_BOUND, scope, dropped, actor: "system" });
   return { itemId, runId };
 }

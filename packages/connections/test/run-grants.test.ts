@@ -65,7 +65,7 @@ const LOCAL = (): GrantLocalRepo => ({ name: "x", root: repoRoot, github: "Acme/
 function grantedRun(intent: GrantIntent, scope: GrantScope): { itemId: number; runId: number } {
   const itemId = createItem(db, { title: "通道的工单", brief: "b", createdBy: "system", purpose: "lookup" });
   const runId = createRun(db, { itemId, purpose: "lookup" });
-  const { grant, dropped } = computeRunGrant({ intent, scope, resolveLocalRepo: (name) => name === "x" ? LOCAL() : null });
+  const { grant, dropped } = computeRunGrant({ repositoryConnection: "github", intent, scope, resolveLocalRepo: (name) => name === "x" ? LOCAL() : null });
   insertRunGrant(db, { itemId, runId, grant, bound: DEFAULT_INTENT_GRANT_BOUNDS[intent], scope, dropped });
   return { itemId, runId };
 }
@@ -78,13 +78,17 @@ describe("a run with a grant sees and calls only what the grant allows", () => {
     const { runId } = grantedRun("code_review", { pullRequest: PR, localRepos: ["x"] });
     const tools = await hub.searchTools("executor", {}, { runId });
     const names = tools.map((tool) => `${tool.connection}.${tool.name}`).sort();
+    // 评论的能力用到的写工具（按 GitHub 连接声明的工具元数据）都列出来，别的写工具看不到。
     expect(names).toEqual([
-      "github.add_comment_to_pending_review", "github.get_file_contents", "github.pull_request_read",
+      "github.add_comment_to_pending_review", "github.add_reply_to_pull_request_comment", "github.get_file_contents", "github.pull_request_read",
       "github.pull_request_review_write", "github.search_code",
       "local.list_dir", "local.read_file", "local.search",
     ]);
     expect(names).not.toContain("github.merge_pull_request");
-    expect(tools.find((tool) => tool.name === "pull_request_review_write")?.allowedBy).toEqual(["只在 Acme/x#101 上发 COMMENT"]);
+    expect(names).not.toContain("github.add_issue_comment");
+    expect(tools.find((tool) => tool.name === "pull_request_review_write")?.allowedBy).toEqual([
+      "只在 Acme/x#101 上发 COMMENT（review_comment：method=create/submit_pending/delete_pending/resolve_thread/unresolve_thread，event=COMMENT（可不填））",
+    ]);
   });
 
   it("checks the arguments of every call and records refusals", async () => {
@@ -97,13 +101,16 @@ describe("a run with a grant sees and calls only what the grant allows", () => {
     await expect(hub.callTool("github", "merge_pull_request", { owner: "Acme", repo: "x", pullNumber: 101 }, asRun(runId)))
       .rejects.toMatchObject({ code: "grant_denied" });
     await expect(hub.callTool("github", "pull_request_review_write", { ...prArgs(), method: "create", event: "APPROVE", body: "lgtm" }, asRun(runId)))
-      .rejects.toMatchObject({ code: "grant_denied", message: expect.stringContaining("event") });
+      .rejects.toMatchObject({ code: "grant_denied", message: expect.stringContaining("要用能力 approve，授权里只有 review_comment（规则 review:acme/x#101:comment") });
     expect(gh.calls.map((call) => call.tool)).toEqual(["get_file_contents"]);
     const audit = listRunToolCalls(db, runId);
     expect(audit.map((call) => [call.tool, call.decision])).toEqual([
       ["get_file_contents", "allowed"], ["get_file_contents", "refused"], ["merge_pull_request", "refused"], ["pull_request_review_write", "refused"],
     ]);
-    expect(audit[2]).toMatchObject({ access: "write", reason: "merge_pull_request 会写入 github，清单里没有这个写操作" });
+    expect(audit[2]).toMatchObject({
+      access: "write",
+      reason: "merge_pull_request 会写入 github，清单里没有放行它的规则（这个连接上能写的规则：规则 review:acme/x#101:comment「只在 Acme/x#101 上发 COMMENT」）",
+    });
   });
 
   it("scopes code search by the single repo: qualifier in the query", async () => {
@@ -153,6 +160,43 @@ describe("a run with a grant sees and calls only what the grant allows", () => {
     await hub.callTool("github", "pull_request_read", { ...prArgs(), method: "get" }, asRun(runId));
     const result = await hub.callTool("github", "pull_request_review_write", approveArgs, asRun(runId)).catch((error: Error) => error);
     expect(result instanceof Error ? result.message : "").not.toMatch(/清单/);
+  });
+
+  // 工单 #707（2026-12-15，#706 的现场）：授权给了，写入却只放行建、提交、删评审，关线程被拒，只能提交 COMMENT。
+  // 现在授权里的能力决定放行哪些工具（按 GitHub 连接声明的工具元数据），批准用到的工具都能用。
+  it("lets an approve grant reply to and resolve a thread, then APPROVE the head it read", async () => {
+    const hub = await connectedHub();
+    const head = "a".repeat(40);
+    gh.threads("Acme", "x", 101).push({ id: "PRRT_1", isResolved: false, path: "src/a.ts", line: 2, body: "b 要导出吗？", author: gh.login, commentId: 11 });
+    const { runId } = grantedRun("approve", { pullRequest: PR });
+    await hub.callTool("github", "pull_request_read", { ...prArgs(), method: "get" }, asRun(runId));
+    await hub.callTool("github", "pull_request_read", { ...prArgs(), method: "get_diff" }, asRun(runId));
+    await hub.callTool("github", "add_reply_to_pull_request_comment", { ...prArgs(), commentId: 11, body: "不用导出，已确认。" }, asRun(runId));
+    await hub.callTool("github", "pull_request_review_write", { ...prArgs(), method: "resolve_thread", threadId: "PRRT_1" }, asRun(runId));
+    await hub.callTool("github", "pull_request_review_write", { ...prArgs(), method: "create", commitID: head }, asRun(runId));
+    await hub.callTool("github", "pull_request_review_write", { ...prArgs(), method: "submit_pending", event: "APPROVE", body: "LGTM" }, asRun(runId));
+    expect(gh.threads("Acme", "x", 101)[0]).toMatchObject({ isResolved: true, replies: ["不用导出，已确认。"] });
+    expect(gh.submitted("Acme", "x", 101)).toMatchObject([{ state: "APPROVED", commitId: head }]);
+    expect(listRunToolCalls(db, runId).filter((call) => call.decision === "refused")).toEqual([]);
+  });
+
+  it("refuses APPROVE on a comment-only grant and names the rule, while resolving threads still works", async () => {
+    const hub = await connectedHub();
+    gh.threads("Acme", "x", 101).push({ id: "PRRT_1", isResolved: false, author: gh.login, commentId: 11 });
+    const { runId } = grantedRun("code_review", { pullRequest: PR });
+    await hub.callTool("github", "pull_request_review_write", { ...prArgs(), method: "resolve_thread", threadId: "PRRT_1" }, asRun(runId));
+    await hub.callTool("github", "pull_request_review_write", { ...prArgs(), method: "create" }, asRun(runId));
+    const refused = await hub.callTool("github", "pull_request_review_write", { ...prArgs(), method: "submit_pending", event: "APPROVE" }, asRun(runId))
+      .catch((error: Error) => error);
+    expect(refused).toMatchObject({ code: "grant_denied" });
+    expect((refused as Error).message).toBe(
+      "拒绝：这样调用 pull_request_review_write 要用能力 approve，授权里只有 review_comment（规则 review:acme/x#101:comment「只在 Acme/x#101 上发 COMMENT」）",
+    );
+    expect(gh.threads("Acme", "x", 101)[0]!.isResolved).toBe(true);
+    expect(gh.submitted("Acme", "x", 101)).toEqual([]);
+    expect(listRunToolCalls(db, runId).find((call) => call.decision === "refused")).toMatchObject({
+      tool: "pull_request_review_write", reason: expect.stringContaining("规则 review:acme/x#101:comment"),
+    });
   });
 
   it("keeps the user's per-connection role settings", async () => {

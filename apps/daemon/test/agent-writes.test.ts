@@ -46,7 +46,7 @@ async function hub(): Promise<ConnectionHub> {
 function reviewRun(): { itemId: number; runId: number } {
   const itemId = createItem(db, { title: "slack 代码 review：王小明 的请求", brief: "b", createdBy: "system", purpose: "lookup" });
   const runId = createRun(db, { itemId, purpose: "lookup" });
-  const { grant } = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
+  const { grant } = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
   insertRunGrant(db, { itemId, runId, grant, bound: DEFAULT_INTENT_GRANT_BOUNDS.code_review, scope: { pullRequest: PR } });
   return { itemId, runId };
 }

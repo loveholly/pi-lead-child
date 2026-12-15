@@ -25,6 +25,16 @@ This repository is public (user, 2026-10-30: 「务必保护机密信息和我�
 - Every UI surface derives the current ticket state from the same `TicketSummary`. Historical event labels describe the event and must not imply a conflicting current state.
 - A fix is complete only when its regression test fails against the old behavior and passes with the fix.
 
+## No Platform-Specific Logic
+
+The daemon, engine, lead and protocol code holds no logic or names for any one platform (a code host, a chat tool, a tracker). Ticket #707 (2026-12-15) came from a grant that named one platform's tools in code: the capability was granted, but the write rules did not cover the tools it needed.
+
+- A platform's tool names, argument values and workflow preconditions are data. They ship with a skill (for example `child-skills/<role>/skills/<skill>/connections/*.json` next to the skill's scripts) or with the connection's own configuration, and generic code loads them (`loadConnectionCapabilityProfiles` in `packages/core`).
+- Generic code only loads, validates and matches that data. A grant gives capabilities (`review_comment`, `approve`); the connection's metadata says which of its tools each capability uses (`packages/protocol/src/connection-capabilities.ts`).
+- A metadata table in the source that lists one platform's tool names is still platform-specific code. Put it in a data file.
+- Workflow rules such as "approve only when every thread is resolved and the head matches" belong in the skill and its scripts, not in the daemon.
+- Before you add a branch or a constant for one platform, ask the user.
+
 ## UI Design
 
 Before you design or change any UI (conversation cards, panels, settings, genui components, mockups), read `docs/design/README.md`, then `docs/design/system/patterns.md` and the active theme (`docs/design/themes/default.md`). Follow the theme's rules; do not invent styles inside a task. If no rule covers the case, find the general card pattern it belongs to (patterns P9); if none fits, ask the user and add the rule first. The conversation list must never jump: expand only into an anchored panel. genui uses the same components as the app. Before you commit UI work, run the five checks in `docs/design/README.md`.

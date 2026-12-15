@@ -8,9 +8,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { loadConnectionCapabilityProfiles } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
 import {
-  checkGrantCall, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, TICKET_ACTION_IDS, type TicketActionId,
+  capabilityProfileFor, checkGrantCall, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, TICKET_ACTION_IDS, type TicketActionId,
 } from "@pi-lead-child/protocol";
 import {
   channelOwnerBinding, completeTurn, createItem, createLoopbackBinding, createRun, createTurn, getItem, getRun, getRunGrant, grantDelegationPolicy,
@@ -412,14 +413,16 @@ describe("the listing and the run agree", () => {
 
 describe("widening a sub-agent's grant", () => {
   const PR = { owner: "Acme", repo: "x", number: 101 };
+  // 能力规则按 GitHub 的工具元数据放行（随 skill 发的数据文件，core 加载）。
   const approve = { connection: "github", tool: "pull_request_review_write", readOnly: false,
-    facts: { owner: "Acme", repo: "x", pullNumber: 101, method: "submit_pending", event: "APPROVE" } };
+    facts: { owner: "Acme", repo: "x", pullNumber: 101, method: "submit_pending", event: "APPROVE" },
+    profile: capabilityProfileFor(loadConnectionCapabilityProfiles().profiles, ["github"]) };
 
   function channelTicket(): { itemId: number; runId: number } {
     const itemId = createItem(db, { title: "通道派的工单", brief: "b", createdBy: "system", purpose: "lookup" });
     const runId = createRun(db, { itemId, purpose: "lookup" });
     updateRun(db, runId, { state: "running" });
-    const { grant } = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
+    const { grant } = computeRunGrant({ repositoryConnection: "github", intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo: () => null });
     insertRunGrant(db, { itemId, runId, grant, bound: DEFAULT_INTENT_GRANT_BOUNDS.code_review, scope: { pullRequest: PR } });
     return { itemId, runId };
   }

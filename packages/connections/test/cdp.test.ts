@@ -72,7 +72,7 @@ describe("CDP as a read-only connection", () => {
     const { hub, key } = await connectCdp();
     const itemId = createItem(db, { title: "通道派的工单", brief: "b", createdBy: "system", purpose: "lookup" });
     const runId = createRun(db, { itemId, purpose: "lookup" });
-    const { grant } = computeRunGrant({ intent: "knowledge", scope: {}, resolveLocalRepo: () => null });
+    const { grant } = computeRunGrant({ repositoryConnection: "github", intent: "knowledge", scope: {}, resolveLocalRepo: () => null });
     insertRunGrant(db, { itemId, runId, grant, bound: DEFAULT_INTENT_GRANT_BOUNDS.knowledge, scope: {} });
     expect(grant.rules.map((rule) => rule.label)).toEqual(["只读 cdp"]);
 
