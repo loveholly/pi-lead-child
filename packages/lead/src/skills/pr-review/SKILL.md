@@ -17,7 +17,7 @@ description: 用户要你评审一个 GitHub PR 之前读（「review 这个 PR�
 
 - 缺省 deliver='post'：评审 agent 自己发到这个 PR（建待提交的评审、逐条加行内评论、提交），只能写这个 PR，交回的是一句话和评审的链接。用户说「PR 评审直接发行内评论」就是这种做法。
 - 用户说「先给我看看」时用 deliver='return'：评审只交回、不发，交回说明写着它有多长。你读完自己发，或者再派一个轻子 agent 去发。
-- review_events 缺省是 COMMENT 和 REQUEST_CHANGES。用户明确要 approve 时才加上 APPROVE。读过外部内容的一轮里，系统不给 APPROVE。
+- review_events 缺省是 COMMENT 和 REQUEST_CHANGES。用户明确要 approve 时才加上 APPROVE。读过外部内容的一轮里，系统不给 APPROVE，只有一种例外：这一轮的消息按交接说明能直接批准（例如「同事请我 approve PR，CI 过了、评论都解决了」）。这时 review_events 照样写 APPROVE，系统照给，brief 里写明出处。例外里的条件由评审 agent 用校验脚本核对，不满足就降成 COMMENT，不用回来问用户。
 - review_events 是给评审 agent 的能力：给了 APPROVE，批准用到的工具（建评审、回复评论、resolve 线程、以 APPROVE 提交）都放行。能不能批准由评审 agent 按它的 skill plc-pr-review 核对（head 是完整的提交号并且和现在一致、线程都已 resolve、检查没有失败），不满足时它降成 COMMENT 并写明原因。它只 resolve 我方发起的线程，别人发起的请作者处理。
 - 用户明确要你 approve 一个 PR 时，你自己用 GitHub 连接提交（pull_request_review_write，event=APPROVE，commitID 写 PR 现在的 head）。上次评审以后有新提交时，先读新的 diff，确认阻塞点改了再批。检查失败或者还在跑（例如等人批准的状态）都不拦你：你自己判断，值得说的告诉用户。
 

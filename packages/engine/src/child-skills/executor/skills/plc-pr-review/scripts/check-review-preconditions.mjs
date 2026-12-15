@@ -92,8 +92,9 @@ export function reviewThreads(value) {
         id: typeof node.id === "string" || typeof node.id === "number" ? String(node.id) : null,
         resolved,
         author: login(first) ?? login(node),
-        firstCommentId: first && (typeof first.id === "string" || typeof first.id === "number") ? String(first.id)
-          : first && typeof first.databaseId === "number" ? String(first.databaseId) : null,
+        // 回复评论的工具要 REST 的数字 id：GraphQL 的结果里 id 是节点 id（字符串），数字 id 在 databaseId。有 databaseId 时用它。
+        firstCommentId: first && typeof first.databaseId === "number" ? String(first.databaseId)
+          : first && (typeof first.id === "string" || typeof first.id === "number") ? String(first.id) : null,
       });
       return;
     }

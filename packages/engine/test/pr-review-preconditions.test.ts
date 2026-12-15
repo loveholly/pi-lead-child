@@ -71,6 +71,13 @@ describe("deciding whether a review may APPROVE", () => {
     ]);
   });
 
+  it("gives the numeric comment id for replies when GitHub returns GraphQL node ids", () => {
+    const graphql = { data: { repository: { pullRequest: { reviewThreads: { nodes: [
+      { id: "PRRT_kw1", isResolved: false, comments: { nodes: [{ id: "PRRC_kw9", databaseId: 2601, author: { login: ME } }] } },
+    ] } } } } };
+    expect(approve({ threads: graphql }).ownUnresolved).toEqual([{ id: "PRRT_kw1", firstCommentId: "2601" }]);
+  });
+
   it("treats every unresolved thread as someone else's when it cannot tell which account is ours", () => {
     const result = approve({ reviews: [], threads: threads(thread("PRRT_1", ME, false, 11)) });
     expect(result.me).toBeNull();
