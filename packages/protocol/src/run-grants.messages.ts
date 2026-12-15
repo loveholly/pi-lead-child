@@ -10,7 +10,6 @@ export const runGrantMessages = defineMessages({
     eventSeparator: ", ",
     readOnly: (name: string) => `Read only ${name}`,
     reviewOn: (name: string, events: string) => `Only on ${name}: ${events}`,
-    inlineComments: (name: string) => `Add inline comments in the review of ${name}`,
     localReadOnly: (name: string) => `Read only the local repository ${name}`,
   },
   zh: {
@@ -20,7 +19,6 @@ export const runGrantMessages = defineMessages({
     eventSeparator: "，",
     readOnly: (name) => `只读 ${name}`,
     reviewOn: (name, events) => `只在 ${name} 上${events}`,
-    inlineComments: (name) => `在 ${name} 的 review 里加行内评论`,
     localReadOnly: (name) => `只读本地仓库 ${name}`,
   },
 });

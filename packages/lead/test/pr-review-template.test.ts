@@ -77,6 +77,10 @@ describe("create_task with template=pr_review", () => {
     expect(item.brief).toContain("add_comment_to_pending_review");
     expect(item.brief).toContain("submit_pending");
     expect(item.brief).toContain("评审的链接");
+    // 工单 #707：批准的前置条件由评审 agent 的 skill 和校验脚本判断；写入被拒时照抄是哪条规则拒的。
+    expect(item.brief).toContain("skill plc-pr-review");
+    expect(item.brief).toContain("哪条规则（「规则 <id>「…」」）");
+    expect(item.brief).toContain("不要只写「需要用户放宽」");
     expect(item.brief).not.toContain("gh api");
     expect(item.brief).toContain("PLC_RUN_RUNTIME、PLC_RUN_MODEL");
     // child 拿到的第一条提示就是这份 brief。

@@ -86,7 +86,8 @@ describe("the v55 run grant migration", () => {
     reopened.close();
 
     const again = openDb(path);
-    expect(getRunGrant(again, fresh.runId)?.grant.rules).toHaveLength(3);
+    // 只读规则加一条评审的能力规则（工单 #707 以前评审是两条点名工具的规则）。
+    expect(getRunGrant(again, fresh.runId)?.grant.rules).toHaveLength(2);
     expect(again.pragma("integrity_check")).toEqual([{ integrity_check: "ok" }]);
     again.close();
   });

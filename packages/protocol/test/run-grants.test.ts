@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  checkGrantCall, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, GrantError, isRunGrant, USER_PR_REVIEW_BOUND, widenRunGrant,
-  withoutGrantRules, type GrantLocalRepo, type RunGrant,
+  checkGrantCall, computeRunGrant, CONNECTION_TOOL_CAPABILITIES, DEFAULT_INTENT_GRANT_BOUNDS, GRANT_CAPABILITIES, GRANT_REVIEW_EVENTS,
+  GrantError, grantRuleCoversTool, grantRuleToolHint, isRunGrant, pullRequestReviewRules, REVIEW_EVENT_CAPABILITY,
+  USER_PR_REVIEW_BOUND, widenRunGrant, withoutGrantRules, type GrantLocalRepo, type RunGrant,
 } from "../src/index.ts";
 
 const LOCAL: Record<string, GrantLocalRepo> = {
@@ -22,8 +23,11 @@ describe("computeRunGrant: the upper bound by intent ∩ the scope Lead picked",
     expect(grant.rules.map((rule) => rule.label)).toEqual([
       "只读 Acme/x",
       "只在 Acme/x#101 上发 COMMENT",
-      "在 Acme/x#101 的 review 里加行内评论",
     ]);
+    // 评审的规则只写能力和对象：放行哪些工具由连接声明的工具元数据决定（connection-capabilities.ts）。
+    expect(grant.rules[1]).toMatchObject({
+      tools: "declared", capabilities: ["review_comment"], args: { owner: { oneOf: ["Acme"] }, repo: { oneOf: ["x"] }, pullNumber: { oneOf: [101] } },
+    });
   });
 
   it("drops what Lead asks beyond the bound and says what it dropped", () => {
@@ -118,24 +122,35 @@ describe("checkGrantCall: every call is checked against the grant's arguments", 
 
   it("refuses reads of another repo and reads without a repo", () => {
     expect(checkGrantCall(review, githubCall("get_file_contents", { owner: "Acme", repo: "y" }, true)))
-      .toEqual({ ok: false, reason: "参数 repo 是 y，只能是 x（规则：只读 Acme/x）" });
+      .toEqual({ ok: false, reason: "参数 repo 是 y，只能是 x（规则 read:github:acme/x「只读 Acme/x」）" });
     expect(checkGrantCall(review, githubCall("search_code", { query: "foo" }, true)).ok).toBe(false);
   });
 
-  it("allows a COMMENT review on the PR and refuses APPROVE, another PR, and other methods", () => {
+  it("allows a COMMENT review on the PR, with replies and resolving threads, and refuses APPROVE, another PR, and other methods", () => {
     const base = { owner: "Acme", repo: "x", pullNumber: 101 };
     expect(checkGrantCall(review, githubCall("pull_request_review_write", { ...base, method: "create" })).ok).toBe(true);
     expect(checkGrantCall(review, githubCall("pull_request_review_write", { ...base, method: "submit_pending", event: "COMMENT" })).ok).toBe(true);
     const approve = checkGrantCall(review, githubCall("pull_request_review_write", { ...base, method: "submit_pending", event: "APPROVE" }));
-    expect(approve).toEqual({ ok: false, reason: "参数 event 是 APPROVE，只能是 COMMENT（规则：只在 Acme/x#101 上发 COMMENT）" });
-    expect(checkGrantCall(review, githubCall("pull_request_review_write", { ...base, pullNumber: 102, method: "create" })).ok).toBe(false);
-    expect(checkGrantCall(review, githubCall("pull_request_review_write", { ...base, method: "resolve_thread", threadId: "t" })).ok).toBe(false);
+    expect(approve).toEqual({
+      ok: false,
+      reason: "这样调用 pull_request_review_write 要用能力 approve，授权里只有 review_comment（规则 review:acme/x#101:comment「只在 Acme/x#101 上发 COMMENT」）",
+    });
+    expect(checkGrantCall(review, githubCall("pull_request_review_write", { ...base, pullNumber: 102, method: "create" })))
+      .toEqual({ ok: false, reason: "参数 pullNumber 是 102，只能是 101（规则 review:acme/x#101:comment「只在 Acme/x#101 上发 COMMENT」）" });
+    expect(checkGrantCall(review, githubCall("pull_request_review_write", { ...base, method: "merge" })))
+      .toEqual({ ok: false, reason: "参数 method 是 merge，只能是 create、submit_pending、delete_pending、resolve_thread、unresolve_thread（能力 review_comment 下）（规则 review:acme/x#101:comment「只在 Acme/x#101 上发 COMMENT」）" });
+    // #706（2026-12-15）：评论的能力给了，关线程的写入却被拒。现在评论这个能力用到的工具都放行。
+    expect(checkGrantCall(review, githubCall("pull_request_review_write", { ...base, method: "resolve_thread", threadId: "t" })).ok).toBe(true);
+    expect(checkGrantCall(review, githubCall("add_reply_to_pull_request_comment", { ...base, commentId: 7, body: "改好了" })).ok).toBe(true);
     expect(checkGrantCall(review, githubCall("add_comment_to_pending_review", { ...base, path: "a.ts", line: 3 })).ok).toBe(true);
   });
 
-  it("refuses write tools the grant does not name", () => {
+  it("refuses write tools no granted capability uses, naming the rules that can write", () => {
     expect(checkGrantCall(review, githubCall("merge_pull_request", { owner: "Acme", repo: "x", pullNumber: 101 })))
-      .toEqual({ ok: false, reason: "merge_pull_request 会写入 github，清单里没有这个写操作" });
+      .toEqual({
+        ok: false,
+        reason: "merge_pull_request 会写入 github，清单里没有放行它的规则（这个连接上能写的规则：规则 review:acme/x#101:comment「只在 Acme/x#101 上发 COMMENT」）",
+      });
   });
 
   it("matches a connection by its alias", () => {
@@ -179,5 +194,80 @@ describe("widening by the user and undoing it", () => {
   it("keeps the grant valid against the schema", () => {
     const grant: RunGrant = widenRunGrant(review, { connections: ["atlassian"], repos: ["o/r"] }, resolveLocalRepo).grant;
     expect(isRunGrant(grant)).toBe(true);
+  });
+});
+
+// 工单 #707（2026-12-15）：派活授予的能力和写入放行由同一份映射得出。能力规则只写能力和对象，
+// 工具和参数来自连接声明的工具元数据（connection-capabilities.ts）；检查的代码不认识工具名。
+describe("capabilities: what a grant gives and what the connection's tools declare", () => {
+  const base = { owner: "Acme", repo: "x", pullNumber: 101 };
+  const approveGrant = computeRunGrant({ intent: "approve", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
+  const commentGrant = computeRunGrant({ intent: "code_review", scope: { pullRequest: PR }, resolveLocalRepo }).grant;
+
+  it("lets an approve grant use every tool approving needs: pending review, replies, resolving threads, APPROVE", () => {
+    for (const facts of [
+      { ...base, method: "create" },
+      { ...base, method: "resolve_thread", threadId: "PRRT_1" },
+      { ...base, method: "submit_pending", event: "APPROVE", commitID: "a".repeat(40) },
+      { ...base, method: "create", event: "APPROVE" },
+    ]) expect(checkGrantCall(approveGrant, githubCall("pull_request_review_write", facts)).ok, JSON.stringify(facts)).toBe(true);
+    expect(checkGrantCall(approveGrant, githubCall("add_reply_to_pull_request_comment", { ...base, commentId: 1, body: "ok" })).ok).toBe(true);
+    expect(checkGrantCall(approveGrant, githubCall("add_comment_to_pending_review", { ...base, path: "a.ts", line: 1 })).ok).toBe(true);
+  });
+
+  it("refuses what the grant does not give, saying which capability is missing and which rule refused", () => {
+    const requestChanges = checkGrantCall(approveGrant, githubCall("pull_request_review_write", { ...base, method: "submit_pending", event: "REQUEST_CHANGES" }));
+    expect(requestChanges).toEqual({
+      ok: false,
+      reason: "这样调用 pull_request_review_write 要用能力 request_changes，授权里只有 review_comment、approve"
+        + "（规则 review:acme/x#101:approve+comment「只在 Acme/x#101 上发 COMMENT，可以 APPROVE」）",
+    });
+    const approve = checkGrantCall(commentGrant, githubCall("pull_request_review_write", { ...base, method: "create", event: "APPROVE" }));
+    expect(approve.ok).toBe(false);
+    expect((approve as { reason: string }).reason).toContain("要用能力 approve");
+    // 没声明属于任何能力的写工具：能力规则不放行。
+    expect(checkGrantCall(approveGrant, githubCall("add_issue_comment", { owner: "Acme", repo: "x", issue_number: 101, body: "x" })).ok).toBe(false);
+    // 对象不对：别的仓库、别的 PR。
+    expect(checkGrantCall(approveGrant, githubCall("pull_request_review_write", { ...base, repo: "y", method: "resolve_thread" })).ok).toBe(false);
+  });
+
+  it("decides which tools a rule covers from the declarations, and shows the agent what it may fill in", () => {
+    const rule = approveGrant.rules.find((entry) => entry.tools === "declared")!;
+    expect(grantRuleCoversTool(rule, { connection: "github", tool: "pull_request_review_write", readOnly: false })).toBe(true);
+    expect(grantRuleCoversTool(rule, { connection: "github", tool: "add_reply_to_pull_request_comment", readOnly: false })).toBe(true);
+    expect(grantRuleCoversTool(rule, { connection: "github", tool: "merge_pull_request", readOnly: false })).toBe(false);
+    expect(grantRuleCoversTool(rule, { connection: "gitlab", tool: "pull_request_review_write", readOnly: false })).toBe(false);
+    const commentRule = commentGrant.rules.find((entry) => entry.tools === "declared")!;
+    expect(grantRuleCoversTool(commentRule, { connection: "github", tool: "add_reply_to_pull_request_comment", readOnly: false })).toBe(true);
+    expect(grantRuleToolHint(rule, { connection: "github", tool: "add_reply_to_pull_request_comment" }))
+      .toBe("只在 Acme/x#101 上发 COMMENT，可以 APPROVE（review_comment；approve）");
+    expect(grantRuleToolHint(commentRule, { connection: "github", tool: "pull_request_review_write" })).toContain("event=COMMENT（可不填）");
+  });
+
+  it("maps every review event to a capability, and every declaration names a known capability", () => {
+    for (const event of GRANT_REVIEW_EVENTS) expect(GRANT_CAPABILITIES).toContain(REVIEW_EVENT_CAPABILITY[event]);
+    for (const [connection, profile] of Object.entries(CONNECTION_TOOL_CAPABILITIES)) {
+      expect(Object.keys(profile.target).length, connection).toBeGreaterThan(0);
+      for (const [tool, declarations] of Object.entries(profile.tools)) {
+        for (const declaration of declarations) expect(GRANT_CAPABILITIES, `${connection}.${tool}`).toContain(declaration.capability);
+      }
+    }
+  });
+
+  it("refuses to grant a review on a connection that declares no tool capabilities", () => {
+    expect(() => pullRequestReviewRules(PR, ["COMMENT"], "zh", "gitlab")).toThrow(GrantError);
+  });
+
+  it("keeps grants stored before capabilities working: a rule that names its tools is checked as before", () => {
+    const legacy: RunGrant = {
+      version: 1, intent: "code_review", localRepos: [],
+      rules: [{
+        id: "review:acme/x#101:comment", connection: "github", tools: ["pull_request_review_write"], label: "只在 Acme/x#101 上发 COMMENT",
+        args: { ...Object.fromEntries(Object.entries(base).map(([key, value]) => [key, { oneOf: [value] }])), method: { oneOf: ["create", "submit_pending", "delete_pending"] } },
+      }],
+    };
+    expect(isRunGrant(legacy)).toBe(true);
+    expect(checkGrantCall(legacy, githubCall("pull_request_review_write", { ...base, method: "create" })).ok).toBe(true);
+    expect(checkGrantCall(legacy, githubCall("pull_request_review_write", { ...base, method: "resolve_thread" })).ok).toBe(false);
   });
 });

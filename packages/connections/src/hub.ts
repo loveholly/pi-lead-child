@@ -59,7 +59,7 @@ import {
   type Db,
 } from "@pi-lead-child/store";
 import {
-  checkGrantCall,
+  checkGrantCall, grantRuleCoversTool, grantRuleToolHint,
   LOCAL_REPO_CONNECTION,
   DEFAULT_CONNECTION_SETTINGS,
   normalizeConnectionSettings,
@@ -1582,11 +1582,11 @@ export class ConnectionHub {
     const out: ConnectionToolForAgent[] = [];
     const push = (tool: CachedTool, connection: string, aliases: readonly string[]) => {
       const names = new Set([connection, ...aliases].map((name) => name.toLowerCase()));
-      const rules = record.grant.rules.filter((rule) => names.has(rule.connection.toLowerCase())
-        && (rule.tools === "read" ? tool.readOnly : rule.tools.includes(tool.name)));
+      const call = { connection, aliases, tool: tool.name, readOnly: tool.readOnly };
+      const rules = record.grant.rules.filter((rule) => names.has(rule.connection.toLowerCase()) && grantRuleCoversTool(rule, call));
       if (!rules.length) return;
       if (query && !`${tool.name} ${tool.title ?? ""} ${tool.description ?? ""}`.toLowerCase().includes(query)) return;
-      out.push({ ...tool, connection, allowedBy: rules.map((rule) => rule.label) });
+      out.push({ ...tool, connection, allowedBy: rules.map((rule) => grantRuleToolHint(rule, call)) });
     };
     const connections = [...new Set(record.grant.rules.map((rule) => rule.connection))];
     for (const name of connections) {
