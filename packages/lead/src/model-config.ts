@@ -803,10 +803,23 @@ export async function registerLeadProviders(
       catalog = await providerCatalog(name, provider, env, fetchImpl);
     } catch (error) {
       // 设置页能接入服务商（2026-10-29）：一个地址填错、分工里又没用它的服务商，不能让 Lead 起不来。跳过它，原因写进说明。
-      // 分工里在用的服务商照旧报错：Lead 要用的模型注册不上。
-      if (chosenProviders.has(name)) throw error;
-      notes.push(`${name}: skipped (${String(error)})`);
-      continue;
+      if (!chosenProviders.has(name)) {
+        notes.push(`${name}: skipped (${String(error)})`);
+        continue;
+      }
+      // 分工里在用的服务商拉不到目录（2026-12-15）：重启 Mac 以后本机网关（magpie）还没开，discover 失败，config.json 里
+      // 又没写模型。以前这里抛错，Lead 的会话建不起来，daemon 一启动就退出，Slack、提醒、App 都用不了。现在只注册分工里
+      // 写明的模型：daemon 照常起来，Lead 的请求失败时走重试、熔断和切换模型，和运行中网关断开时一样。网关回来以后，
+      // 设置页改服务商或者切换模型时按完整目录重新注册。
+      catalog = {
+        models: [],
+        note: `${name}: discover failed, registered only the chosen model(s): ${String(error)}`,
+        info: {
+          detailed: false,
+          accountPrefix: effectiveAccountPrefix(provider, false),
+          capabilities: effectiveCapabilities(provider, false),
+        },
+      };
     }
     if (catalog.note) notes.push(catalog.note);
     // lead.models 里这个 provider 的模型也要注册：带推理强度后缀的（as4/claude-sonnet-5(high)）不在目录里。
