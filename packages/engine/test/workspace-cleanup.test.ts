@@ -230,7 +230,12 @@ describe("a branch that was merged on origin", () => {
   });
 
   // 像 GitHub 那样合并：推上分支，在另一份 clone 里合并进 main 并推回去。用户的 checkout 只 fetch，本地 main 不动。
-  function mergeOnOrigin(branch: string, mode: "squash" | "merge"): void {
+  // rebase：把分支的提交一个个重放到 main 上（提交号变了，内容一样）。fetch 为 false 时用户的 checkout 不 fetch，
+  // origin/main 还停在合并以前（#699：daemon 只在启动执行前 fetch，PR 在 GitHub 上合并以后本地的 origin 是旧的）。
+  // edit：squash 合并时顺手改了分支改过的文件（例如合并时解决冲突），main 上没有哪个提交和分支的内容一样。
+  function mergeOnOrigin(
+    branch: string, mode: "squash" | "merge" | "rebase", options: { fetch?: boolean; edit?: { file: string; content: string } } = {},
+  ): void {
     git(repo, "push", "-q", "origin", `${branch}:refs/heads/${branch}`);
     const hub = join(dir, `hub-${randomBytes(3).toString("hex")}`);
     execFileSync("git", ["clone", "-q", origin, hub]);
@@ -240,10 +245,30 @@ describe("a branch that was merged on origin", () => {
     git(hub, "fetch", "-q", "origin", branch);
     if (mode === "squash") {
       git(hub, "merge", "--squash", "-q", "FETCH_HEAD");
+      if (options.edit) {
+        writeFileSync(join(hub, options.edit.file), options.edit.content);
+        git(hub, "add", options.edit.file);
+      }
       git(hub, "commit", "-qm", "squashed");
+    } else if (mode === "rebase") {
+      git(hub, "checkout", "-q", "-b", "rebased", "FETCH_HEAD");
+      git(hub, "rebase", "-q", "main");
+      git(hub, "checkout", "-q", "main");
+      git(hub, "merge", "--ff-only", "-q", "rebased");
     } else {
       git(hub, "merge", "--no-ff", "--no-edit", "-q", "FETCH_HEAD");
     }
+    git(hub, "push", "-q", "origin", "main");
+    if (options.fetch !== false) git(repo, "fetch", "-q", "origin");
+  }
+
+  // 别人在 origin 的 main 上又改了一个文件。
+  function changeOnOrigin(file: string, content: string): void {
+    const hub = join(dir, `hub-later-${randomBytes(3).toString("hex")}`);
+    execFileSync("git", ["clone", "-q", origin, hub]);
+    git(hub, "config", "user.email", "hub@example.test");
+    git(hub, "config", "user.name", "Hub");
+    commitIn(hub, file, content);
     git(hub, "push", "-q", "origin", "main");
     git(repo, "fetch", "-q", "origin");
   }
@@ -312,20 +337,14 @@ describe("a branch that was merged on origin", () => {
     expect(await sweepWorkspaces(db, later(2))).toMatchObject({ cleaned: 0, failed: [] });
   });
 
-  // 内容比对认不出来（squash 以后 master 又改了同一个文件），PR 已经合并：手动清理也看 PR（#632）。
+  // 内容比对认不出来（squash 合并时改了分支的内容，main 上没有哪个提交和分支一样），PR 已经合并：手动清理也看 PR（#632）。
+  // 以前这里用「squash 以后 main 又改了同一行」造这个情况；#699 以后内容比对认得出那种情况。
   it("lets the user clean up a worktree whose merged pull request is the only evidence", async () => {
     const itemId = codingTicket();
     const worktree = isolatedFor(itemId);
     commitIn(worktree.path, "source.txt", "child\n");
     const prHead = git(worktree.path, "rev-parse", "HEAD");
-    mergeOnOrigin(worktree.branch!, "squash");
-    const hub = join(dir, "hub-after");
-    execFileSync("git", ["clone", "-q", join(dir, "origin.git"), hub]);
-    git(hub, "config", "user.email", "hub@example.test");
-    git(hub, "config", "user.name", "Hub");
-    commitIn(hub, "source.txt", "changed again on main\n");
-    git(hub, "push", "-q", "origin", "main");
-    git(repo, "fetch", "-q", "origin");
+    mergeOnOrigin(worktree.branch!, "squash", { edit: { file: "source.txt", content: "child, edited during the merge\n" } });
     addActivity(db, {
       itemId, actor: "user", kind: "decision",
       payload: { decision: "workspace_pr_opened", workspaceId: worktree.id, url: "https://github.com/acme/x/pull/9" },
@@ -342,19 +361,13 @@ describe("a branch that was merged on origin", () => {
     expect(decisionsOf(itemId, "workspace_merge_detected")).toEqual([expect.objectContaining({ evidence: "pull_request" })]);
   });
 
-  // #603：squash 合并以后 master 又改了同一个文件，内容比对认不出来；系统给这条分支开的 PR 已经合并时，看 PR。
-  describe("when master changed the same file again after the squash merge", () => {
+  // #603：内容比对认不出来时，系统给这条分支开的 PR 已经合并，就看 PR。以前用「squash 以后 main 又改了同一个文件」
+  // 造这个情况；#699 以后内容比对认得出那种情况，这里改成 squash 合并时改了分支的内容，main 上没有哪个提交和分支一样。
+  describe("when no commit on main holds the branch's content (the squash merge was edited)", () => {
     const PR_URL = "https://github.com/acme/x/pull/7";
 
-    function squashThenChangeAgain(branch: string): void {
-      mergeOnOrigin(branch, "squash");
-      const hub = join(dir, `hub-again-${randomBytes(3).toString("hex")}`);
-      execFileSync("git", ["clone", "-q", origin, hub]);
-      git(hub, "config", "user.email", "hub@example.test");
-      git(hub, "config", "user.name", "Hub");
-      commitIn(hub, "feature.txt", "feature, edited later on main\n");
-      git(hub, "push", "-q", "origin", "main");
-      git(repo, "fetch", "-q", "origin");
+    function squashWithEdit(branch: string): void {
+      mergeOnOrigin(branch, "squash", { edit: { file: "feature.txt", content: "feature, edited during the merge\n" } });
     }
 
     function recordPullRequest(itemId: number, workspaceId: number): void {
@@ -370,7 +383,7 @@ describe("a branch that was merged on origin", () => {
       commitIn(worktree.path, "feature.txt", "feature\n");
       recordPullRequest(itemId, worktree.id);
       const prHead = git(worktree.path, "rev-parse", "HEAD");
-      squashThenChangeAgain(worktree.branch!);
+      squashWithEdit(worktree.branch!);
       finish(itemId);
       return { itemId, worktree, prHead };
     }
@@ -420,6 +433,88 @@ describe("a branch that was merged on origin", () => {
       expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "pending_integration", merge_status: "pending" });
       expect(existsSync(join(worktree.path, "draft.txt"))).toBe(true);
     });
+  });
+
+  // #699：PR 在 GitHub 上 squash 合并了，用户仓库里的 origin/main 还是合并以前的（daemon 只在启动执行前 fetch）。
+  // 以前清理扫描拿旧的 origin/main 比，报「有 N 个没合并的 commit，等合并决定」。现在问之前先 fetch 一次再比。
+  it("fetches origin before it asks, and cleans up a squash merge that the local origin refs did not have yet", async () => {
+    const { itemId, worktree, asked } = await waitingForDecision();
+    mergeOnOrigin(worktree.branch!, "squash", { fetch: false });
+    expect(git(repo, "rev-list", "--count", `refs/remotes/origin/main..${worktree.branch!}`)).not.toBe("0");
+
+    expect(await sweepWorkspaces(db, later(0))).toMatchObject({ cleaned: 1, awaitingDecision: 0, failed: [] });
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "archived", merge_status: "merged" });
+    expect(git(repo, "branch", "--list", worktree.branch!)).toBe("");
+    expect(inboxOf("workspace_merge_decision")).toHaveLength(asked);
+    expect(decisionsOf(itemId, "workspace_merge_detected")).toEqual([expect.objectContaining({ evidence: "content" })]);
+  });
+
+  it("still asks after the fetch when the branch has a commit that origin does not have", async () => {
+    const { worktree, asked } = await waitingForDecision();
+    mergeOnOrigin(worktree.branch!, "squash", { fetch: false });
+    commitIn(worktree.path, "after.txt", "not on main\n");
+
+    expect(await sweepWorkspaces(db, later(30))).toMatchObject({ cleaned: 0, awaitingDecision: 1, failed: [] });
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "pending_integration", merge_status: "pending" });
+    expect(existsSync(worktree.path)).toBe(true);
+    expect(git(repo, "branch", "--list", worktree.branch!)).toContain(worktree.branch!);
+    expect(inboxOf("workspace_merge_decision")).toHaveLength(asked + 1);
+  });
+
+  // #699：rebase 合并换掉了提交号，内容一样。
+  it("cleans up a rebase-merged branch as merged", async () => {
+    const { itemId, worktree, asked } = await waitingForDecision();
+    mergeOnOrigin(worktree.branch!, "rebase");
+    expect(git(repo, "rev-list", "--count", `refs/remotes/origin/main..${worktree.branch!}`)).toBe("2");
+
+    expect(await sweepWorkspaces(db, later(0))).toMatchObject({ cleaned: 1, awaitingDecision: 0, failed: [] });
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "archived", merge_status: "merged" });
+    expect(git(repo, "branch", "--list", worktree.branch!)).toBe("");
+    expect(inboxOf("workspace_merge_decision")).toHaveLength(asked);
+    expect(decisionsOf(itemId, "workspace_merge_detected")).toEqual([expect.objectContaining({ evidence: "content" })]);
+  });
+
+  // #699（#652 的工作区）：squash 或 rebase 合并以后，main 又改了分支改过的同一行。拿现在的 main 试合并会冲突，
+  // 以前只能靠 PR 认；系统记下的 PR 不对（或者读不到）时一直等合并决定。现在也看 main 上 merge-base 以后的提交：
+  // 有一个提交已经含有分支的全部改动，就算已经合并。
+  for (const mode of ["squash", "rebase"] as const) {
+    it(`cleans up a ${mode}-merged branch as merged when main changed the same lines again afterwards`, async () => {
+      const itemId = codingTicket();
+      const worktree = isolatedFor(itemId);
+      commitIn(worktree.path, "source.txt", "child\n");
+      commitIn(worktree.path, "feature.txt", "feature\n");
+      mergeOnOrigin(worktree.branch!, mode);
+      changeOnOrigin("source.txt", "changed again on main\n");
+      finish(itemId);
+
+      expect(await sweepWorkspaces(db, later(0), { readPullRequest: async () => null }))
+        .toMatchObject({ cleaned: 0, awaitingDecision: 0, failed: [] });
+      expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "active", merge_status: "merged" });
+      expect(decisionsOf(itemId, "workspace_merge_detected")).toEqual([expect.objectContaining({ evidence: "content" })]);
+      expect(inboxOf("workspace_merge_decision")).toHaveLength(0);
+
+      expect(await sweepWorkspaces(db, later(2), { readPullRequest: async () => null })).toMatchObject({ cleaned: 1, failed: [] });
+      expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "archived", merge_status: "merged" });
+      expect(existsSync(worktree.path)).toBe(false);
+      expect(git(repo, "branch", "--list", worktree.branch!)).toBe("");
+    });
+  }
+
+  it("still asks and deletes nothing when main changed the same lines after the squash and the branch has a newer commit", async () => {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    commitIn(worktree.path, "source.txt", "child\n");
+    mergeOnOrigin(worktree.branch!, "squash");
+    changeOnOrigin("source.txt", "changed again on main\n");
+    commitIn(worktree.path, "source.txt", "child, second try\n");
+    finish(itemId);
+
+    expect(await sweepWorkspaces(db, later(30), { readPullRequest: async () => null }))
+      .toMatchObject({ cleaned: 0, awaitingDecision: 1, failed: [] });
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "pending_integration", merge_status: "pending" });
+    expect(existsSync(worktree.path)).toBe(true);
+    expect(git(repo, "branch", "--list", worktree.branch!)).toContain(worktree.branch!);
+    expect(JSON.parse(inboxOf("workspace_merge_decision").at(-1)!.payload).unmergedCommits).toBe(2);
   });
 
   it("asks again when a ticket chat adds a commit to a worktree that was marked merged", async () => {
