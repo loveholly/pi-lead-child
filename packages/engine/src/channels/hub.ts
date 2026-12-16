@@ -76,7 +76,7 @@ import {
   type ChannelReactionEmoji, type EventDisposition, type SenderTrust, CHANNEL_POLICY_DEFAULTS, CHANNEL_POLICY_REPLAY_HOURS,
   CHANNEL_POLICY_REPLAY_MAX_CALLS,
   type ChannelPolicyParams, type ChannelPolicyReplayResult, type ChannelPolicyTestRequest, type ChannelPolicyTestResult,
-  type AgentTaskDispatch, type AgentTaskDispatcher, type AgentTaskOutcome, type ChannelAuthorityActionKind, type ChannelCardHandling,
+  type AgentTaskDispatch, type AgentTaskDispatcher, type AgentTaskOutcome, type AgentTaskRestart, type ChannelAuthorityActionKind, type ChannelCardHandling,
   type ChannelLeadDecision, type ChannelLeadStage,
   type ChannelReplyDecision, type ChannelReplyDraftKind, type ChannelReplyLabel, type ChannelLookupCheckStatus, type ConnectionSource, type GrantIntent,
   type ExternalGrantScope, type GrantReviewEvent, type IntentGrantBound, type LookupSource, isExternalReviewEvent,
@@ -86,7 +86,7 @@ import { LLM_BACKEND } from "../smart-model/llm.js";
 import type { SmartModel, SmartTextComplete } from "../smart-model/types.js";
 import {
   activeChannelMute, appendEvent, appendEventGuarded, channelAuthorityTable, getChannelCatchUpMark, setChannelCatchUpMark, channelDelegatePolicy, channelHandbook, CHANNEL_HANDBOOK_ORDER_ID, channelDeliveryPolicy, channelPolicy, channelReplyPolicy,
-  clipEventText, createChannelLookup, findNoteByTitle, getActiveLookupForCard, getChannelCard, getChannelLane,
+  clipEventText, createChannelLookup, findNoteByTitle, getActiveLookupForCard, getChannelCard, getChannelLane, getItem, getLookupByItem,
   EVENT_ESCALATED_KIND, UNDISPOSED_EVENT_DEADLINE_MS, getChannelLaneById, getChannelLookup, getEvent, getLocale, getRun, getLatestChannelCard, getLatestLookupForCard, getOpenChannelCard, hasRecentChannelLane, isActiveLookupState,
   leadDisplayName, listActiveLookups, markChannelLaneMessageDeleted, listChannelCards, listChannelCardsForObject, listDueSnoozedChannelCards,
   listOpenChannelLanes, listRecentChannelLanes, openChannelCard,
@@ -2103,6 +2103,10 @@ export class ChannelHub {
     const now = this.now();
     for (const lookup of listActiveLookups(this.db)) {
       if (lookup.runId === null || lookup.intake.gate !== null) continue;
+      // 工单还在跑：派单器还管着它（例如 Lead 停下一次执行、等重跑，工单 #716），结果会交回来。
+      // daemon 重启时这样的工单由启动回收收进 cancelled，所以不会一直停在这里。
+      const stage = lookup.itemId !== null ? getItem(this.db, lookup.itemId)?.stage : undefined;
+      if (stage === "ready" || stage === "active") continue;
       const run = getRun(this.db, lookup.runId);
       const ended = run && !["starting", "running", "paused"].includes(run.state) ? dbTime(run.ended_at ?? run.started_at) : NaN;
       if (!Number.isFinite(ended) || now.getTime() - ended < TASK_RESULT_GRACE_MS) continue;
@@ -3286,6 +3290,22 @@ export class ChannelHub {
    * 信心模型决定：代你回（改写「正在处理」那一条），或者问你、交给你（B4：交回 Lead）。approve 的批准由 GitHub 工具的规矩做了，
    * 这里只决定那句回复，按代码 review 的门槛算。
    */
+  /**
+   * 子 agent 工单换了一个 Run 重跑（Lead 停下一次执行后 recover_ticket_run，工单 #716）：这张卡的代查记着的 Run 换成新的，
+   * 卡上的「在跑」、停掉在跑的工单、结果交回都按新的 Run。
+   */
+  agentTaskRestarted(restart: AgentTaskRestart): void {
+    if (restart.callback.kind !== CHANNEL_TASK_CALLBACK) return;
+    const lookup = getLookupByItem(this.db, restart.itemId);
+    if (!lookup || lookup.runId !== restart.previousRunId) return;
+    const at = this.now();
+    this.db.transaction(() => {
+      updateChannelLookup(this.db, lookup.id, { runId: restart.runId }, { at });
+      updateChannelCard(this.db, lookup.cardId, {}, { at });
+    })();
+    this.cardsChanged([lookup.cardId]);
+  }
+
   agentTaskFinished(outcome: AgentTaskOutcome): void {
     this.later(() => this.finishAgentTask(outcome), `agent task #${outcome.runId}`);
   }
@@ -4248,15 +4268,18 @@ export class ChannelHub {
       `SELECT kind, payload FROM events WHERE source = 'system' AND kind IN (?, ?) AND json_valid(payload)
          AND json_extract(payload, '$.cardId') = ? AND json_type(payload, '$.runId') = 'integer' ORDER BY seq`,
     ).all(CHANNEL_EVENT_KINDS.leadDecided, CHANNEL_EVENT_KINDS.taskFinished, cardId) as Array<{ kind: string; payload: string }>;
-    const tasks = new Map<number, NonNullable<ChannelCardForLead["tasks"]>[number]>();
+    // 按工单归并：同一张工单换了 Run 重跑（工单 #716）时，派活记的是旧 Run，结果按新 Run 交回，它们是同一件活。
+    const tasks = new Map<string, NonNullable<ChannelCardForLead["tasks"]>[number]>();
     for (const row of rows) {
       const payload = JSON.parse(row.payload) as { runId: number; itemId?: number; by?: string; status?: string; decision?: string };
-      const entry = tasks.get(payload.runId) ?? { itemId: payload.itemId ?? 0, runId: payload.runId, by: payload.by ?? "system", status: null, reply: null };
+      const key = payload.itemId ? `item:${payload.itemId}` : `run:${payload.runId}`;
+      const entry = tasks.get(key) ?? { itemId: payload.itemId ?? 0, runId: payload.runId, by: payload.by ?? "system", status: null, reply: null };
       if (row.kind === CHANNEL_EVENT_KINDS.taskFinished) {
+        entry.runId = payload.runId;
         entry.status = payload.status ?? null;
         entry.reply = payload.decision ?? null;
       }
-      tasks.set(payload.runId, entry);
+      tasks.set(key, entry);
     }
     return [...tasks.values()];
   }

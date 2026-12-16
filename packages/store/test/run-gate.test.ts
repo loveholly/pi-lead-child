@@ -371,4 +371,24 @@ describe("run gate: outcome repair branch", () => {
     expect(() => assertRunAllowed(db, { itemId: id, role: "executor", purpose: "execution" })).toThrow();
     expect(repair(id)).not.toThrow();
   });
+
+  // 工单 #716：进程内的代查会话不能续接，所以同时只能有一个没结束的 Run；以前的都结束了（Lead 停下后重跑）可以开新的。
+  it("allows a new lookup run only when every earlier run of the ticket has ended", () => {
+    const id = createItem(db, { title: "lookup", brief: "b", createdBy: "system", purpose: "lookup" });
+    const first = createRun(db, { itemId: id, purpose: "lookup" });
+    db.prepare("UPDATE items SET stage='active' WHERE id=?").run(id);
+    const lookup = () => assertRunAllowed(db, { itemId: id, role: "executor", purpose: "lookup" });
+    expect(lookup).not.toThrow();
+    updateRun(db, first, { state: "running" });
+    expect(lookup).toThrow(/exactly once/);
+    updateRun(db, first, { state: "stopped", endedAt: true });
+    expect(lookup).not.toThrow();
+    const second = createRun(db, { itemId: id, purpose: "lookup" });
+    expect(lookup).not.toThrow();
+    updateRun(db, second, { state: "paused" });
+    expect(lookup).toThrow(/exactly once/);
+    db.prepare("UPDATE items SET stage='cancelled' WHERE id=?").run(id);
+    updateRun(db, second, { state: "stopped", endedAt: true });
+    expect(lookup).toThrow(/requires stage/);
+  });
 });

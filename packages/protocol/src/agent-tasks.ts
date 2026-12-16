@@ -124,4 +124,17 @@ export interface AgentTaskDispatcher {
   cancel(runId: number): Promise<void>;
   /** 发起方登记自己的回调（例如通道登记 channel）。结束的工单按 callback.kind 交给它；同名的回调后登记的生效。 */
   onFinished(kind: string, handler: (outcome: AgentTaskOutcome) => void): void;
+  /**
+   * 同一张工单换一个 Run 重跑（Lead 停下一次执行后 recover_ticket_run，工单 #716）：结果以后按新的 Run 交回。
+   * 发起方要把自己记着的 Run 换成新的（例如通道卡上的代查）。没有登记时不通知。
+   */
+  onRestarted?(kind: string, handler: (restart: AgentTaskRestart) => void): void;
+}
+
+/** 一张子 agent 工单换了一个 Run 重跑：previousRunId 是被停下的那个，runId 是新的。 */
+export interface AgentTaskRestart {
+  itemId: number;
+  runId: number;
+  previousRunId: number;
+  callback: { kind: string; ref: string };
 }

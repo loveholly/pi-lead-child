@@ -5,6 +5,9 @@
 //   - 结束：工单按结局进 done 或 cancelled（store 的 transition，不直接改 stage）；结果交给发起方登记的回调（callback.kind），
 //     不叫醒 Lead（purpose=lookup 的 Run 不经过 onChildDone，run-finished.ts 也排除了它）。
 //   - cancel：停掉 Run（记成 stopped），工单进 cancelled，回调 cancelled。超时：停掉 Run（记成 failed），回调 failed。
+//   - 别人从外面停下 Run（Lead 的 stop_run，或 recover_ticket_run 先停再跑），工单还在跑：工单先留着（stopHoldMs，缺省 5 分钟），
+//     结果先不交回。这段时间里 rerun 在同一张工单上换 runtime 或模型开一个新 Run，结果按新的 Run 交回；到时没有重跑，
+//     才按「被停掉了」收尾（工单 #716：以前一停就结单，recover 排的派发请求挂在已取消的工单上，永远不会开始）。
 //   - daemon 重启：被打断的 Run 记成失败，交回发起方，不重新派发（recoverAgentTasksAfterRestart）。
 // 工单的标题和正文只有结构化的说明，不带对方的原话：原话只进子 agent 的提示词（包在不可信的标签里）。
 // 这张工单的 Run 的 purpose 是 lookup：内核里「进程内的受限 Run，结果交给通道，不是交付」这一类。代查（lookup.ts）退役以后它只剩这一种。
@@ -12,6 +15,7 @@ import { join } from "node:path";
 import { Value } from "typebox/value";
 import { repositoryConnection, type Item } from "@pi-lead-child/core";
 import type { ConnectionHub } from "@pi-lead-child/connections";
+import type { RuntimeId } from "@pi-lead-child/core";
 import { runItem, liveChildren } from "@pi-lead-child/engine";
 import {
   agentTaskConnections, agentTaskMaxDurationMs, agentTaskPrompt, DEFAULT_AGENT_TASK_MAX_DURATION_MS, createAgentTaskRuntime, createClaudeAgentTaskRuntime, createLookupSessionFactory,
@@ -19,12 +23,12 @@ import {
 } from "@pi-lead-child/lead";
 import {
   AGENT_TASK_STARTED, AgentTaskRequestSchema, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, describeRunGrant, redactSecretText,
-  type AgentTaskAction, type AgentTaskDispatch, type AgentTaskDispatcher, type AgentTaskOutcome, type AgentTaskRequest,
+  type AgentTaskAction, type AgentTaskDispatch, type AgentTaskDispatcher, type AgentTaskOutcome, type AgentTaskRequest, type AgentTaskRestart,
   type GrantLocalRepo, type RunGrant,
 } from "@pi-lead-child/protocol";
 import {
-  createDefaultRuntimeRegistry, LOCAL_RUNTIME_ID, pickAgentTaskRuntime, runtimeProfileHash, runtimeProfileOf, typedFailure,
-  type RuntimeEnv, type RuntimeRegistry,
+  agentTaskRuntimeChoice, createDefaultRuntimeRegistry, LOCAL_RUNTIME_ID, pickAgentTaskRuntime, runtimeProfileHash, runtimeProfileOf, typedFailure,
+  type AgentTaskRuntimeChoice, type RuntimeEnv, type RuntimeRegistry,
 } from "@pi-lead-child/runtime";
 import {
   addActivity, createItem, createRun, getItem, getRun, getRunGrant, insertRunGrant, listRunWrites, replyStyleText, transition, transitionRunState,
@@ -42,6 +46,12 @@ export function agentTaskTimeoutMs(intent: AgentTaskRequest["intent"], maxDurati
   return (maxDurationMs ?? agentTaskMaxDurationMs(intent)) + AGENT_TASK_TIMEOUT_GRACE_MS;
 }
 export const AGENT_TASK_FINISHED = "agent_task_finished";
+/** 外面停下的 Run：工单先留着，等 Lead 重跑。 */
+export const AGENT_TASK_HELD = "agent_task_held";
+/** 外面停下以后等重跑的时长。Lead 停下以后在同一轮里重跑，几秒到一两分钟；留够余量。 */
+export const DEFAULT_AGENT_TASK_STOP_HOLD_MS = 5 * 60_000;
+// 派单器记着的原始请求（重跑要用对方的原话，原话不进库）。daemon 重启以后就没有了，重跑会明确拒绝。
+const MAX_KEPT_REQUESTS = 200;
 const RESTART_MESSAGE = "daemon 重启，子 agent 被打断";
 // 没有登记回调时最多留多少个结果（例如重启时找回来的，通道还没登记回调）。
 const MAX_UNDELIVERED = 50;
@@ -59,6 +69,24 @@ export interface DaemonAgentTaskDispatcher extends AgentTaskDispatcher {
   close(): Promise<void>;
   /** 重启时找回来的结果：交给发起方的回调（还没登记的先留着，登记时交）。 */
   deliver(outcome: AgentTaskOutcome): void;
+  /** 等这张工单正在收尾的 Run 收完尾（最多 timeoutMs）。Lead 停下一次执行以后、重跑以前调它。 */
+  settled(itemId: number, timeoutMs?: number): Promise<void>;
+  onRestarted(kind: string, handler: (restart: AgentTaskRestart) => void): void;
+  /**
+   * 同一张工单换一个 Run 重跑（recover_ticket_run 的代查分支，工单 #716）：用原来的请求和清单，换 runtime、模型或推理强度。
+   * 工单要还在跑（外面停下以后等重跑的那段时间里）。做不到时抛错，写明原因和下一步。返回新的 Run。
+   */
+  rerun(input: AgentTaskRerunInput): AgentTaskRuntimeChoice & { runId: number };
+}
+
+export interface AgentTaskRerunInput {
+  itemId: number;
+  fromRunId: number;
+  runtime: RuntimeId;
+  model?: string | null;
+  effort?: string | null;
+  /** Lead 给这次重跑的补充说明（可信的，不是对方的话）。 */
+  instruction?: string | null;
 }
 
 export interface AgentTaskDispatcherOptions {
@@ -84,6 +112,8 @@ export interface AgentTaskDispatcherOptions {
   timeoutMs?: number;
   limits?: Partial<AgentTaskToolLimits>;
   maxDurationMs?: number;
+  // 外面停下的 Run 等重跑的时长（缺省 DEFAULT_AGENT_TASK_STOP_HOLD_MS）。0：不等，立刻按被停掉收尾。
+  stopHoldMs?: number;
   onEvent?: (itemId: number, runId: number, event: Parameters<NonNullable<Parameters<typeof runItem>[2]["onEvent"]>>[0]) => void;
   onSettled?: (itemId: number) => void;
   log?: (line: string) => void;
@@ -98,6 +128,13 @@ interface RunningTask {
   timeoutMs: number;
   timer: ReturnType<typeof setTimeout> | null;
   done: Promise<void>;
+}
+
+interface HeldTask {
+  runId: number;
+  callback: AgentTaskRequest["callback"];
+  outcome: AgentTaskOutcome;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 const oneLine = (text: string, max: number): string => {
@@ -181,13 +218,27 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
   const now = options.now ?? (() => new Date());
   const log = options.log ?? (() => {});
   const timeoutOf = (intent: AgentTaskRequest["intent"]): number => options.timeoutMs ?? agentTaskTimeoutMs(intent, options.maxDurationMs);
+  const stopHoldMs = Math.max(0, options.stopHoldMs ?? DEFAULT_AGENT_TASK_STOP_HOLD_MS);
   const sessionFactory = options.sessionFactory ?? createLookupSessionFactory({ dataDir: options.dataDir, log });
   const connections = agentTaskConnections(options.connections, db);
   const running = new Map<number, RunningTask>();
   const handlers = new Map<string, (outcome: AgentTaskOutcome) => void>();
+  const restartHandlers = new Map<string, (restart: AgentTaskRestart) => void>();
   const undelivered: AgentTaskOutcome[] = [];
+  // 工单 → 原始请求（重跑要用）；工单 → 外面停下、等重跑的结果。
+  const requests = new Map<number, AgentTaskRequest>();
+  const held = new Map<number, HeldTask>();
   let closed = false;
   let fallbackRuntimes: RuntimeRegistry | null = null;
+
+  const keepRequest = (itemId: number, request: AgentTaskRequest): void => {
+    requests.delete(itemId);
+    requests.set(itemId, request);
+    while (requests.size > MAX_KEPT_REQUESTS) {
+      const oldest = requests.keys().next().value as number;
+      requests.delete(oldest);
+    }
+  };
 
   const deliver = (outcome: AgentTaskOutcome): void => {
     const handler = handlers.get(outcome.callback.kind);
@@ -202,6 +253,10 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
     } catch (error) {
       log(`[agent-task] run #${outcome.runId} callback failed: ${String(error)}`);
     }
+  };
+
+  const settledNotice = (itemId: number): void => {
+    try { options.onSettled?.(itemId); } catch (error) { log(`[agent-task] onSettled failed: ${String(error)}`); }
   };
 
   const stopRun = async (entry: RunningTask, reason: NonNullable<RunningTask["stop"]>): Promise<void> => {
@@ -228,10 +283,39 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
     if (child && child.runId === entry.runId) await child.handle?.interrupt(message).catch(() => {});
   };
 
+  // 收尾：工单跟着结局进终态，记一条结束，交回发起方。
+  const closeAndDeliver = (outcome: AgentTaskOutcome): void => {
+    try {
+      db.transaction(() => {
+        const stage = closeLookupItem(db, {
+          itemId: outcome.itemId, runId: outcome.runId, status: outcome.status,
+          reason: outcome.status === "finished" ? "agent task finished" : `agent task ${outcome.status}: ${outcome.error ?? ""}`,
+          now: now(),
+        });
+        recordFinished(db, outcome, stage);
+      }).immediate();
+    } catch (error) {
+      log(`[agent-task] run #${outcome.runId} could not close item #${outcome.itemId}: ${String(error)}`);
+    }
+    requests.delete(outcome.itemId);
+    settledNotice(outcome.itemId);
+    deliver(outcome);
+  };
+
+  // 外面停下、等重跑的工单：到时没有重跑（或者派单器停机、发起方取消），按被停掉收尾。
+  const releaseHeld = (itemId: number, error: string): void => {
+    const entry = held.get(itemId);
+    if (!entry) return;
+    held.delete(itemId);
+    clearTimeout(entry.timer);
+    closeAndDeliver({ ...entry.outcome, error });
+  };
+
   const finalize = (entry: RunningTask, runtime: AgentTaskRuntime, failure: unknown): void => {
     if (entry.timer) clearTimeout(entry.timer);
     running.delete(entry.runId);
     let outcome: AgentTaskOutcome;
+    let hold = false;
     const reads = (() => {
       try { return options.connections.runReads(entry.runId).records(); } catch { return []; }
     })();
@@ -239,7 +323,8 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
     // 结局（含核实过出处的结果）要在连接中心丢掉这个 Run 的读取记录以前读。
     try {
       const ran = runtime.outcome();
-      if (getRun(db, entry.runId)?.state === "paused") {
+      const paused = getRun(db, entry.runId)?.state === "paused";
+      if (paused) {
         transitionRunState(db, entry.runId, "stopped", { endedAt: true, errorCode: "agent_task_cancelled", errorMessage: "子 agent 被暂停，不能恢复" });
       }
       const run = getRun(db, entry.runId);
@@ -248,6 +333,8 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
       const grant = grantOf(db, entry.runId);
       if (entry.stop === "cancelled" || (entry.stop === null && item?.stage === "cancelled") || run?.state === "stopped") {
         outcome = { ...base, status: "cancelled", actions, grant, error: entry.stop === "cancelled" ? null : "工单被取消或停止" };
+        // 别人从外面停下了这一次执行（不是取消、超时、停机），工单还在跑：先留着，等重跑（工单 #716）。
+        hold = entry.stop === null && !paused && run?.state === "stopped" && item?.stage === "active" && !closed && stopHoldMs > 0;
       } else if (entry.stop === "timeout" || entry.stop === "shutdown") {
         outcome = { ...base, status: "failed", actions, grant, error: run?.error_message ?? entry.stop };
       } else if (failure !== null) {
@@ -257,21 +344,81 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
       } else {
         outcome = { ...base, status: "failed", actions, grant, error: ran.error ?? run?.error_message ?? "子 agent 没有正常结束" };
       }
-      db.transaction(() => {
-        const stage = closeLookupItem(db, {
-          itemId: entry.itemId, runId: entry.runId, status: outcome.status,
-          reason: outcome.status === "finished" ? "agent task finished" : `agent task ${outcome.status}: ${outcome.error ?? ""}`,
-          now: now(),
-        });
-        recordFinished(db, outcome, stage);
-      }).immediate();
     } catch (error) {
       log(`[agent-task] run #${entry.runId} finalize failed: ${String(error)}`);
       outcome = { ...base, status: "failed", actions: [], grant: grantOf(db, entry.runId), error: `收尾出错：${String(error)}` };
+      hold = false;
     }
     options.connections.releaseRun(entry.runId);
-    try { options.onSettled?.(entry.itemId); } catch (error) { log(`[agent-task] onSettled failed: ${String(error)}`); }
-    deliver(outcome);
+    if (!hold) {
+      closeAndDeliver(outcome);
+      return;
+    }
+    const minutes = Math.max(1, Math.round(stopHoldMs / 60_000));
+    try {
+      addActivity(db, {
+        itemId: entry.itemId, runId: entry.runId, actor: "system", kind: "decision",
+        payload: {
+          decision: AGENT_TASK_HELD, holdMs: stopHoldMs,
+          note: `执行被停下，工单先留着：${minutes} 分钟内可以用 recover_ticket_run 在这张工单上换模型重跑；到时没有重跑就按被停掉收尾，结果交回发起方。`,
+        },
+      });
+    } catch (error) {
+      log(`[agent-task] run #${entry.runId} hold not recorded: ${String(error)}`);
+    }
+    const timer = setTimeout(() => releaseHeld(entry.itemId, `执行被停下，${minutes} 分钟内没有重跑`), stopHoldMs);
+    timer.unref?.();
+    held.set(entry.itemId, { runId: entry.runId, callback: entry.callback, outcome, timer });
+    log(`[agent-task] run #${entry.runId} was stopped from outside; item #${entry.itemId} waits ${minutes} min for a rerun`);
+    settledNotice(entry.itemId);
+  };
+
+  const buildRuntime = (intent: AgentTaskRequest["intent"], choice: AgentTaskRuntimeChoice): AgentTaskRuntime => {
+    // 代查的提示词里有对方的话；风格和名字每次派活时现读（设置 → 消息通道，2026-10-28）。
+    const common = { intent, ownerName: options.ownerName() ?? "用户", replyStyle: replyStyleText(db) };
+    const limits = {
+      ...(options.limits ? { limits: options.limits } : {}),
+      ...(options.maxDurationMs !== undefined ? { maxDurationMs: options.maxDurationMs } : {}),
+    };
+    return choice.runtime === LOCAL_RUNTIME_ID
+      ? createAgentTaskRuntime({ ...common, connections, sessionFactory, ...limits, now })
+      : createClaudeAgentTaskRuntime({
+        ...common, connections, ...limits, dataDir: options.dataDir, model: choice.model, effort: choice.effort,
+        ...(options.startBridge ? { startBridge: options.startBridge } : {}),
+        inner: (options.runtimes ?? (fallbackRuntimes ??= createDefaultRuntimeRegistry())).get(choice.runtime),
+      });
+  };
+
+  // 开跑一个已经建好的 Run：计时器、runItem、收尾。
+  const start = (input: {
+    itemId: number; runId: number; request: AgentTaskRequest; runtime: AgentTaskRuntime; choice: AgentTaskRuntimeChoice;
+    timeoutMs: number; prompt: string;
+  }): void => {
+    const entry: RunningTask = {
+      runId: input.runId, itemId: input.itemId, callback: input.request.callback, stop: null, timeoutMs: input.timeoutMs, timer: null,
+      done: Promise.resolve(),
+    };
+    running.set(input.runId, entry);
+    entry.timer = setTimeout(() => { void stopRun(entry, "timeout"); }, input.timeoutMs);
+    entry.timer.unref?.();
+    const started = runItem(db, input.itemId, {
+      dbPath: options.dbPath,
+      dataDir: options.dataDir,
+      sessionDir: join(options.dataDir, "sessions", `item-${input.itemId}`),
+      prompt: input.prompt,
+      runtime: input.runtime,
+      ...(input.choice.model ? { model: input.choice.model } : {}),
+      ...(input.choice.effort ? { effort: input.choice.effort } : {}),
+      role: "executor",
+      purpose: "lookup",
+      runId: input.runId,
+      lingerMs: 0,
+      ...(options.onEvent ? { onEvent: (event, context) => options.onEvent!(context.itemId, context.runId, event) } : {}),
+    });
+    entry.done = started.then(
+      () => finalize(entry, input.runtime, null),
+      (error: unknown) => finalize(entry, input.runtime, error ?? new Error("agent task run failed")),
+    );
   };
 
   const dispatch = async (request: AgentTaskRequest): Promise<AgentTaskDispatch> => {
@@ -285,19 +432,7 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
     const choice = pickAgentTaskRuntime({
       ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}),
     }, options.env);
-    // 代查的提示词里有对方的话；风格和名字每次派活时现读（设置 → 消息通道，2026-10-28）。
-    const common = { intent: request.intent, ownerName: options.ownerName() ?? "用户", replyStyle: replyStyleText(db) };
-    const limits = {
-      ...(options.limits ? { limits: options.limits } : {}),
-      ...(options.maxDurationMs !== undefined ? { maxDurationMs: options.maxDurationMs } : {}),
-    };
-    const runtime: AgentTaskRuntime = choice.runtime === LOCAL_RUNTIME_ID
-      ? createAgentTaskRuntime({ ...common, connections, sessionFactory, ...limits, now })
-      : createClaudeAgentTaskRuntime({
-        ...common, connections, ...limits, dataDir: options.dataDir, model: choice.model, effort: choice.effort,
-        ...(options.startBridge ? { startBridge: options.startBridge } : {}),
-        inner: (options.runtimes ?? (fallbackRuntimes ??= createDefaultRuntimeRegistry())).get(choice.runtime),
-      });
+    const runtime = buildRuntime(request.intent, choice);
     const timeoutMs = timeoutOf(request.intent);
     const bound = request.bound ?? DEFAULT_INTENT_GRANT_BOUNDS[request.intent];
     const { grant, dropped } = computeRunGrant({
@@ -333,37 +468,91 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
       });
       return { itemId, runId };
     }).immediate();
-    const entry: RunningTask = { runId, itemId, callback: request.callback, stop: null, timeoutMs, timer: null, done: Promise.resolve() };
-    running.set(runId, entry);
-    entry.timer = setTimeout(() => { void stopRun(entry, "timeout"); }, timeoutMs);
-    entry.timer.unref?.();
-    const started = runItem(db, itemId, {
-      dbPath: options.dbPath,
-      dataDir: options.dataDir,
-      sessionDir: join(options.dataDir, "sessions", `item-${itemId}`),
-      prompt: agentTaskPrompt(request),
-      runtime,
-      ...(choice.model ? { model: choice.model } : {}),
-      ...(choice.effort ? { effort: choice.effort } : {}),
-      role: "executor",
-      purpose: "lookup",
-      runId,
-      lingerMs: 0,
-      ...(options.onEvent ? { onEvent: (event, context) => options.onEvent!(context.itemId, context.runId, event) } : {}),
-    });
-    entry.done = started.then(
-      () => finalize(entry, runtime, null),
-      (error: unknown) => finalize(entry, runtime, error ?? new Error("agent task run failed")),
-    );
+    keepRequest(itemId, request);
+    start({ itemId, runId, request, runtime, choice, timeoutMs, prompt: agentTaskPrompt(request) });
     log(`[agent-task] ${request.intent} started on item #${itemId} run #${runId} (${choice.runtime}${choice.model ? `/${choice.model}` : ""})`);
     return { itemId, runId, grant, dropped };
   };
 
+  const rerun = (input: AgentTaskRerunInput): AgentTaskRuntimeChoice & { runId: number } => {
+    if (closed) throw new Error("agent task dispatcher is closed");
+    const item = getItem(db, input.itemId);
+    if (!item || item.purpose !== "lookup") throw new Error(`工单 #${input.itemId} 不是通道派的子 agent 工单`);
+    if (item.stage !== "active") {
+      throw new Error(`工单 #${item.id} 已经是 ${item.stage}，结果已经交回发起方，不能在它上面重跑；要再查，回到通道卡重新派活。`);
+    }
+    if ([...running.values()].some((entry) => entry.itemId === item.id)) {
+      throw new Error(`工单 #${item.id} 还有一个 Run 在跑或者还在收尾：先停下它，等它收完尾再重跑。`);
+    }
+    const from = getRun(db, input.fromRunId);
+    if (!from || from.item_id !== item.id) throw new Error(`Run #${input.fromRunId} 不属于工单 #${item.id}`);
+    const request = requests.get(item.id);
+    if (!request) {
+      throw new Error(`工单 #${item.id} 的原始请求已经不在了（daemon 重启过，对方的原话不进库），不能重跑；回到通道卡重新派活。`);
+    }
+    const choice = agentTaskRuntimeChoice(input.runtime, { model: input.model ?? null, effort: input.effort ?? null }, options.env);
+    const runtime = buildRuntime(request.intent, choice);
+    const timeoutMs = timeoutOf(request.intent);
+    // 清单沿用被停下那个 Run 现在生效的（放宽过的话是放宽以后的）。
+    const previous = getRunGrant(db, from.id);
+    const grant = previous?.grant ?? grantOf(db, from.id);
+    const bound = previous?.bound ?? request.bound ?? DEFAULT_INTENT_GRANT_BOUNDS[request.intent];
+    const scope = previous?.scope ?? request.scope;
+    const dropped = previous?.dropped ?? [];
+    const runId = db.transaction(() => {
+      const runId = createRun(db, {
+        itemId: item.id, role: "executor", purpose: "lookup", runtime: choice.runtime,
+        ...(choice.model ? { model: choice.model } : {}), ...(choice.effort ? { effort: choice.effort } : {}),
+        runtimeProfileHash: runtimeProfileHash(runtimeProfileOf(runtime)),
+      });
+      insertRunGrant(db, { itemId: item.id, runId, grant, bound, scope, dropped, actor: "lead", reason: `rerun of run #${from.id}`, now: now() });
+      addActivity(db, {
+        itemId: item.id, runId, actor: "system", kind: "decision",
+        payload: {
+          decision: AGENT_TASK_STARTED, intent: request.intent, callback: request.callback,
+          source: oneLine(request.request.source, 60), requester: oneLine(request.request.requester, 100),
+          ...(request.request.ref ? { ref: oneLine(request.request.ref, 200) } : {}),
+          grant: describeRunGrant(grant), dropped, timeoutMs, rerunOf: from.id,
+        },
+      });
+      return runId;
+    }).immediate();
+    const waiting = held.get(item.id);
+    if (waiting) {
+      held.delete(item.id);
+      clearTimeout(waiting.timer);
+    }
+    const instruction = input.instruction?.trim();
+    const prompt = instruction ? `${agentTaskPrompt(request)}\n\n上一次执行被停下了，这是重跑。补充说明：${instruction}` : agentTaskPrompt(request);
+    start({ itemId: item.id, runId, request, runtime, choice, timeoutMs, prompt });
+    const handler = restartHandlers.get(request.callback.kind);
+    if (handler) {
+      try {
+        handler({ itemId: item.id, runId, previousRunId: from.id, callback: request.callback });
+      } catch (error) {
+        log(`[agent-task] run #${runId} restart callback failed: ${String(error)}`);
+      }
+    }
+    settledNotice(item.id);
+    log(`[agent-task] item #${item.id} rerun as run #${runId} (${choice.runtime}${choice.model ? `/${choice.model}` : ""}) after run #${from.id}`);
+    return { runId, ...choice };
+  };
+
   return {
     dispatch,
+    rerun,
     async cancel(runId: number): Promise<void> {
       const entry = running.get(runId);
-      if (!entry) return;
+      if (!entry) {
+        // 外面停下、等重跑的：发起方取消就不等了，按取消收尾。
+        const waiting = [...held.entries()].find(([, task]) => task.runId === runId);
+        if (waiting) {
+          held.delete(waiting[0]);
+          clearTimeout(waiting[1].timer);
+          closeAndDeliver({ ...waiting[1].outcome, error: null });
+        }
+        return;
+      }
       await stopRun(entry, "cancelled");
       await entry.done;
     },
@@ -374,8 +563,21 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
         else undelivered.push(outcome);
       }
     },
+    onRestarted(kind, handler) {
+      restartHandlers.set(kind, handler);
+    },
     deliver,
     running: () => [...running.keys()],
+    async settled(itemId: number, timeoutMs = 10_000): Promise<void> {
+      const pending = [...running.values()].filter((entry) => entry.itemId === itemId).map((entry) => entry.done);
+      if (!pending.length) return;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); timer.unref?.(); }),
+      ]);
+      if (timer) clearTimeout(timer);
+    },
     async idle(): Promise<void> {
       await Promise.allSettled([...running.values()].map((entry) => entry.done));
     },
@@ -384,6 +586,7 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
       const entries = [...running.values()];
       await Promise.allSettled(entries.map((entry) => stopRun(entry, "shutdown")));
       await Promise.allSettled(entries.map((entry) => entry.done));
+      for (const itemId of held.keys()) releaseHeld(itemId, "执行被停下，daemon 停机前没有重跑");
     },
   };
 }
