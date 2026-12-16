@@ -36,6 +36,8 @@ export interface LookupSessionRequest {
   runId: number;
   systemPrompt: string;
   tools: ToolDefinition[];
+  // 派单器选好的模型（provider/model，用户定的缺省执行者，工单 #735）。没有时由工厂按后台模型的选法选。
+  model?: string | null;
 }
 
 /** 建一个代查会话。model 是 provider/model，记在 Run 上。 */
@@ -207,7 +209,15 @@ export function createLookupSessionFactory(input: {
       // 建不成时下一次再试，不把失败缓存下来。
       prepared.catch(() => { if (preparedKey === key) { prepared = null; preparedKey = null; } });
     }
-    const { modelRuntime, model, spec } = await prepared;
+    const { modelRuntime, model: chosenModel, spec: chosenSpec } = await prepared;
+    // 派单器点名了模型（用户定的缺省执行者，工单 #735）：用它，不再按便宜的后台模型选。它属于停用的家族时报错，不换成别家。
+    const named = request.model?.trim() || null;
+    if (named && isModelFamilyDisabled(named, env)) {
+      const family = modelFamilyOf(named);
+      throw new LookupModelUnavailableError(`${family ? modelFamilyDisabledReason(family) : ""}子 agent 要用的 ${named} 属于这一家。`);
+    }
+    const model = named ? (await resolveLeadModel(modelRuntime, named)).model : chosenModel;
+    const spec = named ?? chosenSpec;
     const session = await createIsolatedLookupSession({
       // 所有代查共用这两个空目录：会话在内存里，设置也在内存里，pi 不往里面写东西。
       workDir: join(input.dataDir, "lookup"),

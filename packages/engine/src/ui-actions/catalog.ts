@@ -69,7 +69,7 @@ import {
   UiActionError,
   type ChannelCardActionService, type ChannelMessageService, type ChannelPolicyTestService, type FollowUpEntry, type FollowUpQueueService,
   type LeadModelService, type LeadQueueService,
-  type ModelFamilyEntry, type RuntimeSwitchService, type UiActionDefinition, type UiActionEnv,
+  type AgentDefaultEntry, type AgentDefaultRequest, type ModelFamilyEntry, type RuntimeSwitchService, type UiActionDefinition, type UiActionEnv,
   type UiActionRun, type UiActionTargetKind,
 } from "./types.js";
 import { isModelFamilyId, modelFamilyIds } from "@pi-lead-child/runtime";
@@ -225,6 +225,67 @@ const MODEL_FAMILY_ACTIONS = {
     detail: (run) => ({ family: run.target.id, enabled: true, wasEnabled: run.target.enabled }),
   },
 } satisfies Record<string, UiActionDefinition<ModelFamilyTarget, Record<string, never>>>;
+
+// ── 缺省执行者和核查员（设置 → 执行器，工单 #735）──────────────────────────────────────────────────
+
+export type AgentDefaultTarget = AgentDefaultEntry;
+
+function agentDefaultService(env: UiActionEnv): Required<Pick<RuntimeSwitchService, "agentDefaults" | "updateAgentDefault">> {
+  const service = env.services.runtimeSettings;
+  if (!service?.agentDefaults || !service.updateAgentDefault) throw new UiActionError("unavailable", "执行器设置还没有启动");
+  return { agentDefaults: service.agentDefaults.bind(service), updateAgentDefault: service.updateAgentDefault.bind(service) };
+}
+
+const AGENT_DEFAULT_ROLE_WORDS: Record<AgentDefaultEntry["role"], string> = { executor: "缺省执行者", reviewer: "缺省核查员" };
+
+const AGENT_DEFAULT_TARGET: UiActionTargetKind<AgentDefaultTarget> = {
+  type: "agent_default",
+  label: "缺省执行者和核查员",
+  idHint: "executor（缺省执行者）或 reviewer（缺省核查员）",
+  load(env, id) {
+    if (id !== "executor" && id !== "reviewer") return null;
+    return agentDefaultService(env).agentDefaults().find((entry) => entry.role === id) ?? null;
+  },
+  name: (target) => AGENT_DEFAULT_ROLE_WORDS[target.role],
+  describe: (target) => ({
+    role: target.role, value: target.value, ...(target.blocked ? { blocked: target.blocked } : {}),
+    ...(target.setBy ? { setBy: target.setBy.by } : {}),
+  }),
+};
+
+const agentDefaultForLead = (_run: unknown, result: unknown) => ({ defaults: result });
+
+// 和执行器的开关同一类：设置页的选项，改规则的操作，外部的一轮里 Lead 做不了。
+const AGENT_DEFAULT_ACTIONS = {
+  set: {
+    target: "agent_default", id: "set", label: "定缺省执行者或核查员", scope: "tickets:create",
+    permission: "lead_allowed", changesRules: true, external: false, irreversible: false,
+    where: "设置 → 执行 → 执行器",
+    hint: "用户说执行者或核查员要用哪个执行器、哪个模型（例如「执行者用 Claude Opus，核查员用 Claude Opus high」）时用，"
+      + "target_id 是 executor 或 reviewer。runtime 写 codex、claude 或 pi；model 写这个执行器认的模型名（不写用它的缺省）；"
+      + "effort 写推理强度（不写不指定）。定了以后，不点名 runtime 和模型的入口都先用它：建单、通道派活和代查的子 agent、"
+      + "后台检查开的子 agent、自动核查。它被停用的执行器或模型家族挡住时，系统按规则挑下一个允许的，并在工单上写明。"
+      + "reason 写用户的原话或原因。",
+    defaultReason: "在设置页定了缺省",
+    available: () => AVAILABLE,
+    run: (run) => agentDefaultService(run.env).updateAgentDefault(
+      { role: run.target.role, value: run.input as NonNullable<AgentDefaultRequest["value"]> }, runtimeSwitchBy(run.by, run.reason),
+    ),
+    forLead: agentDefaultForLead,
+    detail: (run) => ({ role: run.target.role, value: run.input, previous: run.target.value }),
+  },
+  clear: {
+    target: "agent_default", id: "clear", label: "清掉缺省执行者或核查员", scope: "tickets:create",
+    permission: "lead_allowed", changesRules: true, external: false, irreversible: false,
+    where: "设置 → 执行 → 执行器",
+    hint: "用户不再要固定的执行者或核查员时用。清掉以后各入口回到原来的规则。",
+    defaultReason: "在设置页清掉了缺省",
+    available: () => AVAILABLE,
+    run: (run) => agentDefaultService(run.env).updateAgentDefault({ role: run.target.role, value: null }, runtimeSwitchBy(run.by, run.reason)),
+    forLead: agentDefaultForLead,
+    detail: (run) => ({ role: run.target.role, value: null, previous: run.target.value }),
+  },
+} satisfies Record<string, UiActionDefinition<AgentDefaultTarget, any>>;
 
 // ── 设备（设置 → 设备 → 已配对设备）───────────────────────────────────────────────────────────
 
@@ -1319,6 +1380,7 @@ const FOLLOW_UP_ACTIONS = {
 export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTargetKind<any> } = {
   runtime: RUNTIME_TARGET,
   model_family: MODEL_FAMILY_TARGET,
+  agent_default: AGENT_DEFAULT_TARGET,
   device: DEVICE_TARGET,
   approval: APPROVAL_TARGET,
   decision: DECISION_TARGET,
@@ -1375,6 +1437,7 @@ export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTa
 export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<string, UiActionDefinition>> } = {
   runtime: RUNTIME_ACTIONS,
   model_family: MODEL_FAMILY_ACTIONS,
+  agent_default: AGENT_DEFAULT_ACTIONS,
   device: DEVICE_ACTIONS,
   approval: APPROVAL_ACTIONS,
   decision: DECISION_ACTIONS,

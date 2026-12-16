@@ -17,7 +17,8 @@ import type { Actor, Item, RuntimeId } from "@pi-lead-child/core";
 import type { Db, ReviewerChooser, RuntimeIncident } from "@pi-lead-child/store";
 import { addActivity, getItem, getReviewerSetting, runtimeIncidentTitle, unavailableIncident } from "@pi-lead-child/store";
 import {
-  defaultRuntimeProfile, isRuntimeDisabled, isRuntimeId, reviewRuntimeOrder, runModelFamilyBlock, runtimeDisabledReason, runtimeDisplayName,
+  agentDefaultOn, configuredReviewRuntime, defaultRuntimeProfile, isRuntimeDisabled, isRuntimeId, reviewRuntimeOrder, runModelFamilyBlock,
+  runtimeDisabledReason, runtimeDisplayName,
   type RuntimeEnv, type RuntimeProfile,
 } from "@pi-lead-child/runtime";
 import { runModelFor } from "./run-choice.js";
@@ -36,10 +37,10 @@ export interface ReviewerChoiceOptions {
   profile?: (runtime: RuntimeId) => RuntimeProfile;
 }
 
-// 核查员用的模型。核查不拿执行者的模型（run-choice.ts），所以只看 PLC_<RUNTIME>_MODEL 这类配置；
-// 派发请求换了核查员以后模型清空，派发 gate 按同一条规则算出同一个模型。
-function reviewerModel(runtime: RuntimeId): string | null {
-  return runModelFor({ role: "reviewer", runtime, item: { requested_runtime: null, requested_model: null } }) ?? null;
+// 核查员用的模型。核查不拿执行者的模型（run-choice.ts），所以只看用户定的缺省核查员（runtime 一致时）和 PLC_<RUNTIME>_MODEL
+// 这类配置；派发请求换了核查员以后模型清空，派发 gate 按同一条规则算出同一个模型。
+function reviewerModel(runtime: RuntimeId, env?: RuntimeEnv): string | null {
+  return runModelFor({ role: "reviewer", runtime, item: { requested_runtime: null, requested_model: null }, ...(env ? { env } : {}) }) ?? null;
 }
 
 // 故障给人看的一句话，例如「Codex 账号已停用（故障 #3）」。换核查员的活动、选项列表都用它。
@@ -56,7 +57,7 @@ export function reviewerUnavailableReason(
   const env = options.env ?? process.env;
   if (isRuntimeDisabled(runtime, env)) return runtimeDisabledReason(runtime);
   // 用户停用的模型家族（runtime 的 model-family.ts，工单 #647）：核查员的模型（没指定时是这个 runtime 的缺省）属于停用的一家。
-  const familyBlock = runModelFamilyBlock(runtime, options.model === undefined ? reviewerModel(runtime) : options.model, env);
+  const familyBlock = runModelFamilyBlock(runtime, options.model === undefined ? reviewerModel(runtime, env) : options.model, env);
   if (familyBlock) return familyBlock;
   if (!db) return null;
   let profile: RuntimeProfile;
@@ -66,7 +67,7 @@ export function reviewerUnavailableReason(
     // 没有 profile 的 runtime（例如测试登记的 adapter）：健康账本不记它，按可用处理。
     return null;
   }
-  const model = options.model === undefined ? reviewerModel(runtime) : options.model;
+  const model = options.model === undefined ? reviewerModel(runtime, env) : options.model;
   const incident = unavailableIncident(db, { profile, model });
   return incident ? reviewerIncidentReason(incident) : null;
 }
@@ -86,7 +87,7 @@ export function reviewerOptions(db: Db | null, options: ReviewerChoiceOptions = 
 
 // 用户的决定挡住了这个 runtime 当核查员：停用了它，或者它的缺省模型属于停用的模型家族。
 function userBlocked(runtime: RuntimeId, env: RuntimeEnv): boolean {
-  return isRuntimeDisabled(runtime, env) || runModelFamilyBlock(runtime, reviewerModel(runtime), env) !== null;
+  return isRuntimeDisabled(runtime, env) || runModelFamilyBlock(runtime, reviewerModel(runtime, env), env) !== null;
 }
 
 // 选一个核查员：第一个能用的；都不能用时第一个没停用的；都停用了时第一个。
@@ -98,7 +99,8 @@ export function pickReviewRuntime(
   options: ReviewerChoiceOptions & { avoid?: RuntimeId | null; exclude?: readonly RuntimeId[] } = {},
 ): RuntimeId {
   const env = options.env ?? process.env;
-  const configured = env.PLC_REVIEW_RUNTIME?.trim();
+  // 用户定的缺省核查员（工单 #735），没定时是 PLC_REVIEW_RUNTIME：明确的选择，先于「避开执行者」。
+  const configured = configuredReviewRuntime(env);
   const every = reviewerOptions(db, options);
   const remaining = every.filter((option) => !options.exclude?.includes(option.runtime));
   const all = remaining.length ? remaining : every;
@@ -148,8 +150,12 @@ export function itemReviewer(db: Db, itemId: number, options: ReviewerChoiceOpti
   const setting = getReviewerSetting(db, itemId);
   const system = (exclude: readonly RuntimeId[], replaced: ItemReviewer["replaced"]): ItemReviewer => {
     const runtime = pickReviewRuntime(db, { ...options, avoid: executorRuntime, exclude });
+    // 系统选到的正是用户定的缺省核查员的 runtime：用它的模型和推理强度（工单 #735）。这个模型不能用时（有故障），用 runtime 的缺省。
+    const preferred = agentDefaultOn("reviewer", runtime, options.env ?? process.env);
+    const usePreferred = preferred?.model ? reviewerUnavailableReason(db, runtime, { ...options, model: preferred.model }) === null : Boolean(preferred);
     return {
-      runtime, model: null, effort: null, chosenBy: "system", executorRuntime, sameAsExecutor: runtime === executorRuntime, replaced,
+      runtime, model: usePreferred ? preferred!.model : null, effort: usePreferred ? preferred!.effort : null,
+      chosenBy: "system", executorRuntime, sameAsExecutor: runtime === executorRuntime, replaced,
     };
   };
   if (!setting) return system([], null);
@@ -164,7 +170,7 @@ export function itemReviewer(db: Db, itemId: number, options: ReviewerChoiceOpti
   const others = reviewerOptions(db, options).filter((option) => option.runtime !== setting.runtime);
   const env = options.env ?? process.env;
   const byUser = isRuntimeDisabled(setting.runtime, env)
-    || runModelFamilyBlock(setting.runtime, setting.model ?? reviewerModel(setting.runtime), env) !== null;
+    || runModelFamilyBlock(setting.runtime, setting.model ?? reviewerModel(setting.runtime, env), env) !== null;
   if (!byUser && !others.some((option) => option.available)) {
     return chosen(setting.model, setting.effort, null);
   }
