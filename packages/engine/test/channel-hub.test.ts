@@ -237,6 +237,209 @@ describe("actions on a card", () => {
     expect(getChannelCard(db, other.cardId!)).toMatchObject({ state: "replying_self", resolution: { detail: { answered: null } } });
   });
 
+  // 工单 #729：判断模型调用失败时退避重试，「问不成」不等于「没回答」。
+  it("retries the judgment when the model call fails, and ends the card once a retry says it answered", async () => {
+    let failures = 1;
+    let asks = 0;
+    const inner = scriptedSmartModel({ answers: { answers_request: 0.9 } });
+    const flaky: SmartModel = {
+      backend: inner.backend,
+      async decide(state, questions, options) {
+        if (options?.purpose === "channel_self_reply") asks += 1;
+        if (options?.purpose === "channel_self_reply" && failures-- > 0) throw new Error("decision model: 502");
+        return inner.decide(state, questions, options);
+      },
+    };
+    const logs: string[] = [];
+    const channels = hub({ smartModel: () => flaky, selfReplyRetryDelaysMs: [0, 0], log: (line) => logs.push(line) });
+    const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
+    await channels.idle();
+    const cardId = cardIdOf(db, asked)!;
+    await channels.receive("slack", slack.selfReply("D0ZHANG", "看了，没问题"));
+    await channels.idle();
+    expect(getChannelCard(db, cardId)).toMatchObject({ state: "resolved_elsewhere", resolution: { detail: { answered: true, attempts: 2 } } });
+    expect(asks).toBe(2);
+    expect(logs.some((line) => line.includes("failed (attempt 1); retrying"))).toBe(true);
+  });
+
+  it("treats the reply as not answered only after every retry failed, and logs it", async () => {
+    const model = scriptedSmartModel({ answers: { answers_request: 0.9 }, failPurposes: ["channel_self_reply"] });
+    const logs: string[] = [];
+    const channels = hub({ smartModel: () => model, selfReplyRetryDelaysMs: [0, 0], log: (line) => logs.push(line) });
+    const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
+    await channels.idle();
+    const cardId = cardIdOf(db, asked)!;
+    await channels.receive("slack", slack.selfReply("D0ZHANG", "看了，没问题"));
+    await channels.idle();
+    // 1 次 + 2 次重试。
+    expect(model.count("channel_self_reply")).toBe(3);
+    expect(getChannelCard(db, cardId)).toMatchObject({
+      state: "replying_self", resolution: { action: "replied_in_source", detail: { answered: null, attempts: 3, error: expect.stringContaining("unavailable") } },
+    });
+    expect(logs.filter((line) => line.includes(`could not judge own reply`) && line.includes("after 3 attempt(s); treating it as not answered"))).toHaveLength(1);
+  });
+
+  it("stops retrying when the other side writes again while it waits", async () => {
+    let calls = 0;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const inner = scriptedSmartModel({ answers: { answers_request: 0.9 } });
+    const failing: SmartModel = {
+      backend: inner.backend,
+      async decide(state, questions, options) {
+        if (options?.purpose !== "channel_self_reply") return inner.decide(state, questions, options);
+        calls += 1;
+        await gate;
+        throw new Error("decision model: 502");
+      },
+    };
+    const channels = hub({ smartModel: () => failing, selfReplyRetryDelaysMs: [0, 0] });
+    const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
+    await channels.idle();
+    const cardId = cardIdOf(db, asked)!;
+    await channels.receive("slack", slack.selfReply("D0ZHANG", "我看一下"));
+    await channels.receive("slack", slack.dm("U0ZHANG", "还有周报"));
+    release();
+    await channels.idle();
+    expect(calls).toBe(1);
+    expect(getChannelCard(db, cardId)!.state).toBe("open");
+  });
+
+  // 工单 #729：replying_self 原来没有出口。对方 24 小时没有新消息，卡由系统结束（left_to_user），写明是超时。
+  describe("replying_self times out", () => {
+    const HOUR = 60 * 60_000;
+    const acknowledging = () => scriptedSmartModel({ answers: { answers_request: 0.1 } });
+
+    async function replyingSelfCard(channels: ChannelHub) {
+      const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "接口文档在哪？"))).items[0]!;
+      await channels.idle();
+      const cardId = cardIdOf(db, asked)!;
+      await channels.receive("slack", slack.selfReply("D0ZHANG", "我看一下"));
+      await channels.idle();
+      expect(getChannelCard(db, cardId)!.state).toBe("replying_self");
+      return { cardId, seq: asked.seq! };
+    }
+
+    it("ends the card 24 hours after the last time it entered replying_self, and updates the events, the lane and the UI", async () => {
+      const model = acknowledging();
+      const channels = hub({ smartModel: () => model });
+      const { cardId, seq } = await replyingSelfCard(channels);
+      const entered = clock.getTime();
+      clock = new Date(entered + 24 * HOUR - 1_000);
+      await channels.tick();
+      expect(getChannelCard(db, cardId)!.state).toBe("replying_self");
+      changed = [];
+      clock = new Date(entered + 24 * HOUR);
+      await channels.tick();
+      const card = getChannelCard(db, cardId)!;
+      expect(card).toMatchObject({
+        state: "left_to_user", resolvedAt: clock.toISOString(),
+        resolution: { by: "system", action: "replying_self_timeout", detail: { reason: "timeout", timeoutMs: 24 * HOUR, enteredAt: new Date(entered).toISOString() } },
+      });
+      expect(dispositionOf(seq)).toBe("handled");
+      expect(getEvent(db, seq)!.dispositionDetail).toMatchObject({ by: "system", action: "replying_self_timeout", reason: "timeout" });
+      expect(getChannelLane(db, "slack:D0ZHANG:main")!.summary).toContain("系统按超时结束了卡");
+      expect(changed.flat()).toContain(cardId);
+      expect(channels.openCards()).toEqual([]);
+      expect(channels.cardDto(card)).toMatchObject({ state: "left_to_user", outcome: { by: "system", action: "replying_self_timeout" }, actions: [] });
+      expect(pushes).toEqual([]);
+      // 幂等：再一拍不改。
+      const version = card.version;
+      clock = new Date(clock.getTime() + HOUR);
+      await channels.tick();
+      expect(getChannelCard(db, cardId)!.version).toBe(version);
+    });
+
+    it("does not end the card when the other side writes before the timeout; the card asks for you again", async () => {
+      const model = acknowledging();
+      const channels = hub({ smartModel: () => model });
+      const { cardId } = await replyingSelfCard(channels);
+      const entered = clock.getTime();
+      clock = new Date(entered + 12 * HOUR);
+      const again = (await channels.receive("slack", slack.dm("U0ZHANG", "找到了吗？"))).items[0]!;
+      await channels.idle();
+      expect(again.cardId).toBe(cardId);
+      expect(getChannelCard(db, cardId)!.state).toBe("open");
+      clock = new Date(entered + 30 * HOUR);
+      await channels.tick();
+      expect(getChannelCard(db, cardId)!.state).toBe("open");
+      expect(channels.openCards().map((card) => card.id)).toEqual([cardId]);
+    });
+
+    it("counts from the last time the card entered replying_self", async () => {
+      const model = acknowledging();
+      const channels = hub({ smartModel: () => model });
+      const { cardId } = await replyingSelfCard(channels);
+      const entered = clock.getTime();
+      clock = new Date(entered + 20 * HOUR);
+      await channels.receive("slack", slack.selfReply("D0ZHANG", "还在找"));
+      await channels.idle();
+      clock = new Date(entered + 25 * HOUR);
+      await channels.tick();
+      expect(getChannelCard(db, cardId)!.state).toBe("replying_self");
+      clock = new Date(entered + 44 * HOUR);
+      await channels.tick();
+      expect(getChannelCard(db, cardId)!.state).toBe("left_to_user");
+    });
+
+    it("restarts the clock on a newer message from the other side that the card did not take in", async () => {
+      const model = acknowledging();
+      const channels = hub({ smartModel: () => model });
+      const { cardId, seq } = await replyingSelfCard(channels);
+      const card = getChannelCard(db, cardId)!;
+      const original = getEvent(db, seq)!;
+      const entered = clock.getTime();
+      // 对方的新消息进了事件日志，卡还没并进（例如还在定开不开卡）。
+      clock = new Date(entered + 23 * HOUR);
+      db.transaction(() => appendEvent(db, {
+        source: "slack", kind: original.kind, entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`, level: "record",
+        occurredAt: clock.toISOString(), payload: { ...original.payload, role: "message", text: "在吗", summary: "在吗" },
+      }))();
+      clock = new Date(entered + 25 * HOUR);
+      await channels.tick();
+      expect(getChannelCard(db, cardId)!.state).toBe("replying_self");
+      clock = new Date(entered + 47 * HOUR + 1_000);
+      await channels.tick();
+      expect(getChannelCard(db, cardId)!.state).toBe("left_to_user");
+    });
+
+    it("uses the configured timeout", async () => {
+      const model = acknowledging();
+      const channels = hub({ smartModel: () => model, replyingSelfTimeoutMs: 2 * HOUR });
+      const { cardId } = await replyingSelfCard(channels);
+      clock = new Date(clock.getTime() + 2 * HOUR);
+      await channels.tick();
+      expect(getChannelCard(db, cardId)).toMatchObject({ state: "left_to_user", resolution: { detail: { timeoutMs: 2 * HOUR } } });
+    });
+
+    it("ends the old replying_self cards at start-up that are past the timeout, and keeps counting for the rest", async () => {
+      const channels = hub();
+      const old = (await channels.receive("slack", slack.dm("U0ZHANG", "接口文档在哪？"))).items[0]!;
+      const recent = (await channels.receive("slack", slack.dm("U0LI", "周报写了吗？"))).items[0]!;
+      await channels.idle();
+      const start = clock.getTime();
+      const repliedAt = (ms: number) => ({ by: "user", action: "replied_in_source", at: new Date(ms).toISOString(), detail: { seq: 1, answered: null } });
+      db.transaction(() => {
+        updateChannelCard(db, old.cardId!, { state: "replying_self", resolution: repliedAt(start - 9 * 24 * HOUR) });
+        updateChannelCard(db, recent.cardId!, { state: "replying_self", resolution: repliedAt(start - 2 * HOUR) });
+      })();
+      changed = [];
+      const logs: string[] = [];
+      hub({ log: (line) => logs.push(line) });
+      expect(getChannelCard(db, old.cardId!)).toMatchObject({
+        state: "left_to_user", resolvedAt: clock.toISOString(), resolution: { by: "system", action: "replying_self_timeout", detail: { reason: "timeout" } },
+      });
+      expect(dispositionOf(old.seq!)).toBe("handled");
+      expect(getChannelCard(db, recent.cardId!)).toMatchObject({ state: "replying_self", resolvedAt: null });
+      expect(changed.flat()).toEqual([old.cardId]);
+      expect(logs.some((line) => line.includes("ended 1 card(s) left in replying_self with no new message"))).toBe(true);
+      // 没超时的照常计时：22 小时以后由一拍结束。
+      clock = new Date(start + 22 * HOUR);
+      await hub().tick();
+      expect(getChannelCard(db, recent.cardId!)!.state).toBe("left_to_user");
+    });
+  });
+
   // 「改一下再发」发用户自己的文字，不加披露前缀（spec D8）；没有代查的卡没有「重新查」「停止代查」「发到 PR 并回复」
   // （review 剧本在 channel-lookup-hub.test.ts）。没有人写草稿的卡没有「用草稿回复」（工单 06：不放占位草稿）。
   it("sends the user's edited text without a prefix, and refuses the lookup actions a card does not offer", async () => {

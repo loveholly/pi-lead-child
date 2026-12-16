@@ -69,6 +69,8 @@ function hub(smart: SmartModel): ChannelHub {
     lookupCandidates: () => [{ repo: "acme/orders", root: "/work/orders", github: { owner: "acme", repo: "orders" } }],
     lead: { dispatcher, available: () => true },
     audit: { rate: 0 },
+    // 判断失败时的重试（工单 #729）不等真的时间。
+    selfReplyRetryDelaysMs: [0, 0],
   });
   dispatcher.hub = instance;
   hubs.push(instance);

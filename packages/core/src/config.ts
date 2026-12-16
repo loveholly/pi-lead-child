@@ -332,6 +332,8 @@ export interface PlcChannelsConfig {
   assistantName?: string;
   // 代查扫描本地仓库的根目录（缺省 ~/Workspace，两层以内的 git 仓库；spec D5）。
   lookup?: { localRoots?: string[] };
+  // 卡停在「你在来源里回复过」以后，对方多少小时没有新消息，卡自动结束（工单 #729）。缺省 24；不是正数时用缺省。对所有来源一样。
+  replyingSelfTimeoutHours?: number;
   slack?: {
     // 连接方式（2026-11-02）。"app"（缺省）：Slack 应用，两个令牌，官方接口。"session"：浏览器会话，网页版 Slack 的会话 cookie，
     // 非官方接口。同一时间只有一种在工作。

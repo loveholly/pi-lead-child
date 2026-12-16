@@ -592,6 +592,8 @@ export const CHANNEL_CARD_STATES = [
 ] as const;
 export type ChannelCardState = typeof CHANNEL_CARD_STATES[number];
 export const CHANNEL_CARD_OPEN_STATES: readonly ChannelCardState[] = ["open", "snoozed", "replying_self"];
+// 卡停在 replying_self 以后对方一直没有新消息，系统按超时结束它（left_to_user）时 resolution 的动作（工单 #729）。
+export const CHANNEL_REPLYING_SELF_TIMEOUT_ACTION = "replying_self_timeout";
 
 // 卡上的动作：用草稿回复、我自己回、稍后、不回；自动回复以后在撤回窗口里撤回；改一下再发（带用户的文字）；
 // 停掉正在跑的子 agent 工单（cancel_lookup，名字沿用代查的）。旧代查的「重新查」「发到 PR 并回复」随代查退役了

@@ -106,6 +106,7 @@ export const channelCardMessages = defineMessages({
       dismissed: 'No reply',
       handled: 'Handled',
       leftToUser: 'You reply',
+      replyingSelfTimeout: 'Ended',
     },
     snoozeNote: (at: string | null) => (at ? `Reminds you again at ${at}` : 'Reminds you again later'),
     replyingSelfNote: (source: string) => `You replied once in ${source}, but you did not answer them yet`,
@@ -120,6 +121,7 @@ export const channelCardMessages = defineMessages({
     handledNote: (note: string) => `Handled as you said: ${note}`,
     handledPlain: 'Handled as you said',
     leftToUserNote: 'You said that you will reply yourself',
+    replyingSelfTimeoutNote: (source: string) => `You replied in ${source}. They sent nothing new after that, so the card ended.`,
     folded: (name: string, excerpt: string) => `${name}: ${excerpt}`,
     // ChannelMessageCard.tsx 的卡片。
     card: {
@@ -305,6 +307,7 @@ export const channelCardMessages = defineMessages({
       dismissed: '不回',
       handled: '已处理',
       leftToUser: '你自己回',
+      replyingSelfTimeout: '已结束',
     },
     snoozeNote: (at) => `${at ?? '稍后'} 再提醒你`,
     replyingSelfNote: (source) => `你在 ${source} 里回过一句，还没回答对方`,
@@ -319,6 +322,7 @@ export const channelCardMessages = defineMessages({
     handledNote: (note) => `已照你的话处理：${note}`,
     handledPlain: '已照你的话处理',
     leftToUserNote: '你说会自己回复',
+    replyingSelfTimeoutNote: (source) => `你在 ${source} 里回过一句，之后对方一直没有新消息，卡自动结束了`,
     folded: (name, excerpt) => `${name}：${excerpt}`,
     card: {
       toggle: (label, open) => `${label}，${open ? '收起' : '展开'}`,

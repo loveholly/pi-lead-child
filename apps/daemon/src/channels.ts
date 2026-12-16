@@ -51,6 +51,7 @@ export type ChannelDaemonOptions = false | {
   ChannelHubOptions,
   | "classifyTimeoutMs" | "snoozeMs" | "outboundRetryBaseMs" | "outboundMaxAttempts" | "urgencyTimeoutMs" | "intakeTimeoutMs"
   | "replyCheckTimeoutMs" | "selfReplyTimeoutMs" | "pullRequestOf" | "audit" | "labelSettleMs"
+  | "selfReplyRetryDelaysMs" | "replyingSelfTimeoutMs"
 >;
 
 /** config.json 的 channels 段。没有、读不了（日志里说一句）时是 undefined：来源按缺省接上。 */
@@ -352,6 +353,7 @@ export function startChannels(input: {
     ...(input.lead ? { lead: input.lead } : {}),
     ...(input.owner ? { owner: input.owner } : {}),
     ...(input.contextPack || contextPack ? { contextPack: { ...input.contextPack, ...contextPack } } : {}),
+    ...replyingSelfTimeout(input.config, input.log),
     ...tuning,
   });
   input.log(`[channels] connected sources: ${adapters.map((adapter) => adapter.id).join(", ")}`);
@@ -362,6 +364,22 @@ export function startChannels(input: {
   });
   started.start();
   return started;
+}
+
+/**
+ * config.json 的 channels.replyingSelfTimeoutHours（工单 #729）：卡停在「你在来源里回复过」以后多久自动结束。
+ * 没写时不给（hub 用缺省 24 小时）；写了但不是正数时日志里说一句，也用缺省。
+ */
+export function replyingSelfTimeout(
+  config: PlcChannelsConfig | undefined, log: (line: string) => void,
+): { replyingSelfTimeoutMs?: number } {
+  const hours = config?.replyingSelfTimeoutHours;
+  if (hours === undefined) return {};
+  if (typeof hours !== "number" || !Number.isFinite(hours) || hours <= 0) {
+    log("[channels] channels.replyingSelfTimeoutHours in config.json is not a positive number; using the default (24 hours)");
+    return {};
+  }
+  return { replyingSelfTimeoutMs: Math.round(hours * 60 * 60_000) };
 }
 
 /**
