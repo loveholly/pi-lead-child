@@ -38,7 +38,7 @@ import { acceptanceCriteriaPromptSection } from "../coordinator/acceptance-crite
 import { reviewPacketPromptSection } from "../coordinator/review-packet.js";
 import { markItemExecutionStarted } from "@pi-lead-child/store";
 import { runStartedEvent, runUpdatedEvent } from "@pi-lead-child/store";
-import { runEffortFor, runModelFor } from "../coordinator/run-choice.js";
+import { noteSkippedAgentDefault, runEffortFor, runModelChoice } from "../coordinator/run-choice.js";
 import { reviewerProfileFor } from "../coordinator/reviewer-choice.js";
 import {
   attachWorkspaceToRun, createWorkspace, getWorkspace, resolveWorkspace, transitionWorkspace,
@@ -527,7 +527,9 @@ async function runItemLifecycle(
   const existingRun = opts.runId === undefined ? undefined : getRun(db, opts.runId);
   // 核查 Run 用这张工单现在的核查员（reviewer-choice.ts，按能不能用换过的）的模型和推理强度。
   const reviewer = adopt ? null : reviewerProfileFor(db, itemId, role);
-  const model = adopt ? opts.model : runModelFor({ explicit: opts.model, role, runtime: runtime.id, item, reviewer });
+  // 用户定的缺省模型属于停用的模型家族时改用这个执行器上下一个允许的模型（工单 #741），Run 建好前在工单上写明。
+  const modelChoice = adopt ? null : runModelChoice({ explicit: opts.model, role, runtime: runtime.id, item, reviewer });
+  const model = adopt ? opts.model : modelChoice!.model;
   const effort = adopt
     ? opts.effort ?? existingRun?.effort ?? undefined
     : opts.effort ?? existingRun?.effort ?? runEffortFor(db, { itemId, role, purpose, runtime: runtime.id, model, reviewer });
@@ -551,6 +553,7 @@ async function runItemLifecycle(
     }
   }
 
+  if (modelChoice) noteSkippedAgentDefault(db, { itemId, role, choice: modelChoice });
   // 每个 Run 记录它用的 profile hash（工单 05）。
   const profileHash = runtimeProfileHash(runtimeProfileOf(runtime));
   const runId = opts.runId ?? createRun(db, {
