@@ -34,6 +34,10 @@ export const CHANNEL_EVENT_KINDS = {
   replyAutoSent: "channel.reply.auto_sent",
   replyRetracted: "channel.reply.retracted",
   cardAction: "channel.card.action",
+  // 提醒过用户（工单 #739）：推送成功了，或者 Lead 在主会话里告诉了用户（told_user）。分身的 told_user 不算。
+  userNotified: "channel.card.user_notified",
+  // 没提醒过用户的卡等满阈值，交给了 Lead（工单 #739）。按卡和最新一条消息只记一次。
+  unnoticedHanded: "channel.card.unnoticed_handed",
   // 代查和按信心代回（spec D3–D8、D13）。
   intakeDecided: "channel.intake.decided",
   lookupStarted: "channel.lookup.started",
@@ -249,6 +253,36 @@ export const CHANNEL_KERNEL_EVENT_KINDS: readonly EventKindDefinition[] = [
       summary: Type.String(),
     }),
     description: "用户在通道的会话卡上做了一个动作（用草稿回复、我自己回、稍后、不回）。",
+  },
+  {
+    kind: CHANNEL_EVENT_KINDS.userNotified,
+    sources: ["system"],
+    payload: Type.Object({
+      channel: Type.String({ minLength: 1 }),
+      cardId: Type.Integer({ minimum: 1 }),
+      // push：推送到了用户的手机或桌面；lead_told：Lead 在主会话里告诉了用户（told_user）。
+      via: Type.Union([Type.Literal("push"), Type.Literal("lead_told")]),
+      by: Type.String(),
+      // 记的时候卡上最新一条消息：对方再来新消息，就又是没提醒过。
+      lastSeq: Type.Integer({ minimum: 1 }),
+      summary: Type.String(),
+    }),
+    description: "一张通道卡提醒过用户了：推送成功，或者 Lead 在主会话里告诉了用户（工单 #739）。分身记的 told_user 不算。",
+  },
+  {
+    kind: CHANNEL_EVENT_KINDS.unnoticedHanded,
+    sources: ["system"],
+    payload: Type.Object({
+      channel: Type.String({ minLength: 1 }),
+      cardId: Type.Integer({ minimum: 1 }),
+      by: Type.String(),
+      forSeq: Type.Integer({ minimum: 1 }),
+      // 这条消息已经有的消息事件（再交用 event.escalated 指着它）；还没交给过 Lead 时是 null（新记一条消息事件）。
+      messageEvent: Nullable(Id),
+      waitedMs: Type.Integer({ minimum: 0 }),
+      summary: Type.String(),
+    }),
+    description: "一张没提醒过用户的通道卡等满了阈值（只算工作时间），交给了 Lead（工单 #739）。按卡和最新一条消息只记一次。",
   },
   // 下面几种的 payload 不带外部的原文：原文在来源的事件里，这里只有判断和计数。summary 是我们自己写的一句话。
   {

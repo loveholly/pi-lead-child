@@ -405,7 +405,9 @@ export class LeadInput {
     // 按根因合并进来的（也是 superseded）不算处理完：它跟着合并到的那一条交给 Lead（carriedMerges）。
     if (event.disposition === "superseded" && mergedTargetOf(event) === null) return true;
     // 外部通道的消息事件有了处置（工单 10）：卡结束了（你自己回、不回、在来源里回了），或者移出了队列。Lead 不再处理它。
-    if (event.kind === MESSAGE_EVENT_KIND && event.disposition !== null) return true;
+    // 例外（工单 #739）：shadow 记了 told_user、又交回主会话的（它在会话里说不了话，用户还不知道）：主会话接着处理，告诉用户。
+    if (event.kind === MESSAGE_EVENT_KIND && event.disposition !== null
+      && !(event.disposition === "told_user" && this.shadowNotes.has(event.seq))) return true;
     return this.inboxRow(event, cache)?.state === "consumed";
   }
 

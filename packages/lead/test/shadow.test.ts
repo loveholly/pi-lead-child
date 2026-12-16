@@ -3,10 +3,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Type } from "typebox";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { join } from "node:path";
 import { tempDir } from "@pi-lead-child/core/testing";
+import { appendEvent, openDb } from "@pi-lead-child/store";
 import {
   createShadowFinishTool, createShadowToolset, SHADOW_CORE_TOOLS, SHADOW_MORE_TOOL, SHADOW_SKILL_TOOL, createShadowSkillTool, createIsolatedLookupSession, SHADOW_FINISH_TOOL, SHADOW_LEAD_TOOL_NAMES, SHADOW_OPENING, ShadowRecorder,
   shadowBatchText, shadowOpeningMessages, shadowRefusal, renderShadowSystemPrompt, resolveShadowOutcome, runShadowSession, wrapShadowTools,
+  SHADOW_TOLD_NOTE, shadowToldWithoutNotice, leadShadowParts,
   type ShadowSessionFactory, type LookupSession,
   planShadowConversation, renderShadowWorkRecord, ShadowConversationPool, SHADOW_CONVERSATION_REOPEN_MS, SHADOW_SECTION,
   SHADOW_WORK_READ_TOOL, SHADOW_WORK_UPDATE_TOOL, type LoadedShadowConversation, type ShadowWorkEntryLike,
@@ -90,6 +93,90 @@ describe("resolveShadowOutcome", () => {
     });
     expect(outcome.done).toEqual([{ ids: [1], line: "x" }]);
     expect(outcome.escalated).toEqual([]);
+  });
+});
+
+// 工单 #739：分身对一条外部消息记了 told_user，只在卡上放了草稿，会话里没有一句话；用户根本不知道有这件事。
+// 这样的消息要交回主会话，由主会话告诉用户。分身用 notify_user 带着这条消息推过的不用再交。
+describe("a told_user on an external message that never reached the user", () => {
+  const messageIds = new Set([21, 22]);
+
+  it("goes back to the main session even though the shadow calls it done", async () => {
+    const calls: string[] = [];
+    const recorder = new ShadowRecorder();
+    const [disposition] = wrapShadowTools([leadTool("record_disposition", calls)], {
+      recorder, dryRun: false, userWatching: () => false, messageIds,
+    });
+    await disposition!.execute("c1", { event_ids: [21], disposition: "told_user", reason: "卡留给用户", draft: "Thanks!" }, undefined, undefined, {} as never);
+    const outcome = resolveShadowOutcome({
+      ids: [21], report: { done: [{ ids: [21], line: "Alex 来了新消息，记 told_user，草稿在卡上" }], escalate: [] },
+      needsDisposition: () => true, disposed: (id) => recorder.disposed.has(id),
+      toldWithoutNotice: shadowToldWithoutNotice(recorder, messageIds),
+    });
+    expect(outcome.done).toEqual([]);
+    expect(outcome.escalated).toEqual([{ ids: [21], note: expect.stringContaining(SHADOW_TOLD_NOTE) }]);
+    expect(outcome.escalated[0]!.note).toContain("Alex 来了新消息");
+    expect(outcome.escalated[0]!.note).toContain("record_disposition（told_user");
+  });
+
+  it("stays done when the shadow pushed that very message to the user, or disposed it otherwise", async () => {
+    const calls: string[] = [];
+    const recorder = new ShadowRecorder();
+    const [disposition, notify] = wrapShadowTools([leadTool("record_disposition", calls), leadTool("notify_user", calls)], {
+      recorder, dryRun: false, userWatching: () => false, messageIds,
+    });
+    await notify!.execute("c1", { title: "Alex 在等你回复", event: 21, draft: "Thanks!" }, undefined, undefined, {} as never);
+    await disposition!.execute("c2", { event_ids: [21], disposition: "told_user", reason: "推送过了", draft: "Thanks!" }, undefined, undefined, {} as never);
+    await disposition!.execute("c3", { event_ids: [22], disposition: "no_action", reason: "闲聊" }, undefined, undefined, {} as never);
+    expect(recorder.notifiedEvents).toEqual(new Set([21]));
+    const told = shadowToldWithoutNotice(recorder, messageIds);
+    expect([told(21), told(22)]).toEqual([false, false]);
+    const outcome = resolveShadowOutcome({
+      ids: [21, 22], report: { done: [{ ids: [21, 22], line: "推送了 Alex 的消息，Nina 的闲聊不用回" }], escalate: [] },
+      needsDisposition: () => true, disposed: (id) => recorder.disposed.has(id), toldWithoutNotice: told,
+    });
+    expect(outcome.done).toEqual([{ ids: [21, 22], line: "推送了 Alex 的消息，Nina 的闲聊不用回" }]);
+    expect(outcome.escalated).toEqual([]);
+  });
+
+  it("does not apply to inbox items, which keep their own rule", () => {
+    const recorder = new ShadowRecorder();
+    recorder.disposed.set(5, "told_user");
+    expect(shadowToldWithoutNotice(recorder, messageIds)(5)).toBe(false);
+  });
+
+  it("marks the shadow's dispositions as the shadow's, so the hub does not count its told_user as telling the user", async () => {
+    const dir = tempDir("plc-shadow-dispose-");
+    const db = openDb(join(dir, "plc.db"));
+    try {
+      const message = db.transaction(() => appendEvent(db, {
+        source: "system", kind: "message.received", entityKey: "slack:D0ALEX:main", correlationId: "channel:slack:D0ALEX:main", level: "tell",
+        payload: {
+          version: 1, entry: "external", source: "slack", sourceLabel: "Slack", conversation: { key: "slack:D0ALEX:main", label: "Alex 的私信" },
+          sender: { id: "U0ALEX", name: "Alex", trust: "colleague" }, text: "ping", external: true, inbound: null, ceiling: null, context: null,
+          replyTo: { conversation: "slack:D0ALEX:main", message: null }, messages: [], edits: 0, cardId: 3, summary: "Alex：ping",
+        },
+      }))().event;
+      const disposed: Array<{ seq: number; input: Record<string, unknown> }> = [];
+      const channelCards = {
+        read: () => null,
+        dispose: async (seq: number, input: Record<string, unknown>) => {
+          disposed.push({ seq, input });
+          return { cardId: 3, state: "open" as const, note: null };
+        },
+      };
+      const parts = leadShadowParts({ db, dbPath: join(dir, "plc.db"), dataDir: dir, channelCards } as never);
+      const tool = parts.tools({ turnOrigin: () => ({ external: true, timer: null }) as never }).find((entry) => entry.name === "record_disposition")!;
+      await tool.execute("c1", { event_ids: [message.seq], disposition: "told_user", reason: "卡留给用户", draft: "On it." }, undefined, undefined, {} as never);
+      expect(disposed).toEqual([{ seq: message.seq, input: { disposition: "told_user", reason: "卡留给用户", draft: "On it.", via: "shadow" } }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("tells the shadow in its prompt that the main session will tell the user", () => {
+    expect(SHADOW_SECTION).toContain("系统会把这一件交给主会话");
+    expect(SHADOW_SECTION).not.toContain("不用推送，也不用交给主会话");
   });
 });
 

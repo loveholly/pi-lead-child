@@ -9,6 +9,7 @@
 //   - 包装工具（wrapShadowTools）：代码规则，不靠提示词。
 //       · 用户正在看会话：notify_user 和 told_user 拒绝，要说的话交给主会话。
 //       · 用户不在：收件箱的事记 told_user 之前必须先 notify_user（外部消息带草稿，卡留给用户，不用推）。
+//       · 外部消息记了 told_user、却没有推送（工单 #739）：分身在会话里说不了话，卡上的草稿没人看见。这一件交给主会话，由它告诉用户。
 //       · 工具结果要用户做什么（授权卡、确认卡）：这一批交给主会话，卡要主会话给用户看。
 //       · 试运行：改东西的工具不执行，只记下来。
 //   - 结论（resolveShadowOutcome，纯函数）：每个编号要么做完、要么交给主会话。没给结论的、说做完却没记处置的、出错的，都交给主会话。
@@ -96,7 +97,9 @@ export const SHADOW_SECTION = `## 你现在是 shadow（你的分身）
      用 record_disposition 记 handled 或 no_action，reason 写清楚结果；finish_shadow 的那一句也写清楚。界面的「后台处理了」一栏会显示给用户，主会话下一次开口时也会看到。用户在不在看会话都一样。
    - 用户不在看会话，又必须马上知道、而且要他做什么（登录、授权、付费、审批、你处理不了的失败）：先用 notify_user 推给他，再记 told_user。
    - 要用户做决定、但不急的事：交给主会话，由它在会话里给他选择卡。
-   - 外部消息要用户自己决定或回复的：记 told_user，带你写的给对方的回复草稿，卡留给用户，不用推送，也不用交给主会话。用户在不在看会话都一样。
+   - 外部消息要用户自己决定或回复的：记 told_user，带你写的给对方的回复草稿，卡留给用户。你在会话里说不了话，只放草稿用户看不见：
+     系统会把这一件交给主会话，由它在会话里告诉用户（用户不在、事情要紧时它决定推不推送）。你已经用 notify_user（event 填这条消息事件）推给他的，不再交。
+     finish_shadow 里照常把它写进 done。
 5. 一个会话里有好几条消息时（例如私信主对话和私信里的 thread 交替来）：每次回复、记处置、写草稿，都用它回复的那条消息自己的 event 和
    conversation（消息事件上写的），落到那条消息自己的卡和回复位置；私信 thread 里的消息回到那个 thread。不要都落到最新的一条上。
 6. 对外说话（reply_to_source、send_channel_message、react_channel_message）：和主会话一样，按每条消息的入站评估和交接说明来。
@@ -147,6 +150,8 @@ export class ShadowRecorder {
   readonly disposed = new Map<number, string>();
   // notify_user 推过几次。
   notified = 0;
+  // notify_user 带着推过的外部消息事件（event）：这些消息到了用户面前（工单 #739）。
+  readonly notifiedEvents = new Set<number>();
   // 工具要用户做什么（授权卡、确认卡）：这一批要交给主会话。
   readonly userActions: string[] = [];
 }
@@ -346,7 +351,11 @@ export function createShadowMoreTool(extra: readonly ToolDefinition<any>[], opti
 
 function noteWrite(recorder: ShadowRecorder, name: string, params: unknown): void {
   const args = (params && typeof params === "object" ? params : {}) as { disposition?: unknown; event_ids?: unknown };
-  if (name === "notify_user") recorder.notified += 1;
+  if (name === "notify_user") {
+    recorder.notified += 1;
+    const event = (params && typeof params === "object" ? params : {}) as { event?: unknown };
+    if (typeof event.event === "number") recorder.notifiedEvents.add(event.event);
+  }
   if (name === "record_disposition" && Array.isArray(args.event_ids) && typeof args.disposition === "string") {
     for (const id of args.event_ids) if (typeof id === "number") recorder.disposed.set(id, args.disposition);
   }
@@ -422,6 +431,8 @@ export function resolveShadowOutcome(input: {
   userActions?: readonly string[];
   needsDisposition: (id: number) => boolean;
   disposed: (id: number) => boolean;
+  /** 外部消息记了 told_user、却没有推给用户（shadowToldWithoutNotice）：交给主会话告诉用户（工单 #739）。 */
+  toldWithoutNotice?: (id: number) => boolean;
 }): ShadowOutcome {
   const all = [...new Set(input.ids)];
   if (input.error || !input.report) {
@@ -450,6 +461,10 @@ export function resolveShadowOutcome(input: {
         escalated.set(id, `shadow 说做完了（${item.line}），但没有记下处置，这件事由你处理。`);
         continue;
       }
+      if (input.toldWithoutNotice?.(id)) {
+        escalated.set(id, `${SHADOW_TOLD_NOTE}shadow 的那一句：${item.line}`);
+        continue;
+      }
       if (!ids.includes(id) && !done.some((entry) => entry.ids.includes(id))) ids.push(id);
     }
     if (ids.length) done.push({ ids, line: item.line });
@@ -461,6 +476,19 @@ export function resolveShadowOutcome(input: {
   const byNote = new Map<string, number[]>();
   for (const [id, note] of escalated) byNote.set(note, [...(byNote.get(note) ?? []), id]);
   return { done, escalated: [...byNote].map(([note, ids]) => ({ ids, note })) };
+}
+
+/** 分身把外部消息记成 told_user、却没推送时交给主会话的说明（工单 #739）。 */
+export const SHADOW_TOLD_NOTE = "shadow 把这条外部消息记成了「告诉用户」，回复草稿放在卡上，但它在会话里说不了话，也没有推送：用户还不知道。"
+  + "在会话里用一两句话告诉用户谁找他、什么事、卡上有草稿，再用 record_disposition（told_user，带草稿）记下；"
+  + "用户不在、事情要紧时，用 notify_user（event 填这条消息事件，带草稿）推给他。";
+
+/**
+ * 这一批里哪些外部消息记了 told_user、却没有推给用户（工单 #739）：分身的 told_user 只在卡上放草稿，会话里没有一句话。
+ * notify_user 带着这条消息事件推过的不算。
+ */
+export function shadowToldWithoutNotice(recorder: ShadowRecorder, messageIds: ReadonlySet<number>): (id: number) => boolean {
+  return (id) => messageIds.has(id) && recorder.disposed.get(id) === "told_user" && !recorder.notifiedEvents.has(id);
 }
 
 function escalationNotes(report: ShadowReport, wanted: ReadonlySet<number>): string {

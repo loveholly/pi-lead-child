@@ -824,8 +824,16 @@ export function leadShadowParts(toolDeps: LeadDeps): LeadShadowParts {
   return {
     tools: (turn) => {
       const { handoff: _handoff, turnEvidence: _evidence, ...shared } = toolDeps;
+      // 分身记的处置带上 via=shadow（工单 #739）：分身记的 told_user 只在卡上放草稿，会话里没有一句话，不算提醒过用户。
+      const cards = shared.channelCards;
+      const dispose = cards?.dispose?.bind(cards);
+      // 原型指向原来的那一份：别的方法照旧（不管它是对象字面量还是类的实例），只换 dispose。
+      const channelCards: typeof cards = cards && dispose ? Object.assign(Object.create(cards) as NonNullable<typeof cards>, {
+        dispose: (eventSeq: number, input: Parameters<typeof dispose>[1]) => dispose(eventSeq, { ...input, via: "shadow" as const }),
+      }) : cards;
       return createLeadToolset({
         ...shared,
+        ...(channelCards ? { channelCards } : {}),
         currentTurnId: () => null,
         cancelBudgetTurnId: () => null,
         turnOrigin: turn.turnOrigin,
