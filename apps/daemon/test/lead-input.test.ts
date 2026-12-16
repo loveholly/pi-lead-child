@@ -632,12 +632,12 @@ describe("the conversation's work record reaches the main session", () => {
 // 交回的这一条主会话永远收不到，用户也就不知道。现在 told_user 又交回的照样交给主会话，带着分身的说明；别的处置照旧算处理完。
 describe("a told_user message the shadow hands back reaches the main session", () => {
   const message = (db: Db, text: string) => db.transaction(() => appendEvent(db, {
-    source: "system", kind: "message.received", entityKey: "slack:D0THOR:main", correlationId: "channel:slack:D0THOR:main", level: "tell",
+    source: "system", kind: "message.received", entityKey: "slack:D0ALEX:main", correlationId: "channel:slack:D0ALEX:main", level: "tell",
     payload: {
-      version: 1, entry: "external", source: "slack", sourceLabel: "Slack", conversation: { key: "slack:D0THOR:main", label: "Thor 的私信" },
-      sender: { id: "U0THOR", name: "Thor", trust: "colleague" }, text, external: true, inbound: null, ceiling: null, context: null,
-      replyTo: { conversation: "slack:D0THOR:main", message: null }, messages: [], edits: 0, cardId: 1, session: { key: "slack:D0THOR" },
-      summary: `Thor：${text}`,
+      version: 1, entry: "external", source: "slack", sourceLabel: "Slack", conversation: { key: "slack:D0ALEX:main", label: "Alex 的私信" },
+      sender: { id: "U0ALEX", name: "Alex", trust: "colleague" }, text, external: true, inbound: null, ceiling: null, context: null,
+      replyTo: { conversation: "slack:D0ALEX:main", message: null }, messages: [], edits: 0, cardId: 1, session: { key: "slack:D0ALEX" },
+      summary: `Alex：${text}`,
     },
   }))().event;
 

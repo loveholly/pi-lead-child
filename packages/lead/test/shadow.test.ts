@@ -109,13 +109,13 @@ describe("a told_user on an external message that never reached the user", () =>
     });
     await disposition!.execute("c1", { event_ids: [21], disposition: "told_user", reason: "卡留给用户", draft: "Thanks!" }, undefined, undefined, {} as never);
     const outcome = resolveShadowOutcome({
-      ids: [21], report: { done: [{ ids: [21], line: "Thor 来了新消息，记 told_user，草稿在卡上" }], escalate: [] },
+      ids: [21], report: { done: [{ ids: [21], line: "Alex 来了新消息，记 told_user，草稿在卡上" }], escalate: [] },
       needsDisposition: () => true, disposed: (id) => recorder.disposed.has(id),
       toldWithoutNotice: shadowToldWithoutNotice(recorder, messageIds),
     });
     expect(outcome.done).toEqual([]);
     expect(outcome.escalated).toEqual([{ ids: [21], note: expect.stringContaining(SHADOW_TOLD_NOTE) }]);
-    expect(outcome.escalated[0]!.note).toContain("Thor 来了新消息");
+    expect(outcome.escalated[0]!.note).toContain("Alex 来了新消息");
     expect(outcome.escalated[0]!.note).toContain("record_disposition（told_user");
   });
 
@@ -125,17 +125,17 @@ describe("a told_user on an external message that never reached the user", () =>
     const [disposition, notify] = wrapShadowTools([leadTool("record_disposition", calls), leadTool("notify_user", calls)], {
       recorder, dryRun: false, userWatching: () => false, messageIds,
     });
-    await notify!.execute("c1", { title: "Thor 在等你回复", event: 21, draft: "Thanks!" }, undefined, undefined, {} as never);
+    await notify!.execute("c1", { title: "Alex 在等你回复", event: 21, draft: "Thanks!" }, undefined, undefined, {} as never);
     await disposition!.execute("c2", { event_ids: [21], disposition: "told_user", reason: "推送过了", draft: "Thanks!" }, undefined, undefined, {} as never);
     await disposition!.execute("c3", { event_ids: [22], disposition: "no_action", reason: "闲聊" }, undefined, undefined, {} as never);
     expect(recorder.notifiedEvents).toEqual(new Set([21]));
     const told = shadowToldWithoutNotice(recorder, messageIds);
     expect([told(21), told(22)]).toEqual([false, false]);
     const outcome = resolveShadowOutcome({
-      ids: [21, 22], report: { done: [{ ids: [21, 22], line: "推送了 Thor 的消息，Nina 的闲聊不用回" }], escalate: [] },
+      ids: [21, 22], report: { done: [{ ids: [21, 22], line: "推送了 Alex 的消息，Nina 的闲聊不用回" }], escalate: [] },
       needsDisposition: () => true, disposed: (id) => recorder.disposed.has(id), toldWithoutNotice: told,
     });
-    expect(outcome.done).toEqual([{ ids: [21, 22], line: "推送了 Thor 的消息，Nina 的闲聊不用回" }]);
+    expect(outcome.done).toEqual([{ ids: [21, 22], line: "推送了 Alex 的消息，Nina 的闲聊不用回" }]);
     expect(outcome.escalated).toEqual([]);
   });
 
@@ -150,11 +150,11 @@ describe("a told_user on an external message that never reached the user", () =>
     const db = openDb(join(dir, "plc.db"));
     try {
       const message = db.transaction(() => appendEvent(db, {
-        source: "system", kind: "message.received", entityKey: "slack:D0THOR:main", correlationId: "channel:slack:D0THOR:main", level: "tell",
+        source: "system", kind: "message.received", entityKey: "slack:D0ALEX:main", correlationId: "channel:slack:D0ALEX:main", level: "tell",
         payload: {
-          version: 1, entry: "external", source: "slack", sourceLabel: "Slack", conversation: { key: "slack:D0THOR:main", label: "Thor 的私信" },
-          sender: { id: "U0THOR", name: "Thor", trust: "colleague" }, text: "ping", external: true, inbound: null, ceiling: null, context: null,
-          replyTo: { conversation: "slack:D0THOR:main", message: null }, messages: [], edits: 0, cardId: 3, summary: "Thor：ping",
+          version: 1, entry: "external", source: "slack", sourceLabel: "Slack", conversation: { key: "slack:D0ALEX:main", label: "Alex 的私信" },
+          sender: { id: "U0ALEX", name: "Alex", trust: "colleague" }, text: "ping", external: true, inbound: null, ceiling: null, context: null,
+          replyTo: { conversation: "slack:D0ALEX:main", message: null }, messages: [], edits: 0, cardId: 3, summary: "Alex：ping",
         },
       }))().event;
       const disposed: Array<{ seq: number; input: Record<string, unknown> }> = [];
