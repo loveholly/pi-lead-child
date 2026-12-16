@@ -5,7 +5,11 @@
 // 现在所有启动路径都走这里的同一条规则。
 import type { Item, Run, RuntimeId } from "@pi-lead-child/core";
 import type { Db } from "@pi-lead-child/store";
-import { agentDefaultOn, defaultRuntimeModel, resolveRuntimeModel, type RuntimeEnv } from "@pi-lead-child/runtime";
+import { addActivity } from "@pi-lead-child/store";
+import {
+  agentDefaultOn, agentDefaultSkippedReason, defaultRuntimeModel, resolveRuntimeModel, runModelFamilyBlock, runtimeDisplayName,
+  type RuntimeEnv,
+} from "@pi-lead-child/runtime";
 
 export interface RunModelInput {
   /** 这次明确选的模型：Lead、用户、恢复或派发请求给的。 */
@@ -63,8 +67,31 @@ export interface RunReviewerProfile {
  * 模型的优先顺序：明确的选择；核查 Run 用工单核查员设置里的模型（runtime 一致时）；同一 runtime 上续接的 session 原来的模型
  * （执行者在那个 Run 之后换过模型时除外）；工单给执行者的模型（只给执行 Run，并且 runtime 要和工单要求的一致）；
  * 用户定的缺省执行者或核查员的模型（runtime 一致时，工单 #735）；PLC_<RUNTIME>_MODEL 这类显式配置；都没有就不传，由 CLI 自己的配置决定。
+ * 缺省模型被用户停用的模型家族挡住时跳过它，见 runModelChoice（工单 #741）。
  */
 export function runModelFor(input: RunModelInput): string | undefined {
+  return runModelChoice(input).model;
+}
+
+/** runModelFor 的结果，加上用户定的缺省模型为什么没用上（工单 #741）。 */
+export interface RunModelChoice {
+  model: string | undefined;
+  /** 缺省模型属于停用的模型家族，改用了这个执行器上下一个允许的模型：为什么、改用了什么。派发时记在工单上。 */
+  skippedDefault: string | null;
+  /**
+   * 缺省模型属于停用的模型家族，这个执行器上也没有别的允许的模型：为什么。这时 model 还是缺省模型，不落到别的停用的模型；
+   * 派发 gate 按停用的家族挂起请求，并报一条要用户处理的故障（dispatch.ts 的 disabledHold）。
+   */
+  noAllowedModel: string | null;
+}
+
+/**
+ * 同 runModelFor，并处理用户定的缺省被停用的情况（工单 #741）。#735 的规则：缺省被停用的执行器或模型家族挡住时不用它，
+ * 按原来的规则挑下一个允许的候选，并写明原因；一个允许的都没有时报故障。点名了同一个执行器时，下一个候选就是这个执行器
+ * 原来的缺省（PLC_<RUNTIME>_MODEL，再没有时是 CLI 自己会用的模型）。以前这里直接拿缺省模型，派发请求就一直挂在停用的家族上。
+ * 停用的执行器不在这里管：点名它的请求由派发 gate 挂起，没点名时 selectChildRuntime 已经跳过了它。
+ */
+export function runModelChoice(input: RunModelInput): RunModelChoice {
   const explicit = input.explicit?.trim();
   const reviewerModel = input.role === "reviewer" && input.reviewer?.runtime === input.runtime ? input.reviewer.model : null;
   const resumed = input.resumedFrom && input.resumedFrom.runtime === input.runtime
@@ -74,10 +101,60 @@ export function runModelFor(input: RunModelInput): string | undefined {
     && (!input.item.requested_runtime || input.item.requested_runtime === input.runtime)
     ? input.item.requested_model
     : null;
+  const resolve = (model: string | null | undefined): string | undefined => resolveRuntimeModel(input.runtime, model ?? null);
+  const plain = (model: string | null | undefined): RunModelChoice => ({ model: resolve(model), skippedDefault: null, noAllowedModel: null });
+  const specific = explicit || reviewerModel || resumed || itemModel;
+  if (specific) return plain(specific);
+  const fallback = defaultRuntimeModel(input.runtime);
   // 用户定的缺省执行者或核查员（设置 → 执行器，工单 #735）：runtime 一致时，它的模型先于 PLC_<RUNTIME>_MODEL。
-  const userDefault = agentDefaultOn(input.role, input.runtime, input.env ?? process.env)?.model ?? null;
-  const chosen = explicit || reviewerModel || resumed || itemModel || userDefault || defaultRuntimeModel(input.runtime);
-  return resolveRuntimeModel(input.runtime, chosen ?? null);
+  const env = input.env ?? process.env;
+  const preferred = agentDefaultOn(input.role, input.runtime, env);
+  if (!preferred) return plain(fallback);
+  const block = runModelFamilyBlock(input.runtime, preferred.model ?? fallback ?? null, env);
+  if (!block) return plain(preferred.model ?? fallback);
+  const skipped = agentDefaultSkippedReason(input.role, preferred, block);
+  // 缺省没写模型时，它的模型就是下一个候选：同样被挡住。
+  const fallbackBlock = preferred.model ? runModelFamilyBlock(input.runtime, fallback ?? null, env) : block;
+  const name = runtimeDisplayName(input.runtime);
+  if (fallbackBlock) {
+    return {
+      model: resolve(preferred.model ?? fallback), skippedDefault: null,
+      noAllowedModel: `${skipped}${name} 上也没有别的允许的模型，它自己的缺省模型${fallback ? ` ${fallback} ` : ""}也不能用：${fallbackBlock}`,
+    };
+  }
+  return {
+    model: resolve(fallback), skippedDefault: `${skipped}改用 ${name} 的${fallback ?? "缺省模型"}。`, noAllowedModel: null,
+  };
+}
+
+/**
+ * 缺省模型没用上，在工单上写明（工单 #741）：派发请求排队时、直接启动 Run 时。同一个原因在这个角色下一个 Run 开始前只写一次
+ * （排队时写过，认领后启动时不再写）。
+ */
+export function noteSkippedAgentDefault(
+  db: Db, args: { itemId: number; role: "executor" | "reviewer"; choice: RunModelChoice; dispatchRequestId?: number },
+): void {
+  const message = args.choice.skippedDefault;
+  if (!message) return;
+  // 这个角色最近的 Run：同一个原因在它之后写过就不再写。
+  const lastRun = (db.prepare("SELECT MAX(id) AS id FROM runs WHERE item_id=? AND role=?")
+    .get(args.itemId, args.role) as { id: number | null }).id ?? 0;
+  const already = db.prepare(
+    `SELECT 1 FROM activities
+     WHERE item_id=? AND kind='decision' AND json_extract(payload, '$.decision')='agent_default_skipped'
+       AND json_extract(payload, '$.role')=? AND json_extract(payload, '$.message')=? AND json_extract(payload, '$.afterRunId')=?
+     LIMIT 1`,
+  ).get(args.itemId, args.role, message, lastRun);
+  if (already) return;
+  addActivity(db, {
+    itemId: args.itemId,
+    actor: "system",
+    kind: "decision",
+    payload: {
+      decision: "agent_default_skipped", role: args.role, model: args.choice.model ?? null, message, afterRunId: lastRun,
+      ...(args.dispatchRequestId !== undefined ? { dispatchRequestId: args.dispatchRequestId } : {}),
+    },
+  });
 }
 
 export interface RunEffortInput {

@@ -11,7 +11,7 @@ import { addActivity } from "@pi-lead-child/store";
 import { addInbox, itemEntityKey } from "@pi-lead-child/store";
 import { createCoordinator } from "./service.js";
 import { persistSelectedRuntime, selectChildRuntime } from "../runtime-catalog.js";
-import { runEffortFor, runModelFor, runProfileChoice } from "./run-choice.js";
+import { noteSkippedAgentDefault, runEffortFor, runModelChoice, runModelFor, runProfileChoice } from "./run-choice.js";
 import { typedFailure } from "@pi-lead-child/runtime";
 import { defaultRuntimeProfile, findRuntimeAdapter, isRuntimeDisabled, runModelFamilyBlock, runtimeDisabledReason } from "@pi-lead-child/runtime";
 import { runtimeProfileHash, type RuntimeProfile } from "@pi-lead-child/runtime";
@@ -29,6 +29,7 @@ import type { BlockingTicket } from "@pi-lead-child/store";
 import {
   itemReviewer, recordReviewerSwitch, reviewerIncidentReason, reviewerProfileFor, reviewerUnavailableReason, reviewRequestRuntime,
 } from "./reviewer-choice.js";
+import { reportNoAllowedAgent } from "./agent-choice-failure.js";
 
 export interface DispatchRequestInput {
   itemId: number;
@@ -285,10 +286,12 @@ export function createDispatcher(
     // 核查请求用工单选好的核查员（选好的那一行，不管现在能不能用）：不能用时由认领时的 switchReviewer 换，并记一条活动。
     const resumedFrom = input.resumeFromRunId ? getRun(db, input.resumeFromRunId) ?? null : null;
     const reviewerChoice = input.role === "reviewer" ? getReviewerSetting(db, item.id) : null;
-    const model = runModelFor({
+    // 用户定的缺省模型属于停用的模型家族时，改用这个执行器上下一个允许的模型，并在工单上写明（工单 #741）。
+    const modelChoice = runModelChoice({
       explicit: input.model, role: input.role, runtime, item, resumedFrom, reviewer: reviewerChoice,
       choice: runProfileChoice(db, item.id, input.role),
     });
+    const model = modelChoice.model;
     const effort = runEffortFor(db, {
       explicit: input.effort, itemId: input.itemId, role: input.role, purpose: input.purpose, runtime, model, resumedFrom,
       reviewer: reviewerChoice,
@@ -306,6 +309,7 @@ export function createDispatcher(
       input.notBefore ?? null, input.backoffAttempt ?? null,
     );
     const requestId = Number(result.lastInsertRowid);
+    noteSkippedAgentDefault(db, { itemId: input.itemId, role: input.role, choice: modelChoice, dispatchRequestId: requestId });
     // reviewer 请求记下它为哪一次交付而建：当时最新的那次（review-authority.ts 的 staleReviewRequestReason）。
     // 有的请求的幂等键里没有交付（Lead 的 spawn-suspended、工单 agent 的 ticket-agent-continuation）。
     const reviewDelivery = input.role === "reviewer" || input.purpose === "review"
@@ -629,6 +633,16 @@ export function createDispatcher(
     return { runtime, model, effort };
   };
 
+  // 这条请求的模型就是用户定的缺省模型，它属于停用的模型家族，这个执行器上也没有别的允许的模型（工单 #741）：为什么。
+  // 不是这种情况时为 null。请求自己点名、工单给的、续接沿用的模型不算：那是别人为这一次选的，照原来的规则挂起等 Lead 改派。
+  const noAllowedDefaultModel = (row: DispatchRequestRow, runtime: RuntimeId, model: string | undefined): string | null => {
+    const item = getItem(db, row.item_id)!;
+    const resumedFrom = row.resume_from_run_id ? getRun(db, row.resume_from_run_id) ?? null : null;
+    const reviewer = reviewerProfileFor(db, item.id, row.role, { profile: runtimeProfile });
+    const unpinned = runModelChoice({ role: row.role, runtime, item, resumedFrom, reviewer, choice: runProfileChoice(db, item.id, row.role) });
+    return unpinned.noAllowedModel && (unpinned.model ?? null) === (model ?? null) ? unpinned.noAllowedModel : null;
+  };
+
   // 内核的自动重试只是失败之后的默认续作。之后工单又跑过同一角色、同一用途的 Run，这个重试就过时了。
   // 例如用户或 lead 换了 runtime。放行过时的重试，会在恢复后多跑一次。
   // 用途也要相同：工单对话不是执行，不能让执行的重试作废。
@@ -691,9 +705,13 @@ export function createDispatcher(
     const runtimeOff = isRuntimeDisabled(runtime);
     const familyBlock = runtimeOff ? null : runModelFamilyBlock(runtime, model ?? null);
     if (!runtimeOff && familyBlock === null) return false;
+    // 用户定的缺省模型被停用、这个执行器上也没有别的允许的模型（工单 #741）：按 #735 的做法报一条要用户处理的故障。
+    const noAllowed = runtimeOff ? null : noAllowedDefaultModel(row, runtime, model);
     const reason = runtimeOff
       ? `${runtimeDisabledReason(runtime)}派发请求 #${row.id} 挂起，等改派到别的 runtime，或者在设置里重新启用。`
-      : `${familyBlock}派发请求 #${row.id}（${runtime}${model ? `/${model}` : " 的缺省模型"}）挂起，等改派到别家的模型或别的 runtime。`;
+      : noAllowed
+        ? `${noAllowed}派发请求 #${row.id}（${runtime}${model ? `/${model}` : " 的缺省模型"}）挂起，等用户改设置或者改派。`
+        : `${familyBlock}派发请求 #${row.id}（${runtime}${model ? `/${model}` : " 的缺省模型"}）挂起，等改派到别家的模型或别的 runtime。`;
     if (row.suspended_reason === reason && row.suspended_incident_id === null) return true;
     db.transaction(() => {
       db.prepare(
@@ -706,6 +724,14 @@ export function createDispatcher(
         kind: "decision",
         payload: { decision: "dispatch_suspended_runtime_disabled", dispatchRequestId: row.id, runtime, message: reason },
       });
+      if (noAllowed) {
+        reportNoAllowedAgent(db, {
+          entry: row.role === "reviewer" ? "reviewer_dispatch" : "executor_dispatch",
+          reason: noAllowed, itemId: row.item_id, dispatchRequestId: row.id,
+        });
+        touchItemActivity(row.item_id);
+        return;
+      }
       addInbox(db, {
         itemId: row.item_id,
         dedupScope: `runtime-disabled:request:${row.id}`,
