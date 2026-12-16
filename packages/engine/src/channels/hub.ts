@@ -363,6 +363,17 @@ export interface LeadRequest {
   handbook: { situation: { id: string; text: string }; final: HandbookMode; abilities: HandbookAbility[]; ruleChange: boolean } | null;
 }
 
+// 交给 Lead 一个请求时的事实（requestLead）。nextStep：换掉按授权表结论写的下一步（没提醒过用户的卡，工单 #739）。
+// intakeFailed：收件判断没做成（工单 #743）。
+interface LeadRequestInput {
+  intent: ChannelIntent | null;
+  action: string;
+  reason: string;
+  handbook?: HandbookDecision | null;
+  nextStep?: string;
+  intakeFailed?: boolean;
+}
+
 /** Lead 改选一句以后的上限（repick_situation，用户 2026-10-30 定 D1）。 */
 export interface ChannelLeadRepicked {
   cardId: number;
@@ -457,6 +468,20 @@ const UNNOTICED_NEXT_STEP = "决定怎样让用户知道：用户在看会话，
 const WORK_INTENTS: ReadonlySet<ChannelIntent> = new Set<ChannelIntent>(["code_review", "approve"]);
 const isWorkRequest = (request: Pick<LeadRequest, "action" | "intent">): boolean =>
   request.action === "work" || (request.intent !== null && WORK_INTENTS.has(request.intent));
+// 收件判断没做成时（超时、不可用），每一拍查一遍，带退避再问一次（工单 #743）：第 n 次重试在上一次之后
+// CHANNEL_INTAKE_RETRY_BASE_MS × 2^(n-1)，最多 CHANNEL_INTAKE_RETRY_MAX 次（1、2、4、8、16 分钟）。只重试还开着的卡上、
+// Lead 还没定的消息；只看 CHANNEL_WORK_RESURFACE_LOOKBACK_MS 以内的（启动修复有界）。
+export const CHANNEL_INTAKE_RETRY_BASE_MS = 60_000;
+export const CHANNEL_INTAKE_RETRY_MAX = 5;
+const INTAKE_RETRY_PER_PASS = 5;
+const INTAKE_RETRY_SCAN_MS = 30_000;
+const INTAKE_RETRY_REF_INFIX = ":retry:";
+// 前缀查询的上界：「;」是「:」的下一个字符。
+const INTAKE_RETRY_REF_END = ":retry;";
+// 收件判断没做成时，交给 Lead 的消息事件里写的话（工单 #743）。
+const INTAKE_FAILED_NOTE = "收件判断没有做成，系统认不出对方要不要你干活：这张卡按「可能要干活」处理，只回表情不会结束它。"
+  + "先看原话自己判断：要干活就派活，能答的就回复对方，确实不用做时用 record_disposition 写明理由。"
+  + "系统会在后台带退避重试收件判断，补上意图、还要你处理时再交给你一次";
 // 回复这张卡会落在哪里（给 Lead 看）：主对话里的卡，回复挂在对方那条消息下面；thread 里的卡，回复进这个 thread。
 export function replyLanding(place: ChannelConversationPlace): string {
   return place.thread ? "回复进这个 thread" : "回复挂在主对话里对方那条消息下面";
@@ -541,6 +566,9 @@ export class ChannelHub {
   private lastWorkResurface: number | null = null;
   // 上一次查没提醒过用户的卡（remindUnnoticedCards）的时间。启动时是 null。
   private lastUnnoticedCheck: number | null = null;
+  // 上一次查收件判断没做成的消息（retryFailedIntakes）的时间，和正在后台重试的消息（事件编号，工单 #743）。
+  private lastIntakeRetryScan: number | null = null;
+  private readonly intakeRetrying = new Set<number>();
   // 正在进行的 receive：idle() 等它们。
   private readonly receiving = new Set<Promise<ChannelReceiveResult>>();
   // 正在问紧急程度的投递（来源 + 投递编号）：同一次投递又来时共用这一次的回答，不再问。
@@ -1348,6 +1376,7 @@ export class ChannelHub {
         this.retireOldLookups();
         this.settleLostTasks();
         this.pushWhileLeadDown();
+        this.retryFailedIntakes();
         this.resurfaceIdleWork();
         this.remindUnnoticedCards();
         this.labelSettledReplies();
@@ -1413,16 +1442,36 @@ export class ChannelHub {
     return woke;
   }
 
-  // 请求 A 对一条消息的回答（channel.intake.decided 事件）。还没有时是 null。
+  // 请求 A 对一条消息的回答（channel.intake.decided 事件）。还没有时是 null。第一次没做成、后来重试做成了（工单 #743）时
+  // 用重试的回答；都没做成时用最近的一次。
   private intakeOf(source: string, seq: number): Record<string, unknown> | null {
-    const row = this.db.prepare("SELECT payload FROM events WHERE source = 'system' AND source_ref = ?")
-      .get(intakeRef(source, seq)) as { payload: string } | undefined;
-    if (!row) return null;
-    try {
-      return JSON.parse(row.payload) as Record<string, unknown>;
-    } catch {
-      return null;
-    }
+    const attempts = this.intakeAttempts(source, seq);
+    const row = attempts.find((attempt) => attempt.payload.status === "answered") ?? attempts.at(-1);
+    return row?.payload ?? null;
+  }
+
+  // 一条消息的每一次收件判断（第一次和重试），旧的在前。重试的来源引用是第一次的加上「:retry:<第几次>」（按前缀走索引）。
+  private intakeAttempts(source: string, seq: number): Array<{ seq: number; at: string; payload: Record<string, unknown> }> {
+    const ref = intakeRef(source, seq);
+    const rows = this.db.prepare(
+      `SELECT seq, occurred_at, payload FROM events
+       WHERE source = 'system' AND (source_ref = ? OR (source_ref >= ? AND source_ref < ?)) ORDER BY seq`,
+    ).all(ref, `${ref}${INTAKE_RETRY_REF_INFIX}`, `${ref}${INTAKE_RETRY_REF_END}`) as Array<{ seq: number; occurred_at: string; payload: string }>;
+    return rows.flatMap((row) => {
+      try {
+        return [{ seq: row.seq, at: row.occurred_at, payload: JSON.parse(row.payload) as Record<string, unknown> }];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  // 这个请求的收件判断没做成（工单 #743）：第一次超时、不可用，重试也还没做成。这时意图是空的，系统认不出要不要干活，
+  // 按「可能要干活」处理。没有收件判断事件的（旧数据）不算。
+  private intakeFailed(request: Pick<LeadRequest, "stage" | "channel" | "forSeq">): boolean {
+    if (request.stage !== "intake") return false;
+    const intake = this.intakeOf(request.channel, request.forSeq);
+    return intake !== null && intake.status !== "answered";
   }
 
   private async retryReplies(): Promise<number[]> {
@@ -1642,8 +1691,7 @@ export class ChannelHub {
    */
   private requestLead(
     adapter: ChannelAdapter, cardId: number, forSeq: number,
-    input: { intent: ChannelIntent | null; action: string; reason: string; handbook?: HandbookDecision | null; nextStep?: string },
-    context: BuiltContextPack | null = null,
+    input: LeadRequestInput, context: BuiltContextPack | null = null,
   ): void {
     const lead = this.options.lead;
     const db = this.db;
@@ -1658,27 +1706,38 @@ export class ChannelHub {
       if (older.forSeq === forSeq) continue;
       this.recordLeadDecision(older, "superseded", "system", `同一张卡又来了新消息（事件 #${forSeq}），并进新的请求`);
     }
-    const lane = getChannelLaneById(db, card.laneId);
+    const summary = this.leadRequestSummary(card, objects, input);
+    const inserted = db.transaction(() => this.appendMessageEvent(
+      adapter, card, event, input, summary, at, context, { forSeq, objects, ...(input.intakeFailed ? { intakeFailed: true } : {}) },
+    ))();
+    if (inserted !== null) this.pushIfLeadDown(adapter, "intake", forSeq);
+  }
+
+  // 交给 Lead 的消息事件的摘要：谁在哪里找用户、意图和代码认出的对象、原因，再加下一步。收件判断没做成时写明这张卡
+  // 按「可能要干活」处理、回表情不会结束它（工单 #743）。
+  private leadRequestSummary(card: ChannelCard, objects: ChannelLeadObject[], input: LeadRequestInput): string {
+    const lane = getChannelLaneById(this.db, card.laneId);
     const what = input.handbook ? `按「${input.handbook.situation.text}」` : input.intent ? CHANNEL_INTENT_LABELS[input.intent] : "没认出意图";
     const prs = objects.map((object) => `${object.owner}/${object.repo}#${object.number}`).join("、");
     const head = `通道卡 #${card.id}：${card.sender.name}（${SENDER_TRUST_LABELS[card.sender.trust]}）在${lane?.label ?? card.objectKey}找用户`
       + `（${what}${prs ? `，${prs}` : ""}）：${input.reason}。对方的原话在下面的外部标签里。`;
-    const summary = `${head}${input.nextStep ?? leadNextStep(input.action)}。`;
-    const inserted = db.transaction(() => this.appendMessageEvent(adapter, card, event, input, summary, at, context, { forSeq, objects }))();
-    if (inserted) this.pushIfLeadDown(adapter, "intake", forSeq);
+    return `${head}${input.intakeFailed ? `${INTAKE_FAILED_NOTE}。` : ""}${input.nextStep ?? leadNextStep(input.action)}。`;
   }
 
 
   /**
    * 外部通道的一条消息事件（统一消息事件 spec D1，inbound.ts）：交给 Lead 的输入，也是请求（request：forSeq、认出的对象）。
    * 正文是这条消息并进编辑以后的话，带外部标记；前置处理的结论来自请求 A，权限上限按授权表的结论算。带上下文包时（spec D5），
-   * 另记一条 message.context_packed：多少条、多少字、缺了哪几项（给 token 成本的统计用）。调用方负责事务。返回这一次有没有记下。
+   * 另记一条 message.context_packed：多少条、多少字、缺了哪几项（给 token 成本的统计用）。调用方负责事务。
+   * 返回这一次记下的事件编号；同一条已经记过时是 null。refSuffix：同一条消息另记一条（收件判断重试补上意图，工单 #743）。
    */
   private appendMessageEvent(
     adapter: ChannelAdapter, card: ChannelCard, event: EventRecord,
     input: { intent: ChannelIntent | null; action: string; handbook?: HandbookDecision | null },
-    summary: string, at: Date, context: BuiltContextPack | null, request: { forSeq: number; objects: ChannelLeadObject[] },
-  ): boolean {
+    summary: string, at: Date, context: BuiltContextPack | null,
+    request: { forSeq: number; objects: ChannelLeadObject[]; intakeFailed?: true; intakeRetry?: number },
+    refSuffix = "",
+  ): number | null {
     const db = this.db;
     const merged = this.mergedMessage(adapter.id, event);
     // 拼包的时候对方又改了消息（并进了这次判断）：按改后的话重拼（工单 11 回放的问题 B）。
@@ -1701,13 +1760,13 @@ export class ChannelHub {
       session: messageSessionGroupOf(event.payload.session),
     });
     const recorded = appendEvent(db, {
-      source: "system", sourceRef: messageEventRef(adapter.id, merged.seqs), kind: MESSAGE_EVENT_KIND, entityKey: card.objectKey,
+      source: "system", sourceRef: `${messageEventRef(adapter.id, merged.seqs)}${refSuffix}`, kind: MESSAGE_EVENT_KIND, entityKey: card.objectKey,
       correlationId: `channel:${card.objectKey}`, level: "tell", causationId: String(event.seq), occurredAt: at.toISOString(),
-      payload: { ...payload, forSeq: request.forSeq, objects: request.objects, ...this.siblingFacts(adapter, card) },
+      payload: { ...payload, ...request, ...this.siblingFacts(adapter, card) },
     });
-    if (!context || !recorded.inserted) return recorded.inserted;
-    this.recordContextPacked(card, recorded.event.seq, context, at);
-    return true;
+    if (!recorded.inserted) return null;
+    if (context) this.recordContextPacked(card, recorded.event.seq, context, at);
+    return recorded.event.seq;
   }
 
   /**
@@ -2735,9 +2794,12 @@ export class ChannelHub {
     // 「回了表情」：留着等 Lead 派活、回复对方，或者用 record_disposition 写明理由。只记一笔「已知会」，当前局面照实写。
     // 用户这一轮里 Lead 回的也一样（by 是 lead for user via turn:…）：这个标记只说明是在用户这一轮里，分不出用户有没有让回，
     // 漏单那次的 :eyes: 正是在用户这一轮里回的。用户亲手回的表情（by 是 user）照旧结束卡。
-    if (input.by.startsWith("lead") && this.pendingWork(waiting.id)) {
-      this.recordAcknowledged(adapter, waiting, input.by, input.emoji);
-      return { ...reacted, card: { id: waiting.id, state: waiting.state, note: acknowledgedNote(waiting.id, input.emoji) } };
+    // 收件判断没做成的卡也一样（工单 #743）：认不出要不要干活，按「可能要干活」处理。
+    const work = input.by.startsWith("lead") ? this.pendingWork(waiting.id) : null;
+    if (work) {
+      const maybe = !isWorkRequest(work);
+      this.recordAcknowledged(adapter, waiting, input.by, input.emoji, maybe);
+      return { ...reacted, card: { id: waiting.id, state: waiting.state, note: acknowledgedNote(waiting.id, input.emoji, maybe) } };
     }
     // 表情已经回过了：卡结束，不再回第二次。Lead 回的：这张卡上还没决定的请求记成「回了表情」（统一消息事件 spec D11）。
     if (input.by.startsWith("lead")) this.decidePending(waiting.id, "react", `回了表情 :${input.emoji}:`);
@@ -4297,17 +4359,19 @@ export class ChannelHub {
    * 这张卡上还在等 Lead 决定、而且要干活的请求（工单 #619）：授权表的结论是「要干活」，或者意图是代码评审、批准。没有时是 null。
    * 派了活、回复了对方、Lead 记了处置以后，请求就定了，这里不再算它。
    */
+  // 收件判断没做成的请求也算（工单 #743）：意图是空的，认不出要不要干活，按「可能要干活」处理。
   private pendingWork(cardId: number): LeadRequest | null {
-    return this.leadRequests({ cardId, stage: "intake" }).find(isWorkRequest) ?? null;
+    return this.leadRequests({ cardId, stage: "intake" }).find((request) => isWorkRequest(request) || this.intakeFailed(request)) ?? null;
   }
 
   // Lead 在要干活的卡上只回了表情：记一笔「已知会」（卡上的动作，record 级），卡不结束（工单 #619）。
-  private recordAcknowledged(adapter: ChannelAdapter, card: ChannelCard, by: string, emoji: string): void {
+  // maybe：收件判断没做成，只是可能要干活（工单 #743）。
+  private recordAcknowledged(adapter: ChannelAdapter, card: ChannelCard, by: string, emoji: string, maybe = false): void {
     recordActionInTransaction(this.db, () => appendEvent(this.db, {
       source: "system", kind: CHANNEL_EVENT_KINDS.cardAction, entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`,
       level: "record", payload: {
-        channel: adapter.id, cardId: card.id, action: ACKNOWLEDGED_ACTION, by, emoji,
-        summary: `Lead 回了表情 :${emoji}:，只算已知会：卡上要干活，还没派活，也没回复对方，卡没有结束`,
+        channel: adapter.id, cardId: card.id, action: ACKNOWLEDGED_ACTION, by, emoji, ...(maybe ? { intakeFailed: true } : {}),
+        summary: `Lead 回了表情 :${emoji}:，只算已知会：${maybe ? "收件判断没做成，卡上可能要干活" : "卡上要干活"}，还没派活，也没回复对方，卡没有结束`,
       },
     }));
     this.refreshLaneOf(card);
@@ -4401,7 +4465,9 @@ export class ChannelHub {
     let raised = 0;
     for (const request of this.leadRequestRows({ cardIds: open, stage: "intake", undecided: true })) {
       if (raised >= WORK_RESURFACE_PER_PASS) break;
-      if (!isWorkRequest(request)) continue;
+      // 收件判断没做成的也算（工单 #743）：重试都没做成时，晾着的卡照样再交给 Lead 一次。
+      const maybe = !isWorkRequest(request) && this.intakeFailed(request);
+      if (!isWorkRequest(request) && !maybe) continue;
       const event = getEvent(this.db, request.seq);
       const received = event ? dbTime(event.occurredAt) : NaN;
       if (!event || !(received <= cutoff) || received < oldest) continue;
@@ -4409,7 +4475,7 @@ export class ChannelHub {
       if (card?.state !== "open" || this.awaitingTask(card.id)) continue;
       const emoji = this.acknowledgedEmoji(card);
       const minutes = Math.round((now.getTime() - received) / 60_000);
-      const intent = request.intent ? CHANNEL_INTENT_LABELS[request.intent] : "要干活";
+      const intent = maybe ? "收件判断没做成，可能要干活" : `收件判断是要干活（${request.intent ? CHANNEL_INTENT_LABELS[request.intent] : "要干活"}）`;
       const inserted = this.db.transaction(() => appendEvent(this.db, {
         source: "system", sourceRef: `channel-work-idle:${request.seq}`, kind: EVENT_ESCALATED_KIND,
         entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`, causationId: event.eventId,
@@ -4418,7 +4484,7 @@ export class ChannelHub {
           escalatedSeq: event.seq, escalatedEventId: event.eventId, escalatedKind: event.kind, escalatedSource: event.source,
           fromLevel: event.level ?? "tell", toLevel: "tell", waitedMs: Math.max(0, now.getTime() - received), mergedSeqs: [], reason: "channel_work_idle",
           channel: request.channel, cardId: card.id, forSeq: request.forSeq, messageEvent: event.seq,
-          summary: `通道卡 #${card.id}（${card.sender.name}）：收件判断是要干活（${intent}），${minutes} 分钟过去了，`
+          summary: `通道卡 #${card.id}（${card.sender.name}）：${intent}，${minutes} 分钟过去了，`
             + `${emoji ? `只回了表情 :${emoji}:，` : ""}还没有派活，也没有回复对方。`
             + `下一步：用 dispatch_agent_task 派活（event 填消息事件 #${event.seq}），或者用 reply_to_source 回复对方；`
             + "确实不用做时，用 record_disposition 写明理由",
@@ -4495,8 +4561,10 @@ export class ChannelHub {
       // 这条消息还没交给过 Lead：按授权表原来的结论（意图、交接说明）记一条消息事件，下一步换成提醒用户。
       const intake = this.intakeOf(adapter.id, event.seq);
       const decided = intake ? this.authorityFor(adapter, event, intake) : null;
-      const request = {
+      const request: LeadRequestInput = {
         intent: decided?.intent ?? null, action: "remind", handbook: decided?.handbook ?? null, nextStep: UNNOTICED_NEXT_STEP,
+        // 收件判断没做成的（工单 #743）：写明回表情不会结束这张卡。
+        intakeFailed: intake !== null && intake.status !== "answered",
         reason: `这张卡的消息等了 ${waited}，没提醒过用户（开卡时判断不推送，只放进了会话卡；没推送，你也没在主会话里说过），用户多半不知道有这张卡`,
       };
       const seq = event.seq;
@@ -4812,16 +4880,10 @@ export class ChannelHub {
     }
   }
 
-  private async runIntake(adapter: ChannelAdapter, cardId: number | null, seq: number): Promise<void> {
+  // 问请求 A（收件判断）这条消息：按并进编辑以后的话问；问的时候对方把占位改成了正文时按最新的话再问一次。不抛错。
+  private async judgeIntake(adapter: ChannelAdapter, event: EventRecord, card: ChannelCard | null, objectKey: string): Promise<ChannelIntakeResult> {
     const db = this.db;
-    const event = getEvent(db, seq);
-    let card = cardId === null ? null : getChannelCard(db, cardId) ?? null;
-    if (!event || (cardId !== null && !card)) return;
-    if (this.intakeOf(adapter.id, seq)) return;
-    const objectKey = event.entityKey ?? card?.objectKey;
-    if (!objectKey) return;
-    // 先补起点（回复的是另一条消息时）：请求 A 和上下文包都读这条道的上下文。
-    await this.ensureOrigin(adapter, seq);
+    const seq = event.seq;
     const lane = getChannelLane(db, objectKey);
     const text = typeof event.payload.text === "string" ? event.payload.text : "";
     const sender = event.payload.sender as { trust?: unknown } | undefined;
@@ -4847,18 +4909,18 @@ export class ChannelHub {
       timeoutMs: Math.max(this.options.intakeTimeoutMs ?? CHANNEL_INTAKE_TIMEOUT_MS, 1),
       text: this.textModelNow(),
     });
-    let judged = this.mergedMessage(adapter.id, event).text || text;
-    let result = await judge(judged);
+    const judged = this.mergedMessage(adapter.id, event).text || text;
+    const result = await judge(judged);
     // 判断的时候对方把占位改成了正文（editMergeFor 记成 merge_pending）：按占位判的「不用回」不能作数，按最新的话再判断一次。
     // 普通消息的修改、占位换成另一个占位不重判。
     const latest = this.mergedMessage(adapter.id, event).text;
-    if (latest && placeholderBecameText(judged, latest)) {
-      judged = latest;
-      result = await judge(judged);
-    }
-    const at = this.now();
-    const payload = {
-      channel: adapter.id, cardId: card?.id ?? null, forSeq: seq, status: result.status, situation: result.situation, askKind: result.askKind,
+    return latest && placeholderBecameText(judged, latest) ? judge(latest) : result;
+  }
+
+  // 收件判断事件（channel.intake.decided）的 payload。
+  private intakePayload(adapter: ChannelAdapter, cardId: number | null, seq: number, result: ChannelIntakeResult): Record<string, unknown> {
+    return {
+      channel: adapter.id, cardId, forSeq: seq, status: result.status, situation: result.situation, askKind: result.askKind,
       askConfidence: result.askConfidence, targetRepo: result.target?.repo ?? null, sensitive: result.sensitive, topics: result.topics,
       closing: result.closing, reaction: result.reaction, questionVersion: CHANNEL_INTAKE_QUESTION_VERSION, needsReply: result.needsReply,
       ruleChange: result.ruleChange, ruleChangeKinds: result.ruleChangeKinds, borrowed: result.borrowed,
@@ -4868,6 +4930,21 @@ export class ChannelHub {
       error: result.error ? clipEventText(redactSecretText(result.error), 300) : null,
       summary: intakeSummary(result),
     };
+  }
+
+  private async runIntake(adapter: ChannelAdapter, cardId: number | null, seq: number): Promise<void> {
+    const db = this.db;
+    const event = getEvent(db, seq);
+    let card = cardId === null ? null : getChannelCard(db, cardId) ?? null;
+    if (!event || (cardId !== null && !card)) return;
+    if (this.intakeOf(adapter.id, seq)) return;
+    const objectKey = event.entityKey ?? card?.objectKey;
+    if (!objectKey) return;
+    // 先补起点（回复的是另一条消息时）：请求 A 和上下文包都读这条道的上下文。
+    await this.ensureOrigin(adapter, seq);
+    const result = await this.judgeIntake(adapter, event, card, objectKey);
+    const at = this.now();
+    const payload = this.intakePayload(adapter, card?.id ?? null, seq, result);
     const inserted = db.transaction(() => appendEvent(db, {
       source: "system", sourceRef: intakeRef(adapter.id, seq), kind: CHANNEL_EVENT_KINDS.intakeDecided, entityKey: objectKey,
       correlationId: `channel:${objectKey}`, level: "record", occurredAt: at.toISOString(), payload,
@@ -4895,7 +4972,7 @@ export class ChannelHub {
       try {
         const context = await this.contextPackFor(adapter, card.id, seq);
         this.requestLead(adapter, card.id, seq, {
-          intent: decided?.intent ?? null, action: kind, handbook: decided?.handbook ?? null,
+          intent: decided?.intent ?? null, action: kind, handbook: decided?.handbook ?? null, intakeFailed: result.status !== "answered",
           reason: (action?.reason ?? `收件判断没有做成（${result.error ? clipEventText(redactSecretText(result.error), 120) : "快模型不可用"}）`)
             + (action?.kind === "react" ? `（建议 :${action.emoji}:）` : "")
             + (event.payload.attachmentsOnly === true ? "（这条消息只有附件：先用 read_channel_file 看内容再判断）" : "")
@@ -4908,6 +4985,131 @@ export class ChannelHub {
     }
     // 没有交给 Lead（daemon 没给 lead）：卡等你处理，不起草。干活由 Lead 派子 agent 工单（落地计划 B）；旧的代查退役了（D1）。
     if (result.status !== "answered") this.log(`[channels] ${adapter.id}: intake of event #${seq} not judged (${result.error ?? "unavailable"})`);
+  }
+
+  /**
+   * 收件判断没做成的消息（工单 #743），每一拍查一遍（最多每 INTAKE_RETRY_SCAN_MS 一次）：到了退避的时间就在后台再问一次
+   * （retryIntake）。只重试这样的消息：最近 CHANNEL_WORK_RESURFACE_LOOKBACK_MS 以内的，卡还开着、消息在卡上，接了 Lead 时
+   * Lead 还没定。每一遍最多开始 INTAKE_RETRY_PER_PASS 个。不抛错（tick 接住）。
+   */
+  private retryFailedIntakes(): void {
+    const now = this.now().getTime();
+    if (this.lastIntakeRetryScan !== null && now - this.lastIntakeRetryScan < INTAKE_RETRY_SCAN_MS) return;
+    this.lastIntakeRetryScan = now;
+    const rows = this.db.prepare(
+      `SELECT seq, entity_key, payload FROM events
+       WHERE kind = ? AND +source = 'system' AND occurred_at >= ? AND json_valid(payload)
+         AND json_extract(payload, '$.status') <> 'answered' AND json_type(payload, '$.retry') IS NULL
+       ORDER BY seq DESC LIMIT 200`,
+    ).all(CHANNEL_EVENT_KINDS.intakeDecided, new Date(now - CHANNEL_WORK_RESURFACE_LOOKBACK_MS).toISOString()) as
+      Array<{ seq: number; entity_key: string | null; payload: string }>;
+    let started = 0;
+    for (const row of rows) {
+      if (started >= INTAKE_RETRY_PER_PASS) break;
+      let payload: Record<string, unknown>;
+      try {
+        payload = JSON.parse(row.payload) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const { channel, forSeq } = payload;
+      if (typeof channel !== "string" || typeof forSeq !== "number" || !row.entity_key || this.intakeRetrying.has(forSeq)) continue;
+      const attempts = this.intakeAttempts(channel, forSeq);
+      const last = attempts.at(-1);
+      if (!last || attempts.some((attempt) => attempt.payload.status === "answered")) continue;
+      const retries = attempts.length - 1;
+      if (retries >= CHANNEL_INTAKE_RETRY_MAX || now < dbTime(last.at) + CHANNEL_INTAKE_RETRY_BASE_MS * 2 ** retries) continue;
+      const card = getOpenChannelCard(this.db, row.entity_key);
+      if (!card || forSeq < card.firstSeq || forSeq > card.lastSeq) continue;
+      if (this.options.lead && this.leadRequestAt("intake", forSeq)?.cardId !== card.id) continue;
+      const adapter = this.options.registry.get(channel);
+      if (!adapter) continue;
+      started += 1;
+      this.intakeRetrying.add(forSeq);
+      const attempt = retries + 1;
+      this.later(
+        () => this.retryIntake(adapter, card.id, forSeq, attempt).finally(() => this.intakeRetrying.delete(forSeq)),
+        `intake retry ${attempt} of event #${forSeq}`,
+      );
+    }
+  }
+
+  /**
+   * 再问一次收件判断（工单 #743）。结果另记一条 channel.intake.decided：来源引用加「:retry:<第几次>」，payload 的 retry 是第几次。
+   * 还没做成时只记下，等下一次。做成了就按正常流程走：按交接说明定结论，记 channel.authority.decided；要交给 Lead 的，
+   * 换掉之前那条「没认出意图」的消息事件（旧的记成 superseded，新的带上意图和权限上限，Lead 再看到一次）。
+   * 卡已经结束、Lead 已经定了的，只记下回答。
+   */
+  private async retryIntake(adapter: ChannelAdapter, cardId: number, seq: number, attempt: number): Promise<void> {
+    const db = this.db;
+    const event = getEvent(db, seq);
+    const card = getChannelCard(db, cardId);
+    const objectKey = event?.entityKey;
+    if (!event || !objectKey || !card) return;
+    const result = await this.judgeIntake(adapter, event, card, objectKey);
+    const at = this.now();
+    const payload = { ...this.intakePayload(adapter, card.id, seq, result), retry: attempt };
+    const inserted = db.transaction(() => appendEvent(db, {
+      source: "system", sourceRef: `${intakeRef(adapter.id, seq)}${INTAKE_RETRY_REF_INFIX}${attempt}`, kind: CHANNEL_EVENT_KINDS.intakeDecided,
+      entityKey: objectKey, correlationId: `channel:${objectKey}`, level: "record", occurredAt: at.toISOString(), payload,
+    }).inserted)();
+    if (!inserted) return;
+    if (result.status !== "answered") {
+      this.log(`[channels] ${adapter.id}: intake retry ${attempt} of event #${seq} not judged (${result.error ?? "unavailable"})`);
+      return;
+    }
+    this.log(`[channels] ${adapter.id}: intake of event #${seq} judged on retry ${attempt}`);
+    const decided = this.authorityFor(adapter, event, payload);
+    if (!decided || getOpenChannelCard(db, objectKey)?.id !== card.id) return;
+    // 卡已经开着，Lead 也看过这条消息：接了 Lead 时结论照常交给 Lead 决定（回表情、拒绝只是建议）；没接 Lead 时卡在等你，
+    // 通道不替你回表情、拒绝或者收尾（同并进开着的卡）。
+    const action = this.options.lead ? this.answerAction(event, decided)!.action : this.joinedCardAction(event, decided);
+    db.transaction(() => this.recordAuthority(adapter, event, card.id, decided, action, at))();
+    this.cardsChanged([card.id]);
+    if (!this.leadRoutes(action)) return;
+    const previous = this.leadRequestAt("intake", seq);
+    if (!previous || previous.cardId !== card.id) return;
+    this.packing.add(seq);
+    try {
+      const context = await this.contextPackFor(adapter, card.id, seq);
+      this.replaceLeadRequest(adapter, card.id, seq, previous.seq, attempt, decided, action, context);
+    } finally {
+      this.packing.delete(seq);
+    }
+  }
+
+  // 收件判断重试做成以后，换掉交给 Lead 的那条「没认出意图」的消息事件（工单 #743）：新的一条带上意图和权限上限，旧的记成
+  // superseded（不再算请求）。拼上下文包的时候 Lead 定了、卡结束了时不换。
+  private replaceLeadRequest(
+    adapter: ChannelAdapter, cardId: number, seq: number, previousSeq: number, attempt: number,
+    decided: AuthorityDecision, action: AuthorityAction, context: BuiltContextPack | null,
+  ): void {
+    const db = this.db;
+    const at = this.now();
+    const replaced = db.transaction((): number | null => {
+      const card = getChannelCard(db, cardId);
+      const event = getEvent(db, seq);
+      if (!card || !event || !(CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(card.state)) return null;
+      if (this.leadRequestAt("intake", seq)?.seq !== previousSeq) return null;
+      const objects = this.objectsOf(card, event);
+      const acknowledged = this.acknowledgedEmoji(card);
+      const input: LeadRequestInput = {
+        intent: decided.intent, action: action.kind, handbook: decided.handbook,
+        reason: `收件判断第 ${attempt} 次重试补上了意图，这一条换掉之前交给你的、没认出意图的消息事件 #${previousSeq}`
+          + `${acknowledged ? `（你已经回过表情 :${acknowledged}:）` : ""}；已经做了的不用重做：${action.reason}`
+          + (action.kind === "react" ? `（建议 :${action.emoji}:）` : ""),
+      };
+      const summary = this.leadRequestSummary(card, objects, input);
+      const recorded = this.appendMessageEvent(
+        adapter, card, event, input, summary, at, context, { forSeq: seq, objects, intakeRetry: attempt }, `:intake-retry:${attempt}`,
+      );
+      if (recorded === null) return null;
+      setEventDisposition(db, previousSeq, "superseded", { replacedBy: recorded, reason: "intake_retried", attempt }, at);
+      return recorded;
+    })();
+    if (replaced === null) return;
+    this.cardsChanged([cardId]);
+    this.pushIfLeadDown(adapter, "intake", seq);
   }
 
   /** 现在生效的交接说明（store 的 channelHandbook：放开的部分只算可信的版本）。库里读不到时用缺省的，依据记成第 0 版。 */
@@ -6015,8 +6217,8 @@ const pctText = (value: number | null) => (value === null ? "?" : `${Math.round(
 
 // 派了活还没交回时给 Lead 的说明（record_disposition、回复、回表情的结果里）。
 // Lead 在要干活的卡上只回了表情时给它的说明（回表情的结果里，工单 #619）。
-function acknowledgedNote(cardId: number, emoji: string): string {
-  return `卡 #${cardId} 要干活：表情 :${emoji}: 已经回上，只算已知会（收到），卡没有结束。`
+function acknowledgedNote(cardId: number, emoji: string, maybe = false): string {
+  return `卡 #${cardId} ${maybe ? "的收件判断没有做成，可能要干活" : "要干活"}：表情 :${emoji}: 已经回上，只算已知会（收到），卡没有结束。`
     + "下一步：用 dispatch_agent_task 派活，或者用 reply_to_source 回复对方；确实不用做时，用 record_disposition 写明理由";
 }
 
