@@ -905,7 +905,10 @@ describe("lanes", () => {
     const lines = channels.laneLines(["slack:D0ZHANG:main", "ticket:7"]);
     expect([...lines.keys()].sort()).toEqual(["slack:D0LI:main", "slack:D0ZHANG:main"]);
     // 一行摘要只有结构化的事实，不带原文（spec D10）。
-    expect(lines.get("slack:D0ZHANG:main")).toMatch(/^Slack · 张三的私信：25 条消息，卡 #\d+ 在会话卡里等用户处理，没有代查$/);
+    // 这张卡没推送、Lead 也没在主会话里说过（工单 #739）：明写没提醒过用户，和等了多久。
+    expect(lines.get("slack:D0ZHANG:main")).toMatch(
+      /^Slack · 张三的私信：25 条消息，卡 #\d+ 放在会话卡里，没提醒过用户（没推送，Lead 也没在主会话里说过），\d\d:\d\d 起在等，已经等了 不到 1 分钟，没有代查$/,
+    );
     expect([...lines.values()].join("\n")).not.toContain("第 24 条");
     // 用户在 Slack 里回了以后，那条道的摘要说明卡已结束；没结束的卡的道照样列出。
     const zhang = channels.listCards().find((card) => card.objectKey === "slack:D0ZHANG:main")!;

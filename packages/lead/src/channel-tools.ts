@@ -56,8 +56,8 @@ export interface LeadChannelCards {
   };
   // 告诉用户（notify_user 带消息事件）：卡上放 Lead 的草稿，推送这张卡。
   notify?(eventSeq: number, input: { note: string; body?: string; draft: string }): unknown;
-  // 记下怎么处理一条消息事件（record_disposition）：卡跟着结论走。
-  dispose?(eventSeq: number, input: { disposition: LeadMessageDisposition; reason: string; draft?: string }): Promise<{
+  // 记下怎么处理一条消息事件（record_disposition）：卡跟着结论走。via=shadow：分身记的（工单 #739：分身的 told_user 不算提醒过用户）。
+  dispose?(eventSeq: number, input: { disposition: LeadMessageDisposition; reason: string; draft?: string; via?: "shadow" }): Promise<{
     cardId: number; state: ChannelCardState; note: string | null;
   }>;
   // 按人名、频道名找可以发消息的对话（2026-10-23）。发消息是操作层的 channel_conversation（perform_action 的 send_message）。

@@ -26,7 +26,7 @@
 import { createHash } from "node:crypto";
 import { loadPlcConfig, type PlcChannelsConfig } from "@pi-lead-child/core";
 import {
-  builtinChannelAdapters, ChannelHub, ChannelRegistry, createChannelMemory, liveBuiltinChannels,
+  builtinChannelAdapters, CHANNEL_DEFAULT_WORK_HOURS, ChannelHub, ChannelRegistry, createChannelMemory, liveBuiltinChannels,
   type BuiltinChannelOptions, type ChannelAdapter, type ChannelCredential, type ChannelCredentialSource,
   type ChannelHubOptions, type ChannelMemory, type ChannelMemoryOptions, type ChannelTransportContext, type LiveChannelOptions,
 } from "@pi-lead-child/engine";
@@ -51,7 +51,7 @@ export type ChannelDaemonOptions = false | {
   ChannelHubOptions,
   | "classifyTimeoutMs" | "snoozeMs" | "outboundRetryBaseMs" | "outboundMaxAttempts" | "urgencyTimeoutMs" | "intakeTimeoutMs"
   | "replyCheckTimeoutMs" | "selfReplyTimeoutMs" | "pullRequestOf" | "audit" | "labelSettleMs"
-  | "selfReplyRetryDelaysMs" | "replyingSelfTimeoutMs"
+  | "selfReplyRetryDelaysMs" | "replyingSelfTimeoutMs" | "unnoticedRemind"
 >;
 
 /** config.json 的 channels 段。没有、读不了（日志里说一句）时是 undefined：来源按缺省接上。 */
@@ -354,6 +354,7 @@ export function startChannels(input: {
     ...(input.owner ? { owner: input.owner } : {}),
     ...(input.contextPack || contextPack ? { contextPack: { ...input.contextPack, ...contextPack } } : {}),
     ...replyingSelfTimeout(input.config, input.log),
+    ...unnoticedCardRemind(input.config, input.log),
     ...tuning,
   });
   input.log(`[channels] connected sources: ${adapters.map((adapter) => adapter.id).join(", ")}`);
@@ -380,6 +381,50 @@ export function replyingSelfTimeout(
     return {};
   }
   return { replyingSelfTimeoutMs: Math.round(hours * 60 * 60_000) };
+}
+
+/**
+ * config.json 的 channels.unnoticedCardRemind（工单 #739）：没提醒过用户的卡等多久交给 Lead，工作时间怎么算。
+ * 没写时不给（hub 用缺省：30 分钟，周一到周五 9:00–19:00）；写错的项日志里说一句，那一项用缺省。
+ */
+export function unnoticedCardRemind(
+  config: PlcChannelsConfig | undefined, log: (line: string) => void,
+): { unnoticedRemind?: NonNullable<ChannelHubOptions["unnoticedRemind"]> } {
+  const raw = config?.unnoticedCardRemind;
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    log("[channels] channels.unnoticedCardRemind in config.json is not an object; using the defaults (30 minutes, Mon-Fri 09:00-19:00)");
+    return {};
+  }
+  const remind: NonNullable<ChannelHubOptions["unnoticedRemind"]> = {};
+  if (raw.minutes !== undefined) {
+    if (typeof raw.minutes === "number" && Number.isFinite(raw.minutes) && raw.minutes > 0) remind.afterMs = Math.round(raw.minutes * 60_000);
+    else log("[channels] channels.unnoticedCardRemind.minutes in config.json is not a positive number; using the default (30)");
+  }
+  if (raw.workHours === false) remind.workHours = null;
+  else if (raw.workHours !== undefined) {
+    const hours = raw.workHours;
+    const minutesOf = (value: unknown, fallback: number, name: string) => {
+      if (value === undefined) return fallback;
+      const match = typeof value === "string" ? /^(\d{1,2}):(\d{2})$/.exec(value) : null;
+      const total = match ? Number(match[1]) * 60 + Number(match[2]) : NaN;
+      if (match && Number(match[2]) < 60 && total <= 24 * 60) return total;
+      log(`[channels] channels.unnoticedCardRemind.workHours.${name} in config.json is not HH:MM; using the default`);
+      return fallback;
+    };
+    const days = Array.isArray(hours?.days) && hours.days.length && hours.days.every((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+      ? hours.days : null;
+    if (hours?.days !== undefined && !days) log("[channels] channels.unnoticedCardRemind.workHours.days in config.json is not a list of 0-6; using Mon-Fri");
+    const start = minutesOf(hours?.start, CHANNEL_DEFAULT_WORK_HOURS.start, "start");
+    const end = minutesOf(hours?.end, CHANNEL_DEFAULT_WORK_HOURS.end, "end");
+    if (end > start) {
+      remind.workHours = { days: days ?? CHANNEL_DEFAULT_WORK_HOURS.days, start, end };
+    } else {
+      log("[channels] channels.unnoticedCardRemind.workHours ends before it starts; using the default hours");
+      remind.workHours = { ...CHANNEL_DEFAULT_WORK_HOURS, days: days ?? CHANNEL_DEFAULT_WORK_HOURS.days };
+    }
+  }
+  return { unnoticedRemind: remind };
 }
 
 /**

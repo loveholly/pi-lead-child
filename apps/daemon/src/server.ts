@@ -56,7 +56,7 @@ import { userMessagePlacement } from "./user-placement.js";
 import { createLeadInput, defaultDigestBatch, isReminderFireEvent, leadEventRoute, type ShadowBatch, type DigestBatchPolicy } from "./lead-input.js";
 import {
   createShadowSessionFactory, createShadowToolset, ShadowRecorder, shadowBatchText, LEAD_SKILLS_DIR, planShadowConversation,
-  resolveShadowOutcome, runShadowSession, runShadowTurn, ShadowConversationPool, type ShadowSessionFactory, type ShadowUsage, type LeadShadowParts,
+  resolveShadowOutcome, runShadowSession, runShadowTurn, shadowToldWithoutNotice, ShadowConversationPool, type ShadowSessionFactory, type ShadowUsage, type LeadShadowParts,
 } from "@pi-lead-child/lead";
 import {
   readyShadowGroups, recordShadowToolWork, type ShadowBatchHolder, shadowConfigVersion, shadowLedgerUpdate, shadowMessageOrigins, shadowMessageQuietMs,
@@ -6382,6 +6382,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       outcome = resolveShadowOutcome({
         ids, report: recorder.report, error: result.error, userActions: recorder.userActions,
         needsDisposition: (id) => batch.needsDisposition.has(id), disposed: (id) => recorder.disposed.has(id),
+        toldWithoutNotice: shadowToldWithoutNotice(recorder, batch.messageIds),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -6471,6 +6472,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       outcome = resolveShadowOutcome({
         ids, report: recorder.report, error: result.error, userActions: recorder.userActions,
         needsDisposition: (id) => batch.needsDisposition.has(id), disposed: (id) => recorder.disposed.has(id),
+        toldWithoutNotice: shadowToldWithoutNotice(recorder, batch.messageIds),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

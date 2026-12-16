@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   addInbox, addLeadFollowUp, addNotification, appendEvent, appendShadowWork, createItem, escalateOverdueEvents, listInbox, listEvents,
-  loadLeadEventCursor, openDb, recordDueLeadFollowUps, recordLeadCompactionFailed, recordLeadModelSwitched, transition,
+  loadLeadEventCursor, openDb, recordDueLeadFollowUps, recordLeadCompactionFailed, recordLeadModelSwitched, setEventDisposition, transition,
   type Db, type EventRecord,
 } from "@pi-lead-child/store";
 import { estimateTokens, renderLeadSituation } from "@pi-lead-child/lead";
@@ -535,7 +535,7 @@ describe("channel lanes in the situation (ticket 11, spec D14)", () => {
     const first = input.renderSituation({ queuedUserMessages: 0 });
     expect(first).toContain("对话通道");
     // 一行结构化摘要（slack-takeover spec D10）：几条消息、卡号和状态、代查的状态，不带原文。
-    expect(first).toMatch(/Webhook · Alice 的 webhook 对话：2 条消息，卡 #\d+ 在会话卡里等用户处理，没有代查/);
+    expect(first).toMatch(/Webhook · Alice 的 webhook 对话：2 条消息，卡 #\d+ 放在会话卡里，没提醒过用户（没推送，Lead 也没在主会话里说过），\d\d:\d\d 起在等，已经等了 .+，没有代查/);
     // 道里的事件不逐条列，原文一条也没有。
     expect(first).not.toContain("hook.message.received");
     expect(first).not.toContain("请看一下合同");
@@ -625,5 +625,43 @@ describe("the conversation's work record reaches the main session", () => {
     input.beginRun("events");
     expect(input.takeMessages({ events: [message(db, "b")] }).text).toContain("等对方回");
     input.endRun("succeeded");
+  });
+});
+
+// 工单 #739：分身对一条外部消息记了 told_user（只在卡上放了草稿），又按规则交回主会话。以前消息事件一有处置就算处理完，
+// 交回的这一条主会话永远收不到，用户也就不知道。现在 told_user 又交回的照样交给主会话，带着分身的说明；别的处置照旧算处理完。
+describe("a told_user message the shadow hands back reaches the main session", () => {
+  const message = (db: Db, text: string) => db.transaction(() => appendEvent(db, {
+    source: "system", kind: "message.received", entityKey: "slack:D0THOR:main", correlationId: "channel:slack:D0THOR:main", level: "tell",
+    payload: {
+      version: 1, entry: "external", source: "slack", sourceLabel: "Slack", conversation: { key: "slack:D0THOR:main", label: "Thor 的私信" },
+      sender: { id: "U0THOR", name: "Thor", trust: "colleague" }, text, external: true, inbound: null, ceiling: null, context: null,
+      replyTo: { conversation: "slack:D0THOR:main", message: null }, messages: [], edits: 0, cardId: 1, session: { key: "slack:D0THOR" },
+      summary: `Thor：${text}`,
+    },
+  }))().event;
+
+  it("delivers it with the shadow's note, while a handed-back message with another disposition stays done", () => {
+    const db = fresh();
+    const input = createLeadInput({ db, shadowReservation: () => (row) => row.kind === "message.received" });
+    const told = message(db, "Can you look at the release notes?");
+    const closed = message(db, "Never mind, sorted.");
+    expect(input.pendingMessages()).toEqual([]);
+    const batch = input.takeForShadow(input.pendingForShadow())!;
+    expect(batch.messageIds).toEqual(new Set([told.seq, closed.seq]));
+    // 分身记的处置：一条 told_user（草稿在卡上），一条卡已经结束。
+    setEventDisposition(db, told.seq, "told_user", { by: "lead", via: "shadow", cardId: 1 }, new Date());
+    setEventDisposition(db, closed.seq, "no_action", { by: "lead", via: "shadow", cardId: 1 }, new Date());
+    input.endShadow(batch.id, {
+      done: [], escalated: new Map([[told.seq, "shadow 把这条外部消息记成了「告诉用户」"], [closed.seq, "shadow 交给你：不确定"]]),
+    });
+    expect(input.pendingMessages().map((row) => row.seq)).toEqual([told.seq]);
+    expect(input.pendingForShadow()).toEqual([]);
+    input.beginRun("events");
+    const taken = input.takeMessages({ events: input.pendingMessages() });
+    expect(taken.text).toContain(`关于上面的 #${told.seq}：shadow 把这条外部消息记成了「告诉用户」`);
+    input.endRun("succeeded");
+    // 主会话处理过以后，不再交。
+    expect(input.pendingMessages()).toEqual([]);
   });
 });

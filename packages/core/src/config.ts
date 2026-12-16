@@ -334,6 +334,10 @@ export interface PlcChannelsConfig {
   lookup?: { localRoots?: string[] };
   // 卡停在「你在来源里回复过」以后，对方多少小时没有新消息，卡自动结束（工单 #729）。缺省 24；不是正数时用缺省。对所有来源一样。
   replyingSelfTimeoutHours?: number;
+  // 没提醒过用户的卡（工单 #739）：没推送、Lead 也没在主会话里说过的卡，等了 minutes 分钟（只算工作时间，缺省 30）交给 Lead 一次。
+  // workHours：days 是一周里哪几天（0 是周日，缺省周一到周五），start、end 写成 "HH:MM"（缺省 09:00、19:00，本机时区）；
+  // 写 false 时全天都算。写错的项用缺省。对所有来源一样。
+  unnoticedCardRemind?: { minutes?: number; workHours?: false | { days?: number[]; start?: string; end?: string } };
   slack?: {
     // 连接方式（2026-11-02）。"app"（缺省）：Slack 应用，两个令牌，官方接口。"session"：浏览器会话，网页版 Slack 的会话 cookie，
     // 非官方接口。同一时间只有一种在工作。

@@ -120,6 +120,7 @@ import {
 import { findLocalCheckout } from "./local-checkout.js";
 import { lookupDto } from "./lookup-dto.js";
 import { workLinksOf } from "./work-links.js";
+import { CHANNEL_DEFAULT_WORK_HOURS, waitedText, workingMsBetween, type ChannelWorkHours } from "./work-hours.js";
 import { ChannelOutbox, scrubCredential, type ChannelOutboundOutcome, type ChannelOutboundPurpose } from "./outbound.js";
 import type { ChannelRegistry } from "./registry.js";
 import { CHANNEL_REPLY_CHECK_TIMEOUT_MS, draftOnlyResult, judgeReplyCheck, type ChannelReplyCheckResult } from "./reply-check.js";
@@ -214,6 +215,10 @@ export interface ChannelHubOptions {
   // 卡停在「你在来源里回复过」（replying_self）以后，对方多久没有新消息，卡自动结束（left_to_user，by system）。
   // 缺省 CHANNEL_REPLYING_SELF_TIMEOUT_MS（24 小时）。daemon 从 config.json 的 channels.replyingSelfTimeoutHours 给。
   replyingSelfTimeoutMs?: number;
+  // 没提醒过用户的卡（工单 #739）：没推送、Lead 也没在主会话里说过的 open 卡，等了 afterMs（只算工作时间）交给 Lead 一次。
+  // afterMs 缺省 CHANNEL_UNNOTICED_REMIND_MS（30 分钟）；workHours 缺省 CHANNEL_DEFAULT_WORK_HOURS（周一到周五 9:00–19:00，本机时区），
+  // null 时全天都算。daemon 从 config.json 的 channels.unnoticedCardRemind 给。对所有来源一样。
+  unnoticedRemind?: { afterMs?: number; workHours?: ChannelWorkHours | null };
   // 回复落点的核对（reply-target.ts，工单 #589）最多等多久。缺省 6 秒。
   replyTargetTimeoutMs?: number;
   // 上下文包（统一消息事件 spec D5，工单 04）：对话摘要用的便宜模型、对象的状态、笔记的召回、拼的时间上限。
@@ -436,6 +441,18 @@ const WORK_RESURFACE_INTERVAL_MS = 60_000;
 const WORK_RESURFACE_PER_PASS = 10;
 // Lead 在要干活的卡上只回了表情：卡上的动作记成「已知会」（工单 #619）。
 const ACKNOWLEDGED_ACTION = "lead_acknowledged";
+// 「提醒过用户」（channel.card.user_notified，工单 #739）：推送成功了，或者 Lead 在主会话里告诉了用户（told_user）。shadow 记的
+// told_user 不算：它只在卡上放一份草稿，会话里没有一句话。只算卡上最新一条消息以后的：对方又来新消息，就又是没提醒过。
+// 没提醒过用户的卡交给了 Lead（channel.card.unnoticed_handed）：source_ref 按卡和最新一条消息，同一条消息只交一次，对方又来新消息时重新计时。
+const unnoticedRef = (cardId: number, lastSeq: number) => `channel-card-unnoticed:${cardId}:${lastSeq}`;
+// 没提醒过用户的卡等多久（只算工作时间）交给 Lead（工单 #739）。
+export const CHANNEL_UNNOTICED_REMIND_MS = 30 * 60_000;
+// 只看最近这么久的卡（按卡上最新一条消息的时间）：周五傍晚来的卡到周一上午也能交；上线以前的旧卡不会一下子全冒出来。
+export const CHANNEL_UNNOTICED_LOOKBACK_MS = 4 * DAY_MS;
+// Lead 拿到没提醒过用户的卡以后的下一步（交给 Lead 的消息事件和升级事件里写的）。
+const UNNOTICED_NEXT_STEP = "决定怎样让用户知道：用户在看会话，就在会话里用一两句话告诉他谁找他、什么事，"
+  + "再用 record_disposition（told_user，带你写的给对方的回复草稿）记下；用户不在、事情要紧时，用 notify_user 推给他（带草稿）。"
+  + "确实不用让用户知道的，用 record_disposition（no_action）写明理由";
 // 要干活的请求：授权表的结论是要干活，或者意图是代码评审、批准（工单 #619）。
 const WORK_INTENTS: ReadonlySet<ChannelIntent> = new Set<ChannelIntent>(["code_review", "approve"]);
 const isWorkRequest = (request: Pick<LeadRequest, "action" | "intent">): boolean =>
@@ -490,6 +507,12 @@ const clock = (iso: string) => {
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
+// 从几点起（工单 #739）：今天的只写时刻，更早的带上日期（本机时区）。
+const sinceText = (since: Date, now: Date) => {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const time = clock(since.toISOString());
+  return since.toDateString() === now.toDateString() ? time : `${pad(since.getMonth() + 1)}-${pad(since.getDate())} ${time}`;
+};
 
 export class ChannelHub {
   private readonly db: Db;
@@ -508,12 +531,16 @@ export class ChannelHub {
   private readonly pendingScanFrom = new Map<string, number>();
   private readonly botAnswerSettleMs: number;
   private readonly replyingSelfTimeoutMs: number;
+  private readonly unnoticedAfterMs: number;
+  private readonly workHours: ChannelWorkHours | null;
   // 每个来源扫「还在等机器人停下来的回答」从哪个事件以后开始（settleBotAnswers）。启动时是 0，扫一遍以后往前走。
   private readonly botAnswerScanFrom = new Map<string, number>();
   private readonly sending = new Set<number>();
   private ticking: Promise<void> | null = null;
   // 上一次查晾着的要干活的卡（resurfaceIdleWork）的时间。启动时是 null。
   private lastWorkResurface: number | null = null;
+  // 上一次查没提醒过用户的卡（remindUnnoticedCards）的时间。启动时是 null。
+  private lastUnnoticedCheck: number | null = null;
   // 正在进行的 receive：idle() 等它们。
   private readonly receiving = new Set<Promise<ChannelReceiveResult>>();
   // 正在问紧急程度的投递（来源 + 投递编号）：同一次投递又来时共用这一次的回答，不再问。
@@ -555,6 +582,8 @@ export class ChannelHub {
     this.pendingCardGraceMs = Math.max(options.pendingCardGraceMs ?? 60_000, 0);
     this.botAnswerSettleMs = Math.max(options.botAnswerSettleMs ?? BOT_ANSWER_SETTLE_MS, 0);
     this.replyingSelfTimeoutMs = Math.max(options.replyingSelfTimeoutMs ?? CHANNEL_REPLYING_SELF_TIMEOUT_MS, 1);
+    this.unnoticedAfterMs = Math.max(options.unnoticedRemind?.afterMs ?? CHANNEL_UNNOTICED_REMIND_MS, 1);
+    this.workHours = options.unnoticedRemind?.workHours === undefined ? CHANNEL_DEFAULT_WORK_HOURS : options.unnoticedRemind.workHours;
     // 插件的种子在登记适配器时才有：这个库打开得更早时，现在同步进去。
     syncSystemStandingOrders(this.db, this.now());
     this.endLegacyReplyMyselfCards();
@@ -1320,6 +1349,7 @@ export class ChannelHub {
         this.settleLostTasks();
         this.pushWhileLeadDown();
         this.resurfaceIdleWork();
+        this.remindUnnoticedCards();
         this.labelSettledReplies();
       } catch (error) {
         this.log(`[channels] tick failed: ${errorText(error)}`);
@@ -1612,7 +1642,8 @@ export class ChannelHub {
    */
   private requestLead(
     adapter: ChannelAdapter, cardId: number, forSeq: number,
-    input: { intent: ChannelIntent | null; action: string; reason: string; handbook?: HandbookDecision | null }, context: BuiltContextPack | null = null,
+    input: { intent: ChannelIntent | null; action: string; reason: string; handbook?: HandbookDecision | null; nextStep?: string },
+    context: BuiltContextPack | null = null,
   ): void {
     const lead = this.options.lead;
     const db = this.db;
@@ -1632,7 +1663,7 @@ export class ChannelHub {
     const prs = objects.map((object) => `${object.owner}/${object.repo}#${object.number}`).join("、");
     const head = `通道卡 #${card.id}：${card.sender.name}（${SENDER_TRUST_LABELS[card.sender.trust]}）在${lane?.label ?? card.objectKey}找用户`
       + `（${what}${prs ? `，${prs}` : ""}）：${input.reason}。对方的原话在下面的外部标签里。`;
-    const summary = `${head}${leadNextStep(input.action)}。`;
+    const summary = `${head}${input.nextStep ?? leadNextStep(input.action)}。`;
     const inserted = db.transaction(() => this.appendMessageEvent(adapter, card, event, input, summary, at, context, { forSeq, objects }))();
     if (inserted) this.pushIfLeadDown(adapter, "intake", forSeq);
   }
@@ -3234,9 +3265,12 @@ export class ChannelHub {
    *   told_user 在会话里告诉了用户：卡留着等用户，放上 Lead 写的草稿（必须带），请求记成 told；
    *   deferred：外部消息不能延后，抛 invalid_action。
    * 卡已经结束的只关掉还没决定的请求。消息事件记下同一个处置。
+   * via：谁记的。shadow（Lead 的分身）记的 told_user 不算提醒过用户（工单 #739）：分身在会话里说不了话，只在卡上放草稿；
+   * 主会话记的 told_user 算（Lead 在会话里说了）。
    */
   async leadDisposed(
-    eventSeq: number, input: { disposition: "handled" | "told_user" | "no_action" | "deferred"; reason: string; draft?: string },
+    eventSeq: number,
+    input: { disposition: "handled" | "told_user" | "no_action" | "deferred"; reason: string; draft?: string; via?: "shadow" },
   ): Promise<ChannelLeadDisposed> {
     const { card, adapter, event } = this.leadTarget(eventSeq);
     if (input.disposition === "deferred") {
@@ -3261,6 +3295,10 @@ export class ChannelHub {
       }
       this.updateDraftByLead(card.id, input.draft);
       this.decidePending(card.id, "told", reason);
+      if (input.via !== "shadow") {
+        this.recordUserNotified(getChannelCard(this.db, card.id) ?? card, "lead_told", "lead");
+        this.refreshLaneOf(card);
+      }
     } else if (input.disposition === "no_action") {
       this.closeByLead(adapter, card, { by: "lead", action: "lead_no_reply", note: reason, disposition: "no_action" });
       this.decidePending(card.id, "no_reply", reason);
@@ -3269,7 +3307,9 @@ export class ChannelHub {
       await this.act(card.id, "handled", { by: "lead", forUser: false, note: reason });
     }
     if (event.kind === MESSAGE_EVENT_KIND) {
-      setEventDisposition(this.db, event.seq, input.disposition, { by: "lead", reason, cardId: card.id }, this.now());
+      setEventDisposition(this.db, event.seq, input.disposition, {
+        by: "lead", reason, cardId: card.id, ...(input.via ? { via: input.via } : {}),
+      }, this.now());
       // 熔断（工单 #533）：这个对话反复交给 Lead、每次都不用管时，静音它一会儿。
       if (input.disposition === "no_action") this.tripBreaker(event.entityKey ?? card.objectKey);
     }
@@ -4091,7 +4131,14 @@ export class ChannelHub {
     const lines = new Map<string, string>();
     const add = (lane: ChannelLane) => {
       const adapter = this.options.registry.get(lane.source);
-      lines.set(lane.objectKey, `${adapter?.label ?? lane.source} · ${lane.label}：${lane.summary || "没有新的消息"}`);
+      // 现算一遍（工单 #739）：没提醒过用户的卡要写到现在等了多久，存下来的摘要里只有从几点起。
+      let summary = lane.summary;
+      try {
+        summary = this.laneSummaryText(lane, true);
+      } catch (error) {
+        this.log(`[channels] lane summary for ${lane.objectKey} failed: ${errorText(error)}`);
+      }
+      lines.set(lane.objectKey, `${adapter?.label ?? lane.source} · ${lane.label}：${summary || "没有新的消息"}`);
     };
     for (const key of new Set(objectKeys)) {
       const lane = getChannelLane(this.db, key);
@@ -4278,15 +4325,62 @@ export class ChannelHub {
     return typeof row?.emoji === "string" ? row.emoji : null;
   }
 
-  // 卡的状态说成一句话，带上派活和「已知会」的事实（当前局面、道的摘要、上下文包都用它，工单 #619）。
-  private describeCard(card: ChannelCard): string {
+  // 卡的状态说成一句话，带上派活、「已知会」和提醒过用户没有的事实（当前局面、道的摘要、上下文包都用它，工单 #619、#739）。
+  // live：当前局面现算时给，没提醒过用户的卡写上到现在等了多久（存下来的道的摘要只写从几点起在等，不会过时）。
+  private describeCard(card: ChannelCard, live = false): string {
     const open = (CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(card.state);
     const tasks = this.tasksOf(card.id);
+    let notice: CardStateFacts["notice"] = null;
+    if (card.state === "open") {
+      const state = this.noticeOf(card);
+      const now = this.now();
+      notice = state.notified ? { notified: true, via: state.via } : {
+        notified: false, since: sinceText(state.since, now),
+        ...(live ? { waitedMs: Math.max(0, now.getTime() - state.since.getTime()) } : {}),
+      };
+    }
     return cardStateLabel(card, {
       awaiting: open ? this.awaitingTask(card.id) : null,
       dispatched: tasks.map((task) => task.itemId).filter((id) => id > 0),
       acknowledged: card.state === "open" ? this.acknowledgedEmoji(card) : null,
+      notice,
     });
+  }
+
+  /**
+   * 这张卡上最新一条消息以后，用户被提醒过没有（工单 #739）：推送成功、Lead 在主会话里记了 told_user，都记成卡上的动作
+   * channel.card.user_notified。没有时 since 是卡上最新一条消息的时间（等用户从这时算起）。
+   */
+  private noticeOf(card: ChannelCard): { notified: true; via: CardNoticeVia } | { notified: false; since: Date } {
+    // Lead 用 notify_user 推送过（channel.lead.decided 的 push）也算：这一条在提醒的记账以前就有，旧卡靠它认出推送过。
+    const row = this.db.prepare(
+      `SELECT CASE WHEN kind = ? THEN 'push' ELSE json_extract(payload, '$.via') END AS via FROM events
+       WHERE source = 'system' AND kind IN (?, ?) AND entity_key = ? AND seq > ? AND json_valid(payload)
+         AND json_extract(payload, '$.cardId') = ? AND (kind = ? OR json_extract(payload, '$.decision') = 'push')
+       ORDER BY seq DESC LIMIT 1`,
+    ).get(
+      CHANNEL_EVENT_KINDS.leadDecided, CHANNEL_EVENT_KINDS.userNotified, CHANNEL_EVENT_KINDS.leadDecided, card.objectKey, card.lastSeq, card.id,
+      CHANNEL_EVENT_KINDS.userNotified,
+    ) as { via: unknown } | undefined;
+    if (row) return { notified: true, via: row.via === "push" ? "push" : "lead_told" };
+    const event = getEvent(this.db, card.lastSeq);
+    const at = event ? dbTime(event.occurredAt) : NaN;
+    return { notified: false, since: new Date(Number.isFinite(at) ? at : dbTime(card.createdAt)) };
+  }
+
+  // 记一笔「提醒过用户」（卡上的动作，record 级，工单 #739）：推送成功了，或者 Lead 在主会话里告诉了用户。
+  private recordUserNotified(card: ChannelCard, via: CardNoticeVia, by: string): void {
+    try {
+      recordActionInTransaction(this.db, () => appendEvent(this.db, {
+        source: "system", kind: CHANNEL_EVENT_KINDS.userNotified, entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`,
+        level: "record", payload: {
+          channel: card.source, cardId: card.id, via, by, lastSeq: card.lastSeq,
+          summary: via === "push" ? `卡 #${card.id} 推送给了用户` : `卡 #${card.id}：Lead 在主会话里告诉了用户`,
+        },
+      }));
+    } catch (error) {
+      this.log(`[channels] recording that card #${card.id} reached the user failed: ${errorText(error)}`);
+    }
   }
 
   /**
@@ -4331,6 +4425,89 @@ export class ChannelHub {
         },
       }, { receivedAt: now }).inserted)();
       if (inserted) raised += 1;
+    }
+  }
+
+  /**
+   * 没提醒过用户的卡（工单 #739）：卡开着，最新一条消息以后既没推送、Lead 也没在主会话里说过，等了 unnoticedAfterMs（只算工作时间），
+   * 交给 Lead 一次（tell 级），由 Lead 决定在会话里说一句还是推送。同一张卡的同一条最新消息只交一次（source_ref），对方又来新消息时
+   * 重新计时。Lead 还没定的请求、派出去还没交回的活、正在拼上下文包的消息不交（Lead 手上已经有它）。只看最近
+   * CHANNEL_UNNOTICED_LOOKBACK_MS 的卡，每一遍最多 WORK_RESURFACE_PER_PASS 张：上线以前的旧卡不会一下子全冒出来。
+   * 这条消息还没交给过 Lead（例如同事私信里判断不用回、只放进会话卡的）：记一条消息事件交给 Lead，Lead 用平常的工具处理。
+   * 已经交给过（例如分身记了 told_user、只在卡上放了草稿）：用到时限升级的格式（event.escalated）再交一次，指着那条消息事件。
+   */
+  private remindUnnoticedCards(): void {
+    if (!this.options.lead) return;
+    const now = this.now();
+    if (this.lastUnnoticedCheck !== null && now.getTime() - this.lastUnnoticedCheck < WORK_RESURFACE_INTERVAL_MS) return;
+    this.lastUnnoticedCheck = now.getTime();
+    const open = (this.db.prepare("SELECT id FROM channel_cards WHERE state = 'open' ORDER BY id DESC LIMIT 500").all() as Array<{ id: number }>)
+      .map((row) => row.id);
+    let raised = 0;
+    for (const id of open) {
+      if (raised >= WORK_RESURFACE_PER_PASS) break;
+      const card = getChannelCard(this.db, id);
+      const adapter = card ? this.options.registry.get(card.source) : undefined;
+      if (!card || card.state !== "open" || !adapter) continue;
+      const notice = this.noticeOf(card);
+      if (notice.notified) continue;
+      const since = notice.since.getTime();
+      if (since < now.getTime() - CHANNEL_UNNOTICED_LOOKBACK_MS) continue;
+      if (workingMsBetween(since, now.getTime(), this.workHours) < this.unnoticedAfterMs) continue;
+      if (this.packing.has(card.lastSeq) || this.leadRequests({ cardId: card.id }).length || this.awaitingTask(card.id)) continue;
+      const event = getEvent(this.db, card.lastSeq);
+      if (!event) continue;
+      const waited = waitedText(now.getTime() - since);
+      const existing = this.db.prepare(
+        `SELECT seq FROM events WHERE source = 'system' AND kind = ? AND json_valid(payload)
+           AND json_extract(payload, '$.cardId') = ? AND json_extract(payload, '$.forSeq') = ?
+         ORDER BY seq DESC LIMIT 1`,
+      ).get(MESSAGE_EVENT_KIND, card.id, card.lastSeq) as { seq: number } | undefined;
+      const marked = this.db.transaction(() => {
+        const marker = appendEvent(this.db, {
+          source: "system", sourceRef: unnoticedRef(card.id, card.lastSeq), kind: CHANNEL_EVENT_KINDS.unnoticedHanded,
+          entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`, level: "record", occurredAt: now.toISOString(),
+          payload: {
+            channel: adapter.id, cardId: card.id, by: "system", forSeq: card.lastSeq,
+            messageEvent: existing?.seq ?? null, waitedMs: Math.max(0, now.getTime() - since),
+            summary: `卡 #${card.id}（${card.sender.name}）等了 ${waited}，没提醒过用户，交给 Lead`,
+          },
+        });
+        if (!marker.inserted || !existing) return marker.inserted;
+        const message = getEvent(this.db, existing.seq);
+        appendEvent(this.db, {
+          source: "system", sourceRef: `channel-card-unnoticed-escalated:${card.id}:${card.lastSeq}`, kind: EVENT_ESCALATED_KIND,
+          entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`, causationId: message?.eventId ?? String(existing.seq),
+          occurredAt: now.toISOString(), level: "tell",
+          payload: {
+            escalatedSeq: existing.seq, escalatedEventId: message?.eventId ?? null, escalatedKind: MESSAGE_EVENT_KIND, escalatedSource: "system",
+            fromLevel: message?.level ?? "tell", toLevel: "tell", waitedMs: Math.max(0, now.getTime() - since), mergedSeqs: [],
+            reason: "channel_card_unnoticed", channel: adapter.id, cardId: card.id, forSeq: card.lastSeq, messageEvent: existing.seq,
+            summary: `通道卡 #${card.id}（${card.sender.name}）：消息在卡上等了 ${waited}，没提醒过用户（没推送，你也没在主会话里说过；`
+              + `分身记的「告诉用户」只是在卡上放了草稿）。${UNNOTICED_NEXT_STEP}。event 填消息事件 #${existing.seq}`,
+          },
+        }, { receivedAt: now });
+        return true;
+      })();
+      if (!marked) continue;
+      raised += 1;
+      if (existing) continue;
+      // 这条消息还没交给过 Lead：按授权表原来的结论（意图、交接说明）记一条消息事件，下一步换成提醒用户。
+      const intake = this.intakeOf(adapter.id, event.seq);
+      const decided = intake ? this.authorityFor(adapter, event, intake) : null;
+      const request = {
+        intent: decided?.intent ?? null, action: "remind", handbook: decided?.handbook ?? null, nextStep: UNNOTICED_NEXT_STEP,
+        reason: `这张卡的消息等了 ${waited}，没提醒过用户（开卡时判断不推送，只放进了会话卡；没推送，你也没在主会话里说过），用户多半不知道有这张卡`,
+      };
+      const seq = event.seq;
+      this.packing.add(seq);
+      this.later(async () => {
+        try {
+          this.requestLead(adapter, card.id, seq, request, await this.contextPackFor(adapter, card.id, seq));
+        } finally {
+          this.packing.delete(seq);
+        }
+      }, `unnoticed card #${card.id}`);
     }
   }
 
@@ -5567,6 +5744,11 @@ export class ChannelHub {
    * 也不带发出去的文字：Lead 要看内容时用 read_channel_conversation 读对话。
    */
   private refreshLaneSummary(lane: ChannelLane): void {
+    setChannelLaneSummary(this.db, lane.objectKey, this.laneSummaryText(lane), this.now());
+  }
+
+  // 道的一行摘要。live：当前局面现算（没提醒过用户的卡写上到现在等了多久，工单 #739）。
+  private laneSummaryText(lane: ChannelLane, live = false): string {
     const card = listChannelCardsForObject(this.db, lane.objectKey).at(-1);
     let summary: string;
     if (!card) {
@@ -5574,12 +5756,12 @@ export class ChannelHub {
     } else {
       summary = [
         `${card.messageCount} 条消息`,
-        `卡 #${card.id} ${this.describeCard(card)}`,
+        `卡 #${card.id} ${this.describeCard(card, live)}`,
         lookupStateLabel(getLatestLookupForCard(this.db, card.id)),
       ].join("，");
     }
     const latest = this.latestMessageNote(lane, card);
-    setChannelLaneSummary(this.db, lane.objectKey, latest ? `${summary}，${latest}` : summary, this.now());
+    return latest ? `${summary}，${latest}` : summary;
   }
 
   // 别人发来的最新一条还没进卡时，它现在怎样（先判断要不要用户回，再开卡）：判断不用回、回了表情，或者还在判断。进了卡时是 null。
@@ -5614,6 +5796,10 @@ export class ChannelHub {
         title: `${adapter.label} · ${card.sender.name}${reason === "snooze" ? "（稍后提醒）" : reason === "lookup" ? "（代查有结果）" : ""}`,
         body: note ? clipEventText(note, 300) : card.excerpt,
       });
+      // 推送到了用户的手机或桌面（工单 #739）：这张卡算提醒过用户。
+      const current = getChannelCard(this.db, card.id) ?? card;
+      this.recordUserNotified(current, "push", "system");
+      this.refreshLaneOf(current);
     } catch (error) {
       this.log(`[channels] push for card #${card.id} failed: ${errorText(error)}`);
     }
@@ -5861,20 +6047,37 @@ export interface CardStateFacts {
   awaiting?: { itemId: number | null; runId: number } | null;
   dispatched?: readonly number[];
   acknowledged?: string | null;
+  /**
+   * 用户被提醒过没有（工单 #739）：推送过、或者 Lead 在主会话里说过（via），还是都没有（since：卡上最新一条消息的时间，
+   * 已经排好版；waitedMs：到现在等了多久，当前局面现算时给）。不给时不说（旧的说法）。
+   */
+  notice?: { notified: true; via: CardNoticeVia } | { notified: false; since: string; waitedMs?: number } | null;
 }
+
+/** 怎样提醒过用户：推送，或者 Lead 在主会话里说过。 */
+export type CardNoticeVia = "push" | "lead_told";
 
 export function cardStateLabel(card: ChannelCard, facts: CardStateFacts = {}): string {
   const dispatched = facts.dispatched?.length ? `；派过活（工单 ${facts.dispatched.map((id) => `#${id}`).join("、")}）` : "";
   switch (card.state) {
     case "open": {
-      const waiting = `在${CHANNEL_DELIVERY_LABELS[card.delivery]}里等处理${card.draft ? "（已附草稿）" : ""}`;
+      const where = CHANNEL_DELIVERY_LABELS[card.delivery];
+      const draft = card.draft ? "（已附草稿）" : "";
+      // 没推送、Lead 也没在主会话里说过（工单 #739）：明写没提醒过用户，和等了多久。用户多半不知道有这张卡。
+      const notice = facts.notice;
+      const unnoticed = notice && !notice.notified
+        ? `没提醒过用户（没推送，Lead 也没在主会话里说过），${notice.since} 起在等${notice.waitedMs === undefined ? "" : `，已经等了 ${waitedText(notice.waitedMs)}`}`
+        : null;
+      const waiting = unnoticed ? `放在${where}里，${unnoticed}${draft}` : `在${where}里等处理${draft}`;
       if (facts.awaiting) {
         return `已派活（${facts.awaiting.itemId ? `工单 #${facts.awaiting.itemId}` : `Run #${facts.awaiting.runId}`}），等结果交回再结束`;
       }
       if (facts.acknowledged) {
         return `Lead 只回了表情 :${facts.acknowledged}:（已知会），还没派活，也没回复对方，${waiting}`;
       }
-      return `在${CHANNEL_DELIVERY_LABELS[card.delivery]}里等用户处理${card.draft ? "（已附草稿）" : ""}${dispatched}`;
+      if (unnoticed) return `${waiting}${dispatched}`;
+      const told = notice?.notified ? (notice.via === "push" ? "（推送过）" : "（Lead 在主会话里说过）") : "";
+      return `在${where}里等用户处理${draft}${told}${dispatched}`;
     }
     case "snoozed":
       return `用户选了稍后（${card.snoozedUntil ? clock(card.snoozedUntil) : ""} 再提醒）`;
