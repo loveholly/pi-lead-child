@@ -1,5 +1,5 @@
 import {
-  channelPolicyLabels, channelRuleChangeNotice, type ChannelAuthorityActionKind, type ChannelCardAction, type ChannelCardDto, type ChannelLeadDecision,
+  CHANNEL_REPLYING_SELF_TIMEOUT_ACTION, channelPolicyLabels, channelRuleChangeNotice, type ChannelAuthorityActionKind, type ChannelCardAction, type ChannelCardDto, type ChannelLeadDecision,
   type ChannelLookupCheckStatus, type ChannelLookupDto,
 } from '@pi-lead-child/protocol';
 
@@ -486,7 +486,10 @@ export function channelCardView(card: ChannelCardDto, now: Date = new Date(), lo
       view = ended({ label: b.handled, tone: 'success' }, card.outcome?.note ? m.handledNote(card.outcome.note) : m.handledPlain);
       break;
     case 'left_to_user':
-      view = ended({ label: b.leftToUser, tone: 'muted' }, m.leftToUserNote);
+      // 你在来源里回过一句以后，对方一直没有新消息：系统按超时结束了卡（工单 #729），不是你点了「我自己回」。
+      view = card.outcome?.action === CHANNEL_REPLYING_SELF_TIMEOUT_ACTION
+        ? ended({ label: b.replyingSelfTimeout, tone: 'muted' }, m.replyingSelfTimeoutNote(card.sourceLabel))
+        : ended({ label: b.leftToUser, tone: 'muted' }, m.leftToUserNote);
       break;
   }
   const folded = view.closed && !view.buttons.length

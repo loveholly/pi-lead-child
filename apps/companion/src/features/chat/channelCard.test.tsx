@@ -111,6 +111,20 @@ describe('what a channel card says in each state', () => {
     expect(view.folded?.outcome).toMatch(/你自己回$/);
   });
 
+  // 工单 #729：你在来源里回过一句以后对方一直没有新消息，系统按超时结束卡。写明原因，不说是你选了自己回。
+  it('shows a card that ended after the other side sent nothing new as ended by timeout', () => {
+    const timedOut = card({
+      state: 'left_to_user', actions: [], resolvedAt: '2026-10-17T02:10:00.000Z',
+      outcome: { by: 'system', action: 'replying_self_timeout', note: null },
+    });
+    expect(zhView(timedOut)).toMatchObject({
+      closed: true, note: '你在 Slack 里回过一句，之后对方一直没有新消息，卡自动结束了', badge: { label: '已结束', tone: 'muted' }, buttons: [],
+    });
+    expect(channelCardView(timedOut, undefined, 'en')).toMatchObject({
+      note: 'You replied in Slack. They sent nothing new after that, so the card ended.', badge: { label: 'Ended' },
+    });
+  });
+
   it('describes the other states and keeps digest cards to one line', () => {
     expect(zhView(card({ state: 'replied', sentText: '收到，谢谢！', actions: [] })).note).toBe('你用草稿回复了：「收到，谢谢！」');
     expect(zhView(card({ state: 'dismissed', actions: [] })).badge.label).toBe('不回');

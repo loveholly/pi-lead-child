@@ -63,7 +63,7 @@
 // 就删掉它（settleStatusNotices）。每一拍补收最近 24 小时漏下的（删失败了、daemon 重启了），有界、幂等。
 import { randomUUID } from "node:crypto";
 import {
-  CHANNEL_CARD_NOTE_MAX, CHANNEL_CARD_OPEN_STATES, CHANNEL_CARD_TEXT_MAX, CHANNEL_EMOJI_NAME_PATTERN, CHANNEL_EVENT_KINDS, CHANNEL_HANDLED_EMOJI, CHANNEL_DELIVERY_LABELS, CHANNEL_INTENT_LABELS,
+  CHANNEL_CARD_NOTE_MAX, CHANNEL_CARD_OPEN_STATES, CHANNEL_REPLYING_SELF_TIMEOUT_ACTION, CHANNEL_CARD_TEXT_MAX, CHANNEL_EMOJI_NAME_PATTERN, CHANNEL_EVENT_KINDS, CHANNEL_HANDLED_EMOJI, CHANNEL_DELIVERY_LABELS, CHANNEL_INTENT_LABELS,
   AGENT_TASK_LIMITS, AUTHORITY_INTENT_SITUATIONS, CHANNEL_AUTHORITY_ACTIONS, CHANNEL_AUTHORITY_DEFAULTS, CHANNEL_HANDBOOK_DEFAULTS, CHANNEL_LEAD_DECISIONS,
   abilitiesGrantBound, ATLASSIAN_CONNECTION, HANDBOOK_ABILITIES, HANDBOOK_FALLBACK_ID, HANDBOOK_MODE_LABELS, HANDBOOK_MODE_PHRASES,
   handbookModePhrase, isHandbookMode, situationIntent,
@@ -208,6 +208,12 @@ export interface ChannelHubOptions {
   // 取历史（补起点）最多等多久。缺省 3 秒。
   historyTimeoutMs?: number;
   selfReplyTimeoutMs?: number;
+  // 判断自己的回复时模型调用失败（超时、出错、没给出概率），隔多久再问一次：每一项是一次重试。缺省 CHANNEL_SELF_REPLY_RETRY_DELAYS_MS。
+  // 重试用完仍然失败，按「没回答」处理（卡停在 replying_self），并写日志。没有模型时不重试（没有可以再问的）。
+  selfReplyRetryDelaysMs?: readonly number[];
+  // 卡停在「你在来源里回复过」（replying_self）以后，对方多久没有新消息，卡自动结束（left_to_user，by system）。
+  // 缺省 CHANNEL_REPLYING_SELF_TIMEOUT_MS（24 小时）。daemon 从 config.json 的 channels.replyingSelfTimeoutHours 给。
+  replyingSelfTimeoutMs?: number;
   // 回复落点的核对（reply-target.ts，工单 #589）最多等多久。缺省 6 秒。
   replyTargetTimeoutMs?: number;
   // 上下文包（统一消息事件 spec D5，工单 04）：对话摘要用的便宜模型、对象的状态、笔记的召回、拼的时间上限。
@@ -468,6 +474,12 @@ const TEXT_MAX = 4_000;
 const OVERWRITABLE: readonly EventDisposition[] = ["digested", "seen", "deferred"];
 // 启动时一次改成结束的旧「我自己回」卡，最多这么多张（endLegacyReplyMyselfCards）。
 const LEGACY_REPLY_MYSELF_MAX = 500;
+/** 卡停在「你在来源里回复过」（replying_self）以后，对方多久没有新消息，卡由系统结束（工单 #729）。缺省 24 小时。 */
+export const CHANNEL_REPLYING_SELF_TIMEOUT_MS = 24 * 60 * 60_000;
+// 一拍最多结束这么多张超时的 replying_self 卡（endIdleReplyingSelfCards）。剩下的下一拍再结束。
+const REPLYING_SELF_TIMEOUT_BATCH = 200;
+/** 判断你在来源里的回复时模型调用失败，隔多久再问（每一项是一次重试）。缺省重试 2 次：2 秒、8 秒以后。 */
+export const CHANNEL_SELF_REPLY_RETRY_DELAYS_MS: readonly number[] = [2_000, 8_000];
 
 const oneLine = (text: string, max: number) => {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -495,6 +507,7 @@ export class ChannelHub {
   // 每个来源扫「还没定开不开卡的消息」从哪个事件以后开始（settleStalePendingCards）：比它早的都定了。启动时是 0，扫一遍以后往前走。
   private readonly pendingScanFrom = new Map<string, number>();
   private readonly botAnswerSettleMs: number;
+  private readonly replyingSelfTimeoutMs: number;
   // 每个来源扫「还在等机器人停下来的回答」从哪个事件以后开始（settleBotAnswers）。启动时是 0，扫一遍以后往前走。
   private readonly botAnswerScanFrom = new Map<string, number>();
   private readonly sending = new Set<number>();
@@ -541,9 +554,13 @@ export class ChannelHub {
     this.noReplyBelowOption = options.noReplyBelow === undefined ? undefined : Math.min(Math.max(options.noReplyBelow, 0), 1);
     this.pendingCardGraceMs = Math.max(options.pendingCardGraceMs ?? 60_000, 0);
     this.botAnswerSettleMs = Math.max(options.botAnswerSettleMs ?? BOT_ANSWER_SETTLE_MS, 0);
+    this.replyingSelfTimeoutMs = Math.max(options.replyingSelfTimeoutMs ?? CHANNEL_REPLYING_SELF_TIMEOUT_MS, 1);
     // 插件的种子在登记适配器时才有：这个库打开得更早时，现在同步进去。
     syncSystemStandingOrders(this.db, this.now());
     this.endLegacyReplyMyselfCards();
+    // 上线时收掉存量：已经超时的 replying_self 卡现在结束，没超时的照常计时（每一拍再看）。
+    const ended = this.endIdleReplyingSelfCards();
+    if (ended.length) this.cardsChanged(ended);
   }
 
   /**
@@ -583,6 +600,59 @@ export class ChannelHub {
       this.log(`[channels] ended ${ended.length} card(s) left in replying_self after 我自己回${rows.length === LEGACY_REPLY_MYSELF_MAX ? " (more may remain)" : ""}`);
     } catch (error) {
       this.log(`[channels] could not end the cards left in replying_self: ${errorText(error)}`);
+    }
+  }
+
+  /**
+   * 卡停在「你在来源里回复过」（replying_self）以后，对方 replyingSelfTimeoutMs（缺省 24 小时）内在这个对话里没有新消息：
+   * 卡由系统结束（left_to_user，resolution 写 by system 和超时的原因；工单 #729）。replying_self 原来没有出口，只有你再回一句
+   * 或者手动处理才会动。计时从最后一次进入这个状态（resolution.at，没有时是 updatedAt）开始；这张卡以后对方的消息
+   * （还没定开不开卡的、只记录的）让计时从那条消息重来。对方的新消息并进卡时卡已经回到 open，不归这里管。
+   * 启动时（收掉存量）和每一拍调用；一次最多 REPLYING_SELF_TIMEOUT_BATCH 张，改过的不再匹配（幂等）。返回结束的卡。不抛错。
+   */
+  private endIdleReplyingSelfCards(): number[] {
+    try {
+      const now = this.now();
+      const cutoff = new Date(now.getTime() - this.replyingSelfTimeoutMs).toISOString();
+      const rows = this.db.prepare(
+        `SELECT c.id FROM channel_cards c
+         WHERE c.state = 'replying_self'
+           AND COALESCE(CASE WHEN json_valid(c.resolution) THEN json_extract(c.resolution, '$.at') END, c.updated_at) <= ?
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.source = c.source AND e.entity_key = c.object_key AND e.seq > c.last_seq
+             AND e.occurred_at > ? AND json_valid(e.payload) AND json_extract(e.payload, '$.role') = 'message')
+         ORDER BY c.id LIMIT ?`,
+      ).all(cutoff, cutoff, REPLYING_SELF_TIMEOUT_BATCH) as Array<{ id: number }>;
+      if (!rows.length) return [];
+      const at = now.toISOString();
+      const ended: ChannelCard[] = [];
+      this.db.transaction(() => {
+        for (const { id } of rows) {
+          const card = getChannelCard(this.db, id);
+          if (card?.state !== "replying_self") continue;
+          const enteredAt = card.resolution?.at ?? card.updatedAt;
+          const detail = {
+            reason: "timeout", enteredAt, timeoutMs: this.replyingSelfTimeoutMs,
+            ...(typeof card.resolution?.detail?.seq === "number" ? { seq: card.resolution.detail.seq } : {}),
+          };
+          const updated = updateChannelCard(this.db, id, {
+            state: "left_to_user", snoozedUntil: null, resolvedAt: at,
+            resolution: { by: "system", action: CHANNEL_REPLYING_SELF_TIMEOUT_ACTION, at, detail },
+          }, { expectedVersion: card.version, at: now });
+          if (!updated) continue;
+          this.disposeCardEvents(card, "handled", { by: "system", action: CHANNEL_REPLYING_SELF_TIMEOUT_ACTION, cardId: id, ...detail });
+          ended.push(updated);
+        }
+      })();
+      for (const card of ended) {
+        this.closePendingRequest(card, "system");
+        this.refreshLaneOf(card);
+      }
+      this.log(`[channels] ended ${ended.length} card(s) left in replying_self with no new message from the other side for `
+        + `${Math.round(this.replyingSelfTimeoutMs / 60_000)} min${rows.length === REPLYING_SELF_TIMEOUT_BATCH ? " (more may remain)" : ""}`);
+      return ended.map((card) => card.id);
+    } catch (error) {
+      this.log(`[channels] could not end the idle cards in replying_self: ${errorText(error)}`);
+      return [];
     }
   }
 
@@ -1240,6 +1310,7 @@ export class ChannelHub {
       try {
         const changed = new Set<number>();
         for (const id of this.wakeSnoozed()) changed.add(id);
+        for (const id of this.endIdleReplyingSelfCards()) changed.add(id);
         for (const id of this.settleStalePendingCards()) changed.add(id);
         for (const id of await this.settleBotAnswers()) changed.add(id);
         for (const id of await this.retryReplies()) changed.add(id);
@@ -5324,17 +5395,41 @@ export class ChannelHub {
     const lane = getChannelLaneById(db, card.laneId);
     const asked = (lane?.context ?? []).filter((message) => message.role === "them" && (message.seq === null || message.seq < seq))
       .slice(-3).map((message) => message.text).join("\n");
-    const judged = await judgeSelfReply({
-      request: asked || card.excerpt, reply: typeof event.payload.text === "string" ? event.payload.text : "",
-      model: this.smartModelNow(), timeoutMs: Math.max(this.options.selfReplyTimeoutMs ?? CHANNEL_SELF_REPLY_TIMEOUT_MS, 1),
-    });
+    // 模型调用失败（超时、出错、没给出概率）时退避重试（工单 #729）：「问不成」和「判断为没回答」不是一回事。
+    // 没有模型时不重试：没有可以再问的。重试用完仍然失败，按没回答处理（下面停在 replying_self），写日志。
+    const retryDelays = this.options.selfReplyRetryDelaysMs ?? CHANNEL_SELF_REPLY_RETRY_DELAYS_MS;
+    const reply = typeof event.payload.text === "string" ? event.payload.text : "";
+    const timeoutMs = Math.max(this.options.selfReplyTimeoutMs ?? CHANNEL_SELF_REPLY_TIMEOUT_MS, 1);
+    let judged: Awaited<ReturnType<typeof judgeSelfReply>>;
+    let attempts = 0;
+    for (;;) {
+      attempts += 1;
+      const model = this.smartModelNow();
+      judged = await judgeSelfReply({ request: asked || card.excerpt, reply, model, timeoutMs });
+      if (judged.answered !== null || !model || model.backend === "none") break;
+      const delay = retryDelays[attempts - 1];
+      if (delay === undefined) {
+        this.log(`[channels] could not judge own reply #${seq} on card #${cardId} after ${attempts} attempt(s); `
+          + `treating it as not answered: ${judged.error ?? "no answer"}`);
+        break;
+      }
+      this.log(`[channels] judging own reply #${seq} on card #${cardId} failed (attempt ${attempts}); `
+        + `retrying in ${Math.max(delay, 0)} ms: ${judged.error ?? "no answer"}`);
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.max(delay, 0)));
+      // 等的时候卡结束了，或者对方又来了新消息：不用再问，卡跟着别的路径走。
+      const current = getChannelCard(db, cardId);
+      if (!current || !(CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(current.state) || current.lastSeq > seq) return;
+    }
     const now = this.now();
     const at = now.toISOString();
     const changed = db.transaction(() => {
       const fresh = getChannelCard(db, cardId);
       // 问的时候对方又来了新消息：用户这句话回答的是旧的内容，卡跟着新消息走。
       if (!fresh || !(CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(fresh.state) || fresh.lastSeq > seq) return null;
-      const detail = { seq, answered: judged.answered, probability: judged.probability, ...(judged.error ? { error: clipEventText(judged.error, 200) } : {}) };
+      const detail = {
+        seq, answered: judged.answered, probability: judged.probability, ...(judged.error ? { error: clipEventText(judged.error, 200) } : {}),
+        ...(attempts > 1 ? { attempts } : {}),
+      };
       if (judged.answered === true) {
         const updated = updateChannelCard(db, fresh.id, {
           state: "resolved_elsewhere", resolvedAt: at, snoozedUntil: null,
@@ -5801,7 +5896,9 @@ export function cardStateLabel(card: ChannelCard, facts: CardStateFacts = {}): s
     case "handled":
       return `${handledLabel(card)}${dispatched}`;
     case "left_to_user":
-      return "用户说会自己回复，卡已结束";
+      return card.resolution?.action === CHANNEL_REPLYING_SELF_TIMEOUT_ACTION
+        ? "用户在来源里回复过，之后对方一直没有新消息，系统按超时结束了卡"
+        : "用户说会自己回复，卡已结束";
   }
 }
 

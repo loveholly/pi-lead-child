@@ -2,7 +2,8 @@
 // 用户在来源里回了一句，hub 在后台问一次 SmartModel（purpose channel_self_reply）：这句话回答了对方的请求吗？
 //   - 回答了：卡「别处已处理」（resolved_elsewhere），不再提醒；
 //   - 只是说收到、稍等：卡留着，标成「你在来源里回复过」（replying_self），不再推送；
-//   - SmartModel 不可用、超时、出错：同样留着卡（宁可多留一张卡，也不替用户关掉没回答的请求）。
+//   - 超时、出错：hub 退避重试几次（工单 #729），用完仍然失败才按没回答处理；没有 SmartModel 时不重试。卡同样留着
+//     （宁可多留一张卡，也不替用户关掉没回答的请求）。留着的卡对方 24 小时（可配置）没有新消息时由 hub 结束。
 // 代查照常进行。送出去的文字先脱敏再截断。这里不出现任何具体来源的名字。
 import { redactAndCap } from "@pi-lead-child/protocol";
 import { errorText, raceAbort } from "../smart-model/deadline.js";
