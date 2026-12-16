@@ -140,6 +140,29 @@ export function pickAgentTaskRuntime(
   throw new AgentTaskRuntimeUnavailableError(reasons);
 }
 
+// 代查换 runtime 重跑（recover_ticket_run，工单 #716）：Lead 点名的 runtime。只认 AGENT_TASK_RUNTIMES 里的；用户停用的、
+// 模型家族被停用的都不行，抛错写明原因。pi 的模型由进程内会话的工厂选，点名 pi 时不带模型。
+export function agentTaskRuntimeChoice(
+  runtime: RuntimeId,
+  input: { model?: string | null; effort?: string | null } = {},
+  env: RuntimeEnv = process.env,
+): AgentTaskRuntimeChoice {
+  if (!AGENT_TASK_RUNTIMES.includes(runtime)) {
+    throw new AgentTaskRuntimeUnavailableError([`代查只能用 ${AGENT_TASK_RUNTIMES.join("、")} 跑：${runtime} 隔离不了自带的工具。`]);
+  }
+  if (isRuntimeDisabled(runtime, env)) throw new AgentTaskRuntimeUnavailableError([runtimeDisabledReason(runtime)]);
+  if (runtime !== claudeAdapter.id) {
+    if (input.model) throw new AgentTaskRuntimeUnavailableError([`${runtime} 跑代查时模型由系统按 Lead 的模型配置选，不能指定模型。`]);
+    const blocked = runtimeBlockedByModelFamily(runtime, env);
+    if (blocked) throw new AgentTaskRuntimeUnavailableError([blocked]);
+    return { runtime, model: null, effort: null };
+  }
+  const model = input.model ?? AGENT_TASK_CLAUDE_DEFAULTS.model;
+  const blocked = runModelFamilyBlock(runtime, model, env);
+  if (blocked) throw new AgentTaskRuntimeUnavailableError([blocked]);
+  return { runtime, model, effort: input.effort ?? AGENT_TASK_CLAUDE_DEFAULTS.effort };
+}
+
 // 选核查员的候选顺序（2026-10-20）：PLC_REVIEW_RUNTIME（设置了的话）→ 能做可执行只读核查的 → 其余，各自按 registry 的顺序
 // （内置是 codex、claude、pi）。executableReadOnlyReview 只影响排序，不再是硬闸：以前只有 codex 能当核查员，用户停用
 // codex 以后核查一直挂着，Lead 和用户都换不了（2026-10-20 用户反馈）。Claude Code 当核查员时只开只读工具，pi 当核查员时

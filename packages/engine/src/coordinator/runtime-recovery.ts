@@ -16,6 +16,9 @@
 // 过期的核查请求照常作废（review-authority.ts）。
 // 工单对话没有派发请求，它从一条消息开始：调用方（Lead 的工具）提供 startConversation，
 // 默认重发原来那条消息，Lead 也可以换成自己的话。
+// 通道派的子 agent 工单（purpose=lookup）也没有派发请求：它的 Run 在 daemon 进程里跑，带权限清单，结果交回通道卡。
+// 派发器认领不了它，排上的请求只会一直挂着（工单 #716）。调用方提供 startLookup，由派单器在同一张工单上开新的 Run。
+// 已经结束（done、cancelled）的工单不排重跑：派发器不会认领它，请求会变成永远不开始的孤儿（工单 #716）。明确拒绝，写明下一步。
 import type { Db } from "@pi-lead-child/store";
 import { addActivity } from "@pi-lead-child/store";
 import { getItem } from "@pi-lead-child/store";
@@ -24,7 +27,7 @@ import { unavailableIncident, unavailableProfileIncident } from "@pi-lead-child/
 import type { Run, RuntimeId } from "@pi-lead-child/core";
 import { activeDelegationPolicy } from "@pi-lead-child/store";
 import {
-  defaultRuntimeProfile, isRuntimeDisabled, reviewRuntimeOrder, runFailure, runtimeDisabledReason, runtimeFallbackOrder,
+  AGENT_TASK_RUNTIMES, LOCAL_RUNTIME_ID, defaultRuntimeProfile, isRuntimeDisabled, reviewRuntimeOrder, runFailure, runtimeDisabledReason, runtimeFallbackOrder,
   resolveRuntimeModel,
   type RuntimeProfile,
 } from "@pi-lead-child/runtime";
@@ -40,6 +43,13 @@ import {
  * next_model、switch_runtime：retry 的两种常见写法，分别要求换模型、换 runtime。
  */
 export type RuntimeRecoveryAction = "auto" | "retry" | "next_model" | "switch_runtime";
+
+export interface LookupTarget {
+  runtime: RuntimeId;
+  model: string | null;
+  effort: string | null;
+  instruction: string | null;
+}
 
 export interface ConversationTarget {
   runtime: RuntimeId;
@@ -61,6 +71,8 @@ export interface RuntimeRecoveryRequest {
   instruction?: string;
   /** 工单对话的 Run 用它重新发消息，返回新的 Run id。不给时不能恢复工单对话。 */
   startConversation?: (target: ConversationTarget) => number;
+  /** 通道派的子 agent 工单的 Run 用它在同一张工单上重跑，返回新的 Run 和实际用的 runtime、模型。不给时不能恢复这种 Run。 */
+  startLookup?: (target: LookupTarget) => { runId: number; runtime: RuntimeId; model: string | null; effort: string | null };
   /** 只给测试：不传时用 daemon 现在的模型目录。 */
   catalog?: ModelCatalog;
   /** 只给测试：runtime 的 profile，用来查健康账本。 */
@@ -174,6 +186,16 @@ function conversationMessage(db: Db, run: Run): string | null {
   }
 }
 
+function terminalItemRefusal(itemId: number, stage: "done" | "cancelled", purpose: Run["purpose"]): string {
+  const base = `item #${itemId} is ${stage}: the dispatcher never starts a run on a ${stage} item, so recovery queues nothing.`;
+  if (purpose === "lookup") {
+    return `${base} This channel agent task already handed its outcome back to the channel card; to look again, dispatch a new task from the card.`;
+  }
+  return stage === "done"
+    ? `${base} To work on it again, reopen it with ticket_action rework, then recover or continue it.`
+    : `${base} To run it again, bring it back with ticket_action restore and confirm it, then recover the run.`;
+}
+
 export function recoverTicketRun(db: Db, input: RuntimeRecoveryRequest): RuntimeRecoveryResult {
   const item = getItem(db, input.itemId);
   if (!item) throw new Error(`item #${input.itemId} not found`);
@@ -184,6 +206,10 @@ export function recoverTicketRun(db: Db, input: RuntimeRecoveryRequest): Runtime
   if (failedRun.state === "starting" || failedRun.state === "running" || failedRun.state === "paused") {
     throw new Error(`run #${failedRun.id} is still ${failedRun.state}; stop it first (ticket_action stop_run), then recover it`);
   }
+  if (item.stage === "done" || item.stage === "cancelled") {
+    // 工单对话可以发在结束的工单上（只回答），照样可以重发。别的用途要派发，结束的工单派不出去。
+    if (failedRun.purpose !== "conversation") throw new Error(terminalItemRefusal(item.id, item.stage, failedRun.purpose));
+  }
   if (failedRun.state === "finished") {
     throw new Error(
       `run #${failedRun.id} finished; recovery reruns a failed or stopped run. `
@@ -193,6 +219,10 @@ export function recoverTicketRun(db: Db, input: RuntimeRecoveryRequest): Runtime
   const conversation = failedRun.purpose === "conversation";
   if (conversation && !input.startConversation) {
     throw new Error(`run #${failedRun.id} is a ticket chat; resending it needs the ticket message route (Lead's recover_ticket_run)`);
+  }
+  const lookup = failedRun.purpose === "lookup";
+  if (lookup && !input.startLookup) {
+    throw new Error(`run #${failedRun.id} is a channel agent task; rerunning it needs the agent task dispatcher (Lead's recover_ticket_run)`);
   }
   if (!conversation && activeRun(db, input.itemId)) {
     throw new Error(`item #${input.itemId} already has an active run`);
@@ -259,7 +289,9 @@ export function recoverTicketRun(db: Db, input: RuntimeRecoveryRequest): Runtime
   try {
     if (input.action === "auto" && !input.model && !input.runtime) {
       // 系统挑：失败类别说同一 runtime 换模型有用时，先试目录里的模型（显式配置的备选优先）；再试健康的 runtime。
-      if (classification.sameRuntimeModelFallback && !isRuntimeDisabled(currentRuntime)) {
+      // 代查在 pi 上跑时模型由系统选（进程内会话），换不了模型，只能换 runtime。
+      if (classification.sameRuntimeModelFallback && !isRuntimeDisabled(currentRuntime)
+          && !(lookup && currentRuntime === LOCAL_RUNTIME_ID)) {
         const configured = [
           ...configuredList(`PLC_${currentRuntime.toUpperCase()}_FALLBACK_MODELS`),
           ...configuredList("PLC_FALLBACK_MODELS"),
@@ -278,6 +310,7 @@ export function recoverTicketRun(db: Db, input: RuntimeRecoveryRequest): Runtime
         // 核查按选核查员的顺序挑（能跑命令的在前，registry.ts 的 reviewRuntimeOrder），执行按 fallback 的顺序。
         const runtime = (reviewer ? reviewRuntimeOrder() : runtimeFallbackOrder()).find((candidate) =>
           candidate !== currentRuntime
+          && (!lookup || AGENT_TASK_RUNTIMES.includes(candidate))
           && !tried.has(candidateKey(candidate, null))
           && runtimeUsable(candidate));
         if (runtime) {
@@ -294,8 +327,15 @@ export function recoverTicketRun(db: Db, input: RuntimeRecoveryRequest): Runtime
         return noCandidate("switch_runtime needs a different runtime");
       }
       if (isRuntimeDisabled(targetRuntime)) return noCandidate(runtimeDisabledReason(targetRuntime));
+      if (lookup && !AGENT_TASK_RUNTIMES.includes(targetRuntime)) {
+        return noCandidate(`a channel agent task runs only on ${AGENT_TASK_RUNTIMES.join(" or ")}: ${targetRuntime} cannot be limited to the granted tools`);
+      }
+      if (lookup && targetRuntime === LOCAL_RUNTIME_ID && input.model) {
+        return noCandidate(`a channel agent task on ${LOCAL_RUNTIME_ID} uses the model the system picks; to choose a model, rerun it on claude`);
+      }
       const chosen = validateModelChoice(catalog, { runtime: targetRuntime, model: input.model }).model;
-      targetModel = chosen
+      targetModel = lookup && targetRuntime === LOCAL_RUNTIME_ID ? null
+        : chosen
         ? resolveRuntimeModel(targetRuntime, chosen) ?? null
         : targetRuntime === currentRuntime ? currentModel : null;
       if (input.action === "next_model" && (!targetModel || targetModel === currentModel)) {
@@ -368,6 +408,31 @@ export function recoverTicketRun(db: Db, input: RuntimeRecoveryRequest): Runtime
       runtime: targetRuntime,
       model: targetModel,
       effort,
+      category: classification.category,
+      resumedFromRunId: null,
+    };
+  }
+
+  if (lookup) {
+    const started = input.startLookup!({ runtime: targetRuntime, model: targetModel, effort, instruction: leadInstruction });
+    const actual = { ...common, runtime: started.runtime, model: started.model, ...(started.effort ? { effort: started.effort } : {}) };
+    addActivity(db, {
+      itemId: input.itemId, runId: failedRun.id, actor, kind: "decision",
+      payload: { decision: "runtime_recovery_selected", ...actual, reason: leadInstruction ?? classification.reason },
+    });
+    addActivity(db, {
+      itemId: input.itemId, actor, kind: "decision",
+      payload: { decision: "runtime_recovery_queued", runId: started.runId, dispatchRequestId: null, ...actual, reason: classification.reason },
+    });
+    return {
+      status: "started",
+      itemId: input.itemId,
+      failedRunId: failedRun.id,
+      dispatchRequestId: null,
+      runId: started.runId,
+      runtime: started.runtime,
+      model: started.model,
+      effort: started.effort,
       category: classification.category,
       resumedFromRunId: null,
     };

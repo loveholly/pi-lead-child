@@ -306,16 +306,21 @@ export function assertRunAllowed(
   }
   // 代查（slack-takeover spec D5）：一次代查一张自己的工单，Run 和工单在同一笔事务里建好。
   // 它不是交付，所以不过关系闸门、执行重试额度和宿主缺陷闸门；只要求 executor，工单还没开跑或正在跑。
-  // 代查只跑一次：进程内的会话结束就没有了，不能恢复、不能重跑。所以这张工单上只能有这一个 Run，
-  // 而且它还没开始（建 Run 时一个都没有，runItem 启动时它是 starting）。恢复控制把暂停的 Run 翻成 running 以后再过闸门，
+  // 进程内的会话结束就没有了，不能恢复、不能续接。所以这张工单上同时只能有一个没结束的 Run，而且它还没开始
+  // （建 Run 时一个都没有，runItem 启动时它是 starting）。恢复控制把暂停的 Run 翻成 running 以后再过闸门，
   // 会被这里拒绝，不会用真实的 CLI 去续接一个代查。
+  // 以前的 Run 都结束了，可以开一个新的：Lead 停下一次执行以后在同一张工单上重跑（派单器的 rerun，工单 #716），
+  // 新的 Run 从头跑原来的请求，不续接旧的会话。
   if (args.purpose === "lookup") {
     if (args.role !== "executor") throw new Error(`lookup run must be an executor run (item #${args.itemId})`);
     if (row.stage !== "ready" && row.stage !== "active") {
       throw new Error(`lookup run requires stage 'ready' or 'active' (item #${args.itemId} is ${row.stage})`);
     }
-    const runs = db.prepare("SELECT state FROM runs WHERE item_id = ?").all(args.itemId) as Array<{ state: string }>;
-    if (runs.length > 1 || (runs.length === 1 && runs[0]!.state !== "starting")) {
+    // 没结束的 Run（runs.ts 的 TERMINAL_RUN_STATES 以外的）。runs.ts 引用这个文件，这里不反过来引用它。
+    const live = db.prepare(
+      "SELECT state FROM runs WHERE item_id = ? AND state NOT IN ('finished', 'failed', 'stopped')",
+    ).all(args.itemId) as Array<{ state: Run["state"] }>;
+    if (live.length > 1 || (live.length === 1 && live[0]!.state !== "starting")) {
       throw new Error(`a lookup item runs its lookup exactly once (item #${args.itemId})`);
     }
     return;

@@ -237,4 +237,53 @@ describe("core lifecycle invariants", () => {
     expect(violations()).toEqual([]);
     db.close();
   });
+  // 回归（工单 #716）：Lead 停下子 agent 工单的一次执行、在同一张工单上重跑。停下以后工单还在跑（派单器留着它等重跑），
+  // hub 的每一拍不能把它当成「结果丢了」记成失败；重跑以后卡上的代查跟着换成新的 Run，结果按新的 Run 交回，卡不再停在「在跑」，
+  // 交给 Lead 的卡事实里这是一件活（不是一件永远没交回的旧 Run，加一件新 Run）。
+  it("follows a sub-agent task that Lead stopped and reran on the same ticket", async () => {
+    const db = openDb(join(tempDir("plc-core-invariants-channel-rerun-"), "plc.db"));
+    let clock = new Date("2026-12-16T02:47:00.000Z");
+    const slack = new FakeSlack({ now: () => clock, users: { U0NINA: { name: "Nina" } } });
+    const dispatcher = new FakeAgentTaskDispatcher(db, { "acme/orders": "/work/orders" });
+    const model = scriptedSmartModel({ answers: { ask_kind: "knowledge", target_repo: "acme/orders" } });
+    const hub = new ChannelHub({
+      db, registry: new ChannelRegistry([createSlackChannelAdapter({ api: slack.api, now: () => clock })]),
+      credentials: { credential: async () => slack.credential }, now: () => clock, smartModel: () => model,
+      lookupCandidates: () => [{ repo: "acme/orders", root: "/work/orders", github: null }],
+      lead: { dispatcher, available: () => true },
+    });
+    dispatcher.hub = hub;
+    const violations = () => channelLookupInvariantViolations(db, { now: clock, timeoutMs: () => 15 * 60_000 });
+    await hub.receive("slack", slack.dm("U0NINA", "重试最多等多久？"));
+    await hub.idle();
+    const [event] = listEvents(db, { kind: MESSAGE_EVENT_KIND });
+    await hub.leadDispatch(event!.seq, { summary: "查重试最多等多久", intent: "knowledge" });
+    await hub.idle();
+    const request = dispatcher.requests[0]!;
+    const lookupRow = () => db.prepare("SELECT id, card_id, run_id, state FROM channel_lookups").get() as
+      { id: number; card_id: number; run_id: number; state: string };
+
+    // Lead 停下这次执行（stop_run）：Run 停了，工单还在跑，派单器等重跑。过了交回结果的宽限，hub 也不把它记成失败。
+    transitionRunState(db, request.runId, "stopped", { endedAt: true, errorMessage: "stopped by lead" });
+    db.prepare("UPDATE runs SET ended_at = ? WHERE id = ?").run(clock.toISOString(), request.runId);
+    clock = new Date(clock.getTime() + 3 * 60_000);
+    await hub.tick();
+    await hub.idle();
+    expect(lookupRow()).toMatchObject({ run_id: request.runId, state: "running" });
+
+    // 派单器在同一张工单上开了新的 Run，告诉发起方。
+    const rerunId = createRun(db, { itemId: request.itemId, purpose: "lookup" });
+    dispatcher.requests.push({ ...request, runId: rerunId });
+    hub.agentTaskRestarted({ itemId: request.itemId, runId: rerunId, previousRunId: request.runId, callback: request.callback });
+    expect(lookupRow()).toMatchObject({ run_id: rerunId, state: "running" });
+
+    await dispatcher.finish(rerunId, { result: agentTaskResult() });
+    await hub.idle();
+    expect(lookupRow()).toMatchObject({ run_id: rerunId, state: "finished" });
+    expect(getChannelLookup(db, lookupRow().id)!.reply).not.toBeNull();
+    expect(getItem(db, request.itemId)?.stage).toBe("done");
+    expect(hub.cardForLead(lookupRow().card_id)?.tasks).toMatchObject([{ itemId: request.itemId, runId: rerunId, status: "finished" }]);
+    expect(violations()).toEqual([]);
+    db.close();
+  });
 });

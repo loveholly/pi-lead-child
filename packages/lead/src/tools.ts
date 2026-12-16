@@ -231,6 +231,16 @@ async function gitRunLead(args: string[], cwd: string): Promise<string | null> {
   }
 }
 
+/** 通道派的子 agent 工单在同一张工单上重跑（daemon 的派单器）。 */
+export interface LeadAgentTaskRerun {
+  // 等这张工单正在收尾的 Run 收完尾。
+  settled(itemId: number): Promise<void>;
+  // 开新的 Run：做不到时抛错，写明原因和下一步。
+  rerun(input: {
+    itemId: number; fromRunId: number; runtime: RuntimeId; model: string | null; effort: string | null; instruction: string | null;
+  }): { runId: number; runtime: RuntimeId; model: string | null; effort: string | null };
+}
+
 export interface LeadDeps {
   db: Db;
   dbPath: string;
@@ -281,6 +291,9 @@ export interface LeadDeps {
   connections?: ConnectionHub;
   // 外部通道的会话卡（engine 的通道 hub，daemon 注入，slack-takeover 工单 04）。缺席时 Lead 没有读卡、改草稿的两个工具。
   channelCards?: LeadChannelCards;
+  // 通道派的子 agent 工单的派单器（daemon 注入）。recover_ticket_run 重跑这种工单的 Run 时用它（工单 #716）；
+  // 缺席时（测试）这种 Run 不能重跑，recoverTicketRun 明确拒绝。
+  agentTasks?: LeadAgentTaskRerun;
   // 这一轮 Lead 实际读过的文件和工具结果（credibility/evidence.ts，由会话的扩展记录）。
   // record_decision 和 ticket_action 的验收（complete）把它附进记录；缺省时（测试）不附，也不检查。
   turnEvidence?: () => EvidenceItem[];
@@ -3487,7 +3500,9 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
       label: "Recover Ticket Run",
       description:
         "在同一张工单上把一次 Run 再跑一次：换 runtime、换模型、换 effort、换指令，或者原样再来。"
-        + "失败、停下或卡住的 Run 都行（卡住的先停下再跑），任何用途都行：执行、核查、合并、成果修复、学习、工单对话。"
+        + "失败、停下或卡住的 Run 都行（卡住的先停下再跑），任何用途都行：执行、核查、合并、成果修复、学习、工单对话、通道派的子 agent 工单。"
+        + "通道派的子 agent 工单被停下以后先留几分钟等重跑，重跑在同一张工单上开新的 Run，结果照样交回通道卡；它只能用 pi 或 claude，要指定模型用 claude。"
+        + "已经结束（done、cancelled）的工单不能重跑，会明确拒绝并写明下一步。"
         + "什么时候用、换成什么由你判断，处理完告诉用户；不用等用户开口。"
         + "action：auto 由系统按失败类别从模型目录挑一个没试过的候选；retry 用你给的 runtime/model/effort，不给的沿用原来的；"
         + "next_model、switch_runtime 是 retry 要求换模型、换 runtime 的写法。模型只用目录里有的（get_model_catalog）。"
@@ -3531,6 +3546,8 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
           const finishing = running.get(run.item_id);
           if (finishing) await Promise.race([finishing, new Promise((resolve) => setTimeout(resolve, 10_000).unref())]);
         }
+        // 通道派的子 agent 工单：等派单器收完被停下那个 Run 的尾（工单先留着等重跑），再在同一张工单上开新的 Run。
+        if (run.purpose === "lookup") await deps.agentTasks?.settled(run.item_id);
         // 重发可能开一个工单对话 Run：工作区判定要的 git 事实先异步查好（lead-scheduler spec P0）。
         await warmTicketConversationFacts(deps.db, params.ticket_id);
         return text(JSON.stringify(recoverTicketRun(deps.db, {
@@ -3551,6 +3568,10 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
             model: target.model,
             effort: target.effort,
           }).runId,
+          ...(deps.agentTasks ? {
+            startLookup: (target: { runtime: RuntimeId; model: string | null; effort: string | null; instruction: string | null }) =>
+              deps.agentTasks!.rerun({ itemId: params.ticket_id, fromRunId: params.run_id, ...target }),
+          } : {}),
         }), null, 2));
       },
     }),

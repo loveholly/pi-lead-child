@@ -6,15 +6,15 @@
 //   - 取消；daemon 重启时被打断的记成失败，交回发起方。
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { ConnectionHub, Vault } from "@pi-lead-child/connections";
 import { FAKE_GH_TOKEN, FakeGithub } from "@pi-lead-child/connections/testing";
 import { createIsolatedLookupSession, type LookupSession, type LookupSessionFactory } from "@pi-lead-child/lead";
-import type { AgentTaskOutcome, AgentTaskRequest } from "@pi-lead-child/protocol";
+import type { AgentTaskOutcome, AgentTaskRequest, AgentTaskRestart } from "@pi-lead-child/protocol";
 import { AsyncEventQueue, RuntimeEventSequencer, type AgentRuntime, type RuntimeEvent, type RuntimeStartRequest } from "@pi-lead-child/runtime";
-import type { TaskBridgeTool } from "@pi-lead-child/engine";
+import { recoverTicketRun, stopItemRun, type TaskBridgeTool } from "@pi-lead-child/engine";
 import {
   getItem, getRun, getRunGrant, listActivities, listInbox, listRunToolCalls, openDb, updateRun, type Db,
 } from "@pi-lead-child/store";
@@ -281,5 +281,94 @@ describe("the agent task dispatcher picks its runtime", () => {
     expect(claude.started).toEqual([]);
     expect(pi.calls).toEqual([]);
     expect(dispatcher.running()).toEqual([]);
+  });
+  // 回归（工单 #716，2026-12-16）：Lead 用 stop_run 停下在 pi 上跑的代查，想换 Claude Code 重跑。旧代码：派单器一停就把工单收进
+  // cancelled，结果按「被停掉了」交回通道卡；recover_ticket_run 再排一个派发请求，挂在已取消的工单上，永远不会开始。
+  // 现在：外面停下的工单先留着，recover_ticket_run 经派单器在同一张工单上开新的 Run，结果按新的 Run 交回，工单 done。
+  describe("a run stopped from outside (ticket #716)", () => {
+    const EMPTY_CATALOG = { refreshedAt: "2026-12-16T02:00:00.000Z", runtimes: [] };
+    const dispatchRequests = (db: Db, itemId: number): number =>
+      (db.prepare("SELECT COUNT(*) AS n FROM dispatch_requests WHERE item_id=?").get(itemId) as { n: number }).n;
+
+    async function stoppedOnPi(stopHoldMs?: number) {
+      const f = await fixture();
+      const claude = fakeClaude();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const outcomes: AgentTaskOutcome[] = [];
+      const restarts: AgentTaskRestart[] = [];
+      const dispatcher = createAgentTaskDispatcher({
+        db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => "Leo",
+        env: {}, runtimes: { get: () => claude.runtime }, startBridge: claude.startBridge as never,
+        ...(stopHoldMs !== undefined ? { stopHoldMs } : {}),
+        sessionFactory: fauxFactory([
+          async () => { await gate; return fauxAssistantMessage([fauxToolCall("search_connection_tools", {})], { stopReason: "toolUse" }); },
+          fauxAssistantMessage("x"),
+        ]),
+      });
+      cleanups.push(() => dispatcher.close());
+      dispatcher.onFinished("channel", (outcome) => outcomes.push(outcome));
+      dispatcher.onRestarted("channel", (restart) => restarts.push(restart));
+      const dispatched = await dispatcher.dispatch(REQUEST);
+      expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "pi" });
+      // Lead 的 stop_run：工单操作层停下这个 Run（不是派单器的取消）。
+      const stopping = stopItemRun(f.db, dispatched.runId, "这次执行用的模型不对，换 Claude 重跑", { actor: "lead" });
+      release();
+      await stopping;
+      await dispatcher.settled(dispatched.itemId);
+      return { f, claude, dispatcher, dispatched, outcomes, restarts };
+    }
+
+    it("keeps the ticket open, then reruns it on Claude Code with the chosen model through recover_ticket_run", async () => {
+      const { f, claude, dispatcher, dispatched, outcomes, restarts } = await stoppedOnPi();
+      expect(getRun(f.db, dispatched.runId)?.state).toBe("stopped");
+      // 停一次执行不结单，结果先不交回。
+      expect(getItem(f.db, dispatched.itemId)?.stage).toBe("active");
+      expect(outcomes).toEqual([]);
+      const held = listActivities(f.db, dispatched.itemId).map((row) => JSON.parse(String(row.payload)).decision);
+      expect(held).toContain("agent_task_held");
+
+      const result = recoverTicketRun(f.db, {
+        itemId: dispatched.itemId, failedRunId: dispatched.runId, action: "switch_runtime", runtime: "claude", model: "opus", effort: "high",
+        authorityRef: "lead:user-pref", catalog: EMPTY_CATALOG,
+        startLookup: (target) => dispatcher.rerun({ itemId: dispatched.itemId, fromRunId: dispatched.runId, ...target }),
+      });
+      expect(result).toMatchObject({ status: "started", dispatchRequestId: null, runtime: "claude", model: "opus", effort: "high" });
+      const rerunId = (result as { runId: number }).runId;
+      expect(rerunId).toBeGreaterThan(dispatched.runId);
+      expect(restarts).toEqual([{ itemId: dispatched.itemId, runId: rerunId, previousRunId: dispatched.runId, callback: REQUEST.callback }]);
+      await dispatcher.idle();
+
+      // 新的执行真正开始并跑完：Claude Code 收到了点名的模型，清单沿用原来的，结果按新的 Run 交回，工单 done。
+      expect(claude.started).toHaveLength(1);
+      expect(claude.started[0]).toMatchObject({ model: "opus", effort: "high" });
+      expect(getRun(f.db, rerunId)).toMatchObject({ runtime: "claude", model: "opus", effort: "high", purpose: "lookup", state: "finished" });
+      expect(getRunGrant(f.db, rerunId)?.grant).toEqual(getRunGrant(f.db, dispatched.runId)?.grant);
+      expect(outcomes).toMatchObject([{ status: "finished", runId: rerunId, itemId: dispatched.itemId, callback: REQUEST.callback }]);
+      expect(getItem(f.db, dispatched.itemId)?.stage).toBe("done");
+      expect(dispatchRequests(f.db, dispatched.itemId)).toBe(0);
+    });
+
+    it("closes the ticket as stopped when nobody reruns it in time; recover then refuses instead of leaving an orphan request", async () => {
+      const { f, dispatcher, dispatched, outcomes } = await stoppedOnPi(20);
+      await vi.waitFor(() => expect(outcomes).toHaveLength(1), { timeout: 5_000 });
+      expect(outcomes[0]).toMatchObject({ status: "cancelled", runId: dispatched.runId, error: expect.stringContaining("没有重跑") });
+      expect(getItem(f.db, dispatched.itemId)?.stage).toBe("cancelled");
+
+      expect(() => recoverTicketRun(f.db, {
+        itemId: dispatched.itemId, failedRunId: dispatched.runId, action: "switch_runtime", runtime: "claude", model: "opus",
+        authorityRef: "lead:user-pref", catalog: EMPTY_CATALOG,
+        startLookup: (target) => dispatcher.rerun({ itemId: dispatched.itemId, fromRunId: dispatched.runId, ...target }),
+      })).toThrow(/is cancelled.*dispatch a new task from the card/s);
+      expect(dispatchRequests(f.db, dispatched.itemId)).toBe(0);
+      expect(dispatcher.running()).toEqual([]);
+    });
+
+    it("lets the originator cancel a ticket that waits for a rerun", async () => {
+      const { f, dispatcher, dispatched, outcomes } = await stoppedOnPi();
+      await dispatcher.cancel(dispatched.runId);
+      expect(outcomes).toMatchObject([{ status: "cancelled", runId: dispatched.runId, error: null }]);
+      expect(getItem(f.db, dispatched.itemId)?.stage).toBe("cancelled");
+    });
   });
 });

@@ -239,6 +239,8 @@ export async function createLeadSession(opts: {
   memory?: LeadDeps["memory"];
   connections?: LeadDeps["connections"];
   channelCards?: LeadDeps["channelCards"];
+  // 通道派的子 agent 工单在同一张工单上重跑（recover_ticket_run，工单 #716）。
+  agentTasks?: LeadDeps["agentTasks"];
   turnUserActions?: LeadDeps["turnUserActions"];
   leadModelQuota?: LeadDeps["leadModelQuota"];
   configSlackEmoji?: LeadDeps["configSlackEmoji"];
@@ -682,6 +684,7 @@ export async function createLeadSession(opts: {
     ...(opts.memory ? { memory: opts.memory } : {}),
     ...(opts.connections ? { connections: opts.connections } : {}),
     ...(opts.channelCards ? { channelCards: opts.channelCards } : {}),
+    ...(opts.agentTasks ? { agentTasks: opts.agentTasks } : {}),
     turnEvidence: () => evidence.list(),
     environmentDetails,
     ...(opts.turnUserActions ? { turnUserActions: opts.turnUserActions } : {}),

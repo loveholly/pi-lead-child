@@ -3473,6 +3473,11 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     // Lead 的健康状态只在 daemon 内存里（lead-health.ts）。read_lead_turns 读它，和顶栏的状态点是同一份。
     leadHealth: () => leadHealth.status(),
     connections,
+    // 通道派的子 agent 工单在同一张工单上重跑（recover_ticket_run，工单 #716）。
+    agentTasks: {
+      settled: (itemId) => agentTasks.settled(itemId),
+      rerun: (input) => agentTasks.rerun(input),
+    },
     // 外部通道（统一消息事件 spec D8，工单 05）：Lead 处理消息事件的通用工具，按消息事件找卡。读对话时带上卡的事实。
     // 回复到来源、回表情走操作层（uiActionServices.channelMessages）。hub 在会话之后才建好。
     channelCards: {
@@ -5771,6 +5776,8 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   if (channelHub) {
     const hub = channelHub;
     agentTasks.onFinished(CHANNEL_TASK_CALLBACK, (outcome) => hub.agentTaskFinished(outcome));
+    // 同一张工单换 Run 重跑时，卡上的代查跟着换成新的 Run（工单 #716）。
+    agentTasks.onRestarted(CHANNEL_TASK_CALLBACK, (restart) => hub.agentTaskRestarted(restart));
   }
   if (startedChannels) {
     channelSettings.attach({
