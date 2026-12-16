@@ -117,3 +117,35 @@ describe("the automatic review uses the default reviewer", () => {
     expect(reviewer.model).toBeNull();
   });
 });
+
+// 工单 #735 返工：通道派的子 agent（purpose=lookup）只由派单器开。#716 以前的版本在 Fairy 停下代查以后往派发队列排了请求
+// （12-16 #727 的 #557），挂在已取消的工单上一直 pending；工单被恢复时它会开一个带全部自带工具的普通执行。
+describe("the dispatch queue and channel agent tasks", () => {
+  it("refuses a new lookup request and points at the agent task dispatcher", () => {
+    const db = freshDb();
+    const itemId = createItem(db, { title: "t", brief: "b", createdBy: "system", purpose: "lookup" });
+    expect(() => createDispatcher(db).request({
+      itemId, role: "executor", purpose: "lookup", runtime: "claude", model: "opus", trigger: "runtime-recovery", idempotencyKey: `r:${itemId}`,
+    })).toThrow(/never goes through the dispatch queue.*recover_ticket_run/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM dispatch_requests").get()).toEqual({ n: 0 });
+  });
+
+  it("closes a lookup request an older version left pending, once, without touching the ticket's stage", () => {
+    const db = freshDb();
+    const itemId = createItem(db, { title: "t", brief: "b", createdBy: "system", purpose: "lookup" });
+    db.prepare("UPDATE items SET stage='cancelled' WHERE id=?").run(itemId);
+    const requestId = Number(db.prepare(
+      `INSERT INTO dispatch_requests (item_id, role, purpose, runtime, model, trigger, idempotency_key)
+       VALUES (?, 'executor', 'lookup', 'claude', 'opus', 'runtime-recovery', 'legacy-557')`,
+    ).run(itemId).lastInsertRowid);
+    const dispatcher = createDispatcher(db);
+    expect(dispatcher.claimNext()).toBeNull();
+    expect(dispatcher.claimNext()).toBeNull();
+    expect(db.prepare("SELECT state FROM dispatch_requests WHERE id=?").get(requestId)).toEqual({ state: "cancelled" });
+    const notes = db.prepare(
+      "SELECT payload FROM activities WHERE item_id=? AND json_extract(payload, '$.decision')='lookup_request_cancelled'",
+    ).all(itemId);
+    expect(notes).toHaveLength(1);
+    expect(getItem(db, itemId)?.stage).toBe("cancelled");
+  });
+});

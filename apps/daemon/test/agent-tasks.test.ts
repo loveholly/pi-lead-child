@@ -11,7 +11,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { tempDir } from "@pi-lead-child/core/testing";
 import { ConnectionHub, Vault } from "@pi-lead-child/connections";
 import { FAKE_GH_TOKEN, FakeGithub } from "@pi-lead-child/connections/testing";
-import { createIsolatedLookupSession, type LookupSession, type LookupSessionFactory } from "@pi-lead-child/lead";
+import { createIsolatedLookupSession, createLeadTools, type LookupSession, type LookupSessionFactory } from "@pi-lead-child/lead";
 import type { AgentTaskOutcome, AgentTaskRequest, AgentTaskRestart } from "@pi-lead-child/protocol";
 import { AsyncEventQueue, RuntimeEventSequencer, type AgentRuntime, type RuntimeEvent, type RuntimeStartRequest } from "@pi-lead-child/runtime";
 import { recoverTicketRun, stopItemRun, type TaskBridgeTool } from "@pi-lead-child/engine";
@@ -426,6 +426,30 @@ describe("the agent task dispatcher picks its runtime", () => {
       })).toThrow(/is cancelled.*dispatch a new task from the card/s);
       expect(dispatchRequests(f.db, dispatched.itemId)).toBe(0);
       expect(dispatcher.running()).toEqual([]);
+    });
+
+    // 验收（工单 #735 返工）：12-16 Fairy 停下 #727 的代查（pi、magpie/auto/gpt-6.1-terra）以后，工单马上被收进 cancelled，
+    // recover_ticket_run 排的请求 #557 一直停在 pending，只能另开 #728、#731、#734。这里走 Fairy 真正的 recover_ticket_run 工具：
+    // 停下以后同一张工单换 runtime 和模型接着跑完，派发队列里什么都没有，也没有新工单。
+    it("lets Fairy's recover_ticket_run tool rerun the stopped ticket on Claude Opus, with no new ticket and no queued request", async () => {
+      const { f, claude, dispatcher, dispatched, outcomes } = await stoppedOnPi();
+      const items = (f.db.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number }).n;
+      const recover = createLeadTools({ db: f.db, dbPath: f.dbPath, dataDir: f.dir, agentTasks: dispatcher })
+        .find((tool) => tool.name === "recover_ticket_run") as unknown as {
+          execute: (id: string, params: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>;
+        };
+      const result = JSON.parse((await recover.execute("recover", {
+        ticket_id: dispatched.itemId, run_id: dispatched.runId, action: "switch_runtime", runtime: "claude", model: "opus", effort: "high",
+        authority_ref: "lead:user-pref-no-gpt",
+      })).content[0]!.text);
+      expect(result).toMatchObject({ status: "started", itemId: dispatched.itemId, runtime: "claude", model: "opus", dispatchRequestId: null });
+      await dispatcher.idle();
+      expect(claude.started[0]).toMatchObject({ model: "opus", effort: "high" });
+      expect(getRun(f.db, result.runId)).toMatchObject({ item_id: dispatched.itemId, runtime: "claude", model: "opus", state: "finished" });
+      expect(getItem(f.db, dispatched.itemId)?.stage).toBe("done");
+      expect(outcomes).toMatchObject([{ status: "finished", runId: result.runId }]);
+      expect((f.db.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number }).n).toBe(items);
+      expect(dispatchRequests(f.db, dispatched.itemId)).toBe(0);
     });
 
     it("lets the originator cancel a ticket that waits for a rerun", async () => {

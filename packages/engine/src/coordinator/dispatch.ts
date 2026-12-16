@@ -123,6 +123,32 @@ export function isBudgetSuspension(reason: string | null): boolean {
   return reason?.startsWith(BUDGET_SUSPENSION_MARK) ?? false;
 }
 
+// 派发队列不收通道派的子 agent（purpose=lookup）：重跑走派单器（Lead 的 recover_ticket_run 接的 startLookup）。
+export const LOOKUP_REQUEST_REFUSAL = "a channel agent task (purpose lookup) never goes through the dispatch queue: "
+  + "rerun it through the agent task dispatcher (recover_ticket_run, while its ticket is still active), "
+  + "or dispatch a new task from the channel card.";
+
+/**
+ * 旧版本留下的代查派发请求（工单 #735 返工）：#716 以前，Lead 停下代查以后 recover_ticket_run 往派发队列排了一条请求，
+ * 工单当时已经被收进 cancelled，请求就一直停在 pending（12-16 #727 的请求 #557）。它永远不该由派发队列开：开出来的是带全部
+ * 自带工具的普通执行，不是只读的子 agent（工单被恢复以后就会发生）。认领时作废它，记一条活动写明原因。只改 pending 的请求，
+ * 不动工单的 stage，所以有界、幂等。
+ */
+function cancelLookupRequest(db: Db, row: { id: number; item_id: number; trigger: string }): void {
+  db.transaction(() => {
+    const cancelled = db.prepare(
+      "UPDATE dispatch_requests SET state='cancelled', updated_at=datetime('now') WHERE id=? AND state='pending'",
+    ).run(row.id).changes === 1;
+    if (!cancelled) return;
+    addActivity(db, {
+      itemId: row.item_id,
+      actor: "system",
+      kind: "decision",
+      payload: { decision: "lookup_request_cancelled", dispatchRequestId: row.id, trigger: row.trigger, message: LOOKUP_REQUEST_REFUSAL },
+    });
+  })();
+}
+
 function expireReviewRequest(db: Db, row: { id: number; item_id: number; trigger: string }, reason: string): boolean {
   return db.transaction(() => {
     const cancelled = db.prepare(
@@ -219,6 +245,9 @@ export function createDispatcher(
   const request = (input: DispatchRequestInput): number => {
     const item = getItem(db, input.itemId);
     if (!item) throw new Error(`item #${input.itemId} not found`);
+    // 通道派的子 agent（purpose=lookup）只由派单器开（apps/daemon 的 agent-tasks.ts）：只读形态、工具只经连接中心。
+    // 派发队列开出来的会是一个带全部自带工具的普通执行（工单 #735 返工）。
+    if (input.purpose === "lookup") throw new Error(LOOKUP_REQUEST_REFUSAL);
     if (input.resumeFromRunId !== undefined) {
       const sourceRun = getRun(db, input.resumeFromRunId);
       if (!sourceRun) throw new Error(`resume source run #${input.resumeFromRunId} not found`);
@@ -918,6 +947,10 @@ export function createDispatcher(
       "SELECT * FROM dispatch_requests WHERE state='pending' ORDER BY id",
     ).all() as DispatchRequestRow[];
     for (const row of rows) {
+      if (row.purpose === "lookup") {
+        cancelLookupRequest(db, row);
+        continue;
+      }
       if (db.prepare("SELECT 1 FROM dispatch_claims WHERE item_id=?").get(row.item_id)) continue;
       if (db.prepare("SELECT 1 FROM runs WHERE item_id=? AND state IN ('starting','running') LIMIT 1")
         .get(row.item_id)) continue;
