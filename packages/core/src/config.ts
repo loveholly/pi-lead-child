@@ -303,12 +303,23 @@ export interface PlcConfigFile {
   // disabledBy（2026-10-22，Lead 也能停用）：谁停用的、为什么、什么时候。没有这一项的停用当作用户停用的。
   // disabledModelFamilies（工单 #647）：停用的模型家族（gpt、claude……，runtime 的 model-family.ts），写进
   // PLC_DISABLED_MODEL_FAMILIES。disabledModelFamiliesBy 和 disabledBy 一样记谁停用的。
+  // defaults（工单 #735）：用户定的缺省执行者和缺省核查员（runtime、model、effort）。写进 PLC_DEFAULT_EXECUTOR、
+  // PLC_DEFAULT_REVIEWER（runtime 的 agent-defaults.ts），每个自动选型的入口都先看它。defaultsBy 记谁定的。
   runtimes?: {
     disabled?: string[]; disabledBy?: Record<string, RuntimeDisabledBy>;
     disabledModelFamilies?: string[]; disabledModelFamiliesBy?: Record<string, RuntimeDisabledBy>;
+    defaults?: { executor?: PlcAgentDefault; reviewer?: PlcAgentDefault };
+    defaultsBy?: Record<string, RuntimeDisabledBy>;
   };
   // 外部通道。daemon 启动时读一次，改了要重启 daemon。
   channels?: PlcChannelsConfig;
+}
+
+// 用户定的缺省执行者或核查员（config.json 的 runtimes.defaults，工单 #735）。model、effort 不写时用 runtime 自己的缺省。
+export interface PlcAgentDefault {
+  runtime: string;
+  model?: string | null;
+  effort?: string | null;
 }
 
 // 一个执行器是谁停用的（config.json 的 runtimes.disabledBy）。Lead 只能重新启用自己停用的（runtime-settings.ts）。

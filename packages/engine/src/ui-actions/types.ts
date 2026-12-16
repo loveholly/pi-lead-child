@@ -52,6 +52,24 @@ export interface RuntimeSwitchService {
   // 停用的模型家族（工单 #647，runtime 的 model-family.ts）。没有时操作报「还没有启动」。
   modelFamilies?(): ModelFamilyEntry[];
   updateModelFamily?(request: ModelFamilySwitchRequest, by: RuntimeSwitchBy): Promise<ModelFamilyEntry[]>;
+  // 用户定的缺省执行者和核查员（工单 #735，runtime 的 agent-defaults.ts）。没有时操作报「还没有启动」。
+  agentDefaults?(): AgentDefaultEntry[];
+  updateAgentDefault?(request: AgentDefaultRequest, by: RuntimeSwitchBy): Promise<AgentDefaultEntry[]>;
+}
+
+// 一个角色的缺省（工单 #735）：执行者或核查员。value 为 null 是没定（各入口按原来的规则选）。
+export interface AgentDefaultEntry {
+  role: "executor" | "reviewer";
+  value: { runtime: RuntimeId; model: string | null; effort: string | null } | null;
+  // 定了、但现在被停用的执行器或模型家族挡住：为什么。各入口这时按规则挑下一个允许的候选。
+  blocked: string | null;
+  setBy: RuntimeDisabledBy | null;
+}
+
+// 定或者清掉一个角色的缺省。value 为 null 是清掉。
+export interface AgentDefaultRequest {
+  role: "executor" | "reviewer";
+  value: { runtime: string; model?: string | null; effort?: string | null } | null;
 }
 
 // 一家模型的开关（工单 #647）。

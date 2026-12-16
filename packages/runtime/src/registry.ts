@@ -11,6 +11,7 @@ import { piAdapter, type PiRuntimeOptions } from "./pi.js";
 import { codexAdapter, type CodexRuntimeOptions } from "./codex.js";
 import { claudeAdapter, type ClaudeRuntimeOptions } from "./claude.js";
 import { runModelFamilyBlock, runtimeBlockedByModelFamily } from "./model-family.js";
+import { agentDefault, agentDefaultOn, agentDefaultSkippedReason, describeAgentDefault } from "./agent-defaults.js";
 import {
   classifyHostFailure, matchProviderFailure, residualFailureCode, storedFailure, typedFailure,
   type FailureEvidence,
@@ -102,6 +103,8 @@ export interface AgentTaskRuntimeChoice {
   // null：由这个 runtime 自己选（进程内的 pi 会话按 Lead 的模型配置选）。
   model: string | null;
   effort: string | null;
+  // 用户定的缺省执行者（agent-defaults.ts）没用上：为什么。用上了、或者没定时没有。派单器把它记在工单上，不悄悄换。
+  skipped?: string;
 }
 
 // 代查没有 runtime 可用：都被用户停用了。派发要明确失败，不能落到停用的那一个。
@@ -112,30 +115,57 @@ export class AgentTaskRuntimeUnavailableError extends Error {
   }
 }
 
-// 选代查的 runtime：按 AGENT_TASK_RUNTIMES 的顺序取第一个没被用户停用的。都停用了就抛错，写明每一个为什么不能用。
+// 代查的这个 runtime 加模型被用户的决定挡住了没有：执行器停用、模型属于停用的家族。挡住时返回原因。
+// 用户停用的模型家族（model-family.ts，工单 #647）：Claude Code 只跑 Claude；pi 指定了模型时看这个模型，没指定时模型由进程内会话的
+// 工厂选，工厂按同一份名单跳过停用的家族（lead 的 lookup/session.ts），这里只看 pi 能不能跑。
+function agentTaskBlock(
+  runtime: RuntimeId, model: string | null, env: RuntimeEnv, options: { skipDisabled?: boolean } = {},
+): string | null {
+  if (!options.skipDisabled && isRuntimeDisabled(runtime, env)) return runtimeDisabledReason(runtime);
+  return runtime === claudeAdapter.id || model ? runModelFamilyBlock(runtime, model, env) : runtimeBlockedByModelFamily(runtime, env);
+}
+
+// 选代查的 runtime 和模型（工单 #735 起和建单、核查员同一条规则）：
+//   1. 用户定的缺省执行者（设置 → 执行器，agent-defaults.ts）：它的 runtime 能跑代查、没被停用、模型不属于停用的家族时用它，
+//      模型和推理强度也用它的（pi 的模型交给进程内会话的工厂，按它建会话）。
+//   2. 否则按 AGENT_TASK_RUNTIMES 的顺序取第一个没被用户停用的，并在 skipped 里写明缺省为什么没用上。
+//   3. 都不行就抛错，写明每一个为什么不能用。
 // 调用方没有指定模型和推理强度时，落到 Claude Code 的用 AGENT_TASK_CLAUDE_DEFAULTS；pi 自己选模型。
-// 这里只管用户的停用（设置 → 执行器）；账号故障由 Run 失败时的健康账本处理。
+// 这里只管用户的决定（停用、缺省）；账号故障由 Run 失败时的健康账本处理。
 export function pickAgentTaskRuntime(
   input: { model?: string; effort?: string } = {},
   env: RuntimeEnv = process.env,
 ): AgentTaskRuntimeChoice {
   const reasons: string[] = [];
+  const preferred = agentDefault("executor", env);
+  let skipped: string | undefined;
+  if (preferred) {
+    const why = !AGENT_TASK_RUNTIMES.includes(preferred.runtime)
+      ? `${describeAgentDefault(preferred)}跑不了通道派的子 agent（只有 ${AGENT_TASK_RUNTIMES.join("、")} 能隔离自带的工具）。`
+      : agentTaskBlock(preferred.runtime, preferred.runtime === claudeAdapter.id ? preferred.model ?? AGENT_TASK_CLAUDE_DEFAULTS.model : preferred.model, env);
+    if (!why) {
+      return preferred.runtime === claudeAdapter.id
+        ? { runtime: preferred.runtime, model: preferred.model ?? AGENT_TASK_CLAUDE_DEFAULTS.model, effort: preferred.effort ?? AGENT_TASK_CLAUDE_DEFAULTS.effort }
+        : { runtime: preferred.runtime, model: preferred.model, effort: preferred.effort };
+    }
+    skipped = agentDefaultSkippedReason("executor", preferred, why);
+    reasons.push(skipped);
+  }
   for (const runtime of AGENT_TASK_RUNTIMES) {
     if (isRuntimeDisabled(runtime, env)) {
       reasons.push(runtimeDisabledReason(runtime));
       continue;
     }
-    // 用户停用的模型家族（model-family.ts，工单 #647）：Claude Code 只跑 Claude；pi 的模型由进程内会话的工厂选，
-    // 工厂按同一份名单跳过停用的家族（lead 的 lookup/session.ts）。
     const model = runtime === claudeAdapter.id ? input.model ?? AGENT_TASK_CLAUDE_DEFAULTS.model : null;
-    const blocked = runtime === claudeAdapter.id ? runModelFamilyBlock(runtime, model, env) : runtimeBlockedByModelFamily(runtime, env);
+    const blocked = agentTaskBlock(runtime, model, env, { skipDisabled: true });
     if (blocked) {
       reasons.push(blocked);
       continue;
     }
-    return runtime === claudeAdapter.id
+    const chosen: AgentTaskRuntimeChoice = runtime === claudeAdapter.id
       ? { runtime, model, effort: input.effort ?? AGENT_TASK_CLAUDE_DEFAULTS.effort }
       : { runtime, model: null, effort: null };
+    return skipped ? { ...chosen, skipped } : chosen;
   }
   throw new AgentTaskRuntimeUnavailableError(reasons);
 }
@@ -151,16 +181,29 @@ export function agentTaskRuntimeChoice(
     throw new AgentTaskRuntimeUnavailableError([`代查只能用 ${AGENT_TASK_RUNTIMES.join("、")} 跑：${runtime} 隔离不了自带的工具。`]);
   }
   if (isRuntimeDisabled(runtime, env)) throw new AgentTaskRuntimeUnavailableError([runtimeDisabledReason(runtime)]);
+  // 没点名模型时用用户定的缺省执行者在这个 runtime 上的模型和推理强度（工单 #735）。
+  const preferred = agentDefaultOn("executor", runtime, env);
   if (runtime !== claudeAdapter.id) {
     if (input.model) throw new AgentTaskRuntimeUnavailableError([`${runtime} 跑代查时模型由系统按 Lead 的模型配置选，不能指定模型。`]);
-    const blocked = runtimeBlockedByModelFamily(runtime, env);
+    const model = preferred?.model ?? null;
+    const blocked = agentTaskBlock(runtime, model, env);
     if (blocked) throw new AgentTaskRuntimeUnavailableError([blocked]);
-    return { runtime, model: null, effort: null };
+    return { runtime, model, effort: model ? input.effort ?? preferred?.effort ?? null : null };
   }
-  const model = input.model ?? AGENT_TASK_CLAUDE_DEFAULTS.model;
-  const blocked = runModelFamilyBlock(runtime, model, env);
+  const model = input.model ?? preferred?.model ?? AGENT_TASK_CLAUDE_DEFAULTS.model;
+  const blocked = agentTaskBlock(runtime, model, env);
   if (blocked) throw new AgentTaskRuntimeUnavailableError([blocked]);
-  return { runtime, model, effort: input.effort ?? AGENT_TASK_CLAUDE_DEFAULTS.effort };
+  const effort = input.effort ?? (!input.model || input.model === preferred?.model ? preferred?.effort : null) ?? AGENT_TASK_CLAUDE_DEFAULTS.effort;
+  return { runtime, model, effort };
+}
+
+// 点名的核查员 runtime：用户定的缺省核查员（设置 → 执行器，agent-defaults.ts，工单 #735），没定时是 PLC_REVIEW_RUNTIME。
+// 它只决定排在最前面的候选；停用的、模型家族停用的照样由选核查员的地方跳过（engine 的 reviewer-choice.ts）。
+export function configuredReviewRuntime(env: RuntimeEnv = process.env): RuntimeId | null {
+  const preferred = agentDefault("reviewer", env)?.runtime;
+  if (preferred) return preferred;
+  const configured = env.PLC_REVIEW_RUNTIME?.trim();
+  return configured && isRuntimeId(configured) ? configured : null;
 }
 
 // 选核查员的候选顺序（2026-10-20）：PLC_REVIEW_RUNTIME（设置了的话）→ 能做可执行只读核查的 → 其余，各自按 registry 的顺序
@@ -169,7 +212,7 @@ export function agentTaskRuntimeChoice(
 // 关掉 bash 和写文件的工具（各自的 adapter），任何 runtime 核查前后都比对工作区指纹，改了文件结论就不登记。
 // 跳过停用和故障的 runtime 要查健康账本，由 engine 的 reviewer-choice.ts 做；这里只给顺序。
 export function reviewRuntimeOrder(env: RuntimeEnv = process.env): RuntimeId[] {
-  const configured = env.PLC_REVIEW_RUNTIME?.trim();
+  const configured = configuredReviewRuntime(env);
   const adapters = runtimeAdapters();
   return [
     ...(configured && isRuntimeId(configured) ? [configured] : []),

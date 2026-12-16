@@ -5,7 +5,7 @@
 // 现在所有启动路径都走这里的同一条规则。
 import type { Item, Run, RuntimeId } from "@pi-lead-child/core";
 import type { Db } from "@pi-lead-child/store";
-import { defaultRuntimeModel, resolveRuntimeModel } from "@pi-lead-child/runtime";
+import { agentDefaultOn, defaultRuntimeModel, resolveRuntimeModel, type RuntimeEnv } from "@pi-lead-child/runtime";
 
 export interface RunModelInput {
   /** 这次明确选的模型：Lead、用户、恢复或派发请求给的。 */
@@ -22,6 +22,8 @@ export interface RunModelInput {
   reviewer?: RunReviewerProfile | null;
   /** 执行者最近一次换的模型和强度（runProfileChoice）。续接的 session 比它早时，不沿用 session 原来的模型。 */
   choice?: RunProfileChoice | null;
+  /** 读用户定的缺省执行者、核查员的环境（缺省 process.env）。 */
+  env?: RuntimeEnv;
 }
 
 /**
@@ -60,7 +62,7 @@ export interface RunReviewerProfile {
 /**
  * 模型的优先顺序：明确的选择；核查 Run 用工单核查员设置里的模型（runtime 一致时）；同一 runtime 上续接的 session 原来的模型
  * （执行者在那个 Run 之后换过模型时除外）；工单给执行者的模型（只给执行 Run，并且 runtime 要和工单要求的一致）；
- * PLC_<RUNTIME>_MODEL 这类显式配置；都没有就不传，由 CLI 自己的配置决定。
+ * 用户定的缺省执行者或核查员的模型（runtime 一致时，工单 #735）；PLC_<RUNTIME>_MODEL 这类显式配置；都没有就不传，由 CLI 自己的配置决定。
  */
 export function runModelFor(input: RunModelInput): string | undefined {
   const explicit = input.explicit?.trim();
@@ -72,7 +74,9 @@ export function runModelFor(input: RunModelInput): string | undefined {
     && (!input.item.requested_runtime || input.item.requested_runtime === input.runtime)
     ? input.item.requested_model
     : null;
-  const chosen = explicit || reviewerModel || resumed || itemModel || defaultRuntimeModel(input.runtime);
+  // 用户定的缺省执行者或核查员（设置 → 执行器，工单 #735）：runtime 一致时，它的模型先于 PLC_<RUNTIME>_MODEL。
+  const userDefault = agentDefaultOn(input.role, input.runtime, input.env ?? process.env)?.model ?? null;
+  const chosen = explicit || reviewerModel || resumed || itemModel || userDefault || defaultRuntimeModel(input.runtime);
   return resolveRuntimeModel(input.runtime, chosen ?? null);
 }
 
@@ -86,12 +90,15 @@ export interface RunEffortInput {
   resumedFrom?: (Pick<Run, "runtime" | "effort"> & { id?: number }) | null;
   /** 同 RunModelInput.reviewer：核查 Run 在 runtime 一致时用它的推理强度。 */
   reviewer?: RunReviewerProfile | null;
+  /** 读用户定的缺省执行者、核查员的环境（缺省 process.env）。 */
+  env?: RuntimeEnv;
 }
 
 /**
  * effort 的优先顺序：明确的选择；核查 Run 用工单核查员设置里的 effort（runtime 和模型都一致时，审查 L7）；同一 runtime 上续接的
  * session 原来的 effort；这张工单上同一角色、同一用途、同一 runtime 和模型的上一个 Run 的 effort（返工、重试和续作沿用 Lead 当初的
- * 选择）；Lead 建单时、或者之后换模型时（set_run_profile）为这个角色和 runtime 选的 effort；都没有就不传。
+ * 选择）；Lead 建单时、或者之后换模型时（set_run_profile）为这个角色和 runtime 选的 effort；用户定的缺省执行者或核查员的 effort
+ * （runtime 和模型都一致时，工单 #735）；都没有就不传。
  * 执行者换过模型和强度以后（runProfileChoice），比那次早的 Run 不再算：续接的 session 和上一个 Run 都用换之前的强度。
  */
 export function runEffortFor(db: Db, input: RunEffortInput): string | undefined {
@@ -123,14 +130,20 @@ export function runEffortFor(db: Db, input: RunEffortInput): string | undefined 
        AND json_extract(payload, '$.role')=? AND json_extract(payload, '$.runtime')=?
      ORDER BY id DESC LIMIT 1`,
   ).get(input.itemId, input.role, input.runtime) as { payload: string } | undefined;
-  if (!selected) return undefined;
-  try {
-    const { effort, model } = JSON.parse(selected.payload) as { effort?: unknown; model?: unknown };
-    if (typeof effort !== "string" || !effort) return undefined;
-    return sameModel(input.runtime, typeof model === "string" && model ? model : null, input.model) ? effort : undefined;
-  } catch {
-    return undefined;
+  if (selected) {
+    try {
+      const { effort, model } = JSON.parse(selected.payload) as { effort?: unknown; model?: unknown };
+      if (typeof effort === "string" && effort) {
+        return sameModel(input.runtime, typeof model === "string" && model ? model : null, input.model) ? effort : undefined;
+      }
+    } catch {
+      // 读不出时按没选处理。
+    }
   }
+  // 用户定的缺省执行者或核查员的推理强度（工单 #735）：runtime 一致、这次的模型就是它的模型时用。
+  const preferred = agentDefaultOn(input.role, input.runtime, input.env ?? process.env);
+  if (preferred?.effort && sameModel(input.runtime, preferred.model, input.model)) return preferred.effort;
+  return undefined;
 }
 
 // 设置里的模型（没选时是这个 runtime 的默认模型）和这次 Run 的模型是不是同一个。两边都按 adapter 换成 CLI 的名字再比。

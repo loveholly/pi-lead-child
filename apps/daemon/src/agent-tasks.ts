@@ -16,7 +16,7 @@ import { Value } from "typebox/value";
 import { repositoryConnection, type Item } from "@pi-lead-child/core";
 import type { ConnectionHub } from "@pi-lead-child/connections";
 import type { RuntimeId } from "@pi-lead-child/core";
-import { runItem, liveChildren } from "@pi-lead-child/engine";
+import { runItem, liveChildren, reportNoAllowedAgent } from "@pi-lead-child/engine";
 import {
   agentTaskConnections, agentTaskMaxDurationMs, agentTaskPrompt, DEFAULT_AGENT_TASK_MAX_DURATION_MS, createAgentTaskRuntime, createClaudeAgentTaskRuntime, createLookupSessionFactory,
   type AgentTaskRuntime, type AgentTaskToolLimits, type LookupSessionFactory,
@@ -27,7 +27,7 @@ import {
   type GrantLocalRepo, type RunGrant,
 } from "@pi-lead-child/protocol";
 import {
-  agentTaskRuntimeChoice, createDefaultRuntimeRegistry, LOCAL_RUNTIME_ID, pickAgentTaskRuntime, runtimeProfileHash, runtimeProfileOf, typedFailure,
+  AgentTaskRuntimeUnavailableError, agentTaskRuntimeChoice, createDefaultRuntimeRegistry, LOCAL_RUNTIME_ID, pickAgentTaskRuntime, runtimeProfileHash, runtimeProfileOf, typedFailure,
   type AgentTaskRuntimeChoice, type RuntimeEnv, type RuntimeRegistry,
 } from "@pi-lead-child/runtime";
 import {
@@ -428,10 +428,23 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
       throw new Error(`agent task request is invalid: ${first ? `${(first as { instancePath?: string }).instancePath || "/"} ${first.message}` : "?"}`);
     }
     // 先选 runtime，再写库：用户停用的跳过；都停用了就在这里明确失败，不建工单，也不悄悄落到停用的那个（工单 #464）。
-    // 代查的缺省仍是进程内的 pi 会话；它被停用时才用 Claude Code（sonnet，medium）（工单 #501：不改缺省）。
-    const choice = pickAgentTaskRuntime({
-      ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}),
-    }, options.env);
+    // 用户定了缺省执行者（设置 → 执行器）就用它（工单 #735）；没定时缺省仍是进程内的 pi 会话，它被停用时才用 Claude Code
+    // （sonnet，medium）（工单 #501）。一个允许的都没有时报一条要用户处理的故障（reportNoAllowedAgent）。
+    let choice: AgentTaskRuntimeChoice;
+    try {
+      choice = pickAgentTaskRuntime({
+        ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}),
+      }, options.env);
+    } catch (error) {
+      if (error instanceof AgentTaskRuntimeUnavailableError) {
+        try {
+          reportNoAllowedAgent(db, { entry: "channel_task", reason: error.reasons.join(" "), subject: INTENT_WORDS[request.intent] });
+        } catch (reportError) {
+          log(`[agent-task] the missing model was not reported: ${String(reportError)}`);
+        }
+      }
+      throw error;
+    }
     const runtime = buildRuntime(request.intent, choice);
     const timeoutMs = timeoutOf(request.intent);
     const bound = request.bound ?? DEFAULT_INTENT_GRANT_BOUNDS[request.intent];
@@ -446,6 +459,7 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
       `权限清单：${labels.length ? labels.join("；") : "空"}。`,
       ...(dropped.length ? [`超出上限、没有给的：${dropped.join("；")}。`] : []),
       "对方的原话在通道卡上。结果由派单器交回发起方；这张工单跟着子 agent 结束。",
+      ...(choice.skipped ? [`${choice.skipped}这次改用 ${choice.runtime}${choice.model ? ` 的 ${choice.model}` : ""}。`] : []),
     ].join("\n");
     const { itemId, runId } = db.transaction(() => {
       const itemId = createItem(db, { title: agentTaskTitle(request), brief, createdBy: "system", purpose: "lookup", priority: "normal" });
@@ -466,6 +480,13 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
           grant: labels, dropped, timeoutMs,
         },
       });
+      // 用户定的缺省执行者没用上（被停用的执行器或模型家族挡住）：记在工单上，不悄悄换（工单 #735）。
+      if (choice.skipped) {
+        addActivity(db, {
+          itemId, runId, actor: "system", kind: "decision",
+          payload: { decision: "agent_default_skipped", role: "executor", runtime: choice.runtime, model: choice.model, message: choice.skipped },
+        });
+      }
       return { itemId, runId };
     }).immediate();
     keepRequest(itemId, request);

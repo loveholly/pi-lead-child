@@ -201,6 +201,8 @@ describe("the rule-change flag in the catalog", () => {
       "runtime.disable", "runtime.enable",
       // 停用的模型家族（工单 #647）：和执行器的开关同一页的选项，决定执行者和核查员能用哪家模型。
       "model_family.disable", "model_family.enable",
+      // 缺省执行者和核查员（工单 #735）：同一页的选项，决定不点名时用哪个执行器和模型。外部的一轮里改不了。
+      "agent_default.set", "agent_default.clear",
       "channel_policy.update", "channel_policy.tighten", "reply_style.update",
       // 交接说明（2026-10-30，自动代你处理方案 B）：设置页的选项；接受页边批注的建议也是改交接说明（issue 08）。
       "channel_handbook.update", "channel_handbook.tighten", "channel_handbook.accept_suggestion",

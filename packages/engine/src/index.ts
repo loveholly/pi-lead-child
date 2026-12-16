@@ -10,6 +10,7 @@ export * from "./coordinator/delegated-review.js";
 export * from "./coordinator/dispatch.js";
 export * from "./coordinator/run-choice.js";
 export * from "./coordinator/reviewer-choice.js";
+export * from "./coordinator/agent-choice-failure.js";
 export * from "./coordinator/change-reviewer.js";
 export * from "./coordinator/interventions.js";
 export * from "./coordinator/outbound-questions.js";

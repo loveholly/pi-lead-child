@@ -235,6 +235,7 @@ export function createAgentTaskRuntime(options: {
             replyStyle: options.replyStyle ?? "", maxDurationMinutes: Math.round(maxDurationMs / 60_000),
           }),
           tools,
+          ...(request.model ? { model: request.model } : {}),
         });
         session = created.session;
         model = created.model;

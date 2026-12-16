@@ -20,8 +20,10 @@
 // 谁停用的、为什么记在 config.json 的 runtimes.disabledBy（core 的 RuntimeDisabledBy）。线上的 RuntimeSettingsDto 不加字段：
 // 它是严格的契约，加字段旧客户端会失败。界面显示「Lead 停用：原因」留给后续的界面工单。
 import {
-  DISABLED_MODEL_FAMILIES_ENV, DISABLED_RUNTIMES_ENV, defaultReviewRuntime, disabledModelFamilies, disabledRuntimes,
-  isModelFamilyId, isRuntimeId, modelFamilies, modelFamilyLabel, runtimeAdapters, runtimeDisplayName,
+  DISABLED_MODEL_FAMILIES_ENV, DISABLED_RUNTIMES_ENV, agentDefault, agentDefaultBlock, agentDefaultEnvName, defaultReviewRuntime,
+  describeAgentDefault, disabledModelFamilies, disabledRuntimes, formatAgentDefault, isModelFamilyId, isRuntimeId, modelFamilies,
+  modelFamilyLabel, parseAgentDefault, resolveRuntimeModel, runtimeAdapters, runtimeDisplayName,
+  type AgentDefault, type AgentDefaultRole,
 } from "@pi-lead-child/runtime";
 import {
   loadPlcConfig, writePlcConfig, type RuntimeDisabledBy, type RuntimeId, type RuntimeSwitchBy,
@@ -31,7 +33,10 @@ import {
   KERNEL_RUNTIME_IDS, type KernelRuntimeId, type RuntimeSettingsDto, type RuntimeSettingsRequest,
 } from "@pi-lead-child/protocol";
 import type { RuntimeSettingsService } from "@pi-lead-child/gateway";
-import type { ModelFamilyEntry, ModelFamilySwitchRequest } from "@pi-lead-child/engine";
+import type { AgentDefaultEntry, AgentDefaultRequest, ModelFamilyEntry, ModelFamilySwitchRequest } from "@pi-lead-child/engine";
+
+const AGENT_DEFAULT_ROLES: readonly AgentDefaultRole[] = ["executor", "reviewer"];
+const ROLE_WORDS: Record<AgentDefaultRole, string> = { executor: "缺省执行者", reviewer: "缺省核查员" };
 
 export interface RuntimeSettingsOptions {
   dataDir: string;
@@ -61,6 +66,7 @@ export class RuntimeSettings implements RuntimeSettingsService {
   private readonly env: Record<string, string | undefined>;
   private readonly before: string | undefined;
   private readonly familiesBefore: string | undefined;
+  private readonly defaultsBefore: Record<AgentDefaultRole, string | undefined>;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: RuntimeSettingsOptions) {
@@ -71,6 +77,94 @@ export class RuntimeSettings implements RuntimeSettingsService {
     if (configured) this.apply(configured);
     const families = this.configuredFamilies();
     if (families) this.applyFamilies(families);
+    this.defaultsBefore = { executor: this.env[agentDefaultEnvName("executor")], reviewer: this.env[agentDefaultEnvName("reviewer")] };
+    const defaults = this.configuredDefaults();
+    if (defaults) for (const role of AGENT_DEFAULT_ROLES) this.applyDefault(role, defaults[role]);
+  }
+
+  // config.json 的 runtimes.defaults（工单 #735）。和停用名单一样：没有这一项时不碰环境变量（手设的照样生效）。
+  private configuredDefaults(): Record<AgentDefaultRole, AgentDefault | null> | null {
+    let defaults: unknown;
+    try {
+      defaults = loadPlcConfig(this.options.dataDir).runtimes?.defaults;
+    } catch {
+      return null;
+    }
+    if (typeof defaults !== "object" || defaults === null) return null;
+    const record = defaults as Record<string, unknown>;
+    return { executor: parseAgentDefault(record.executor), reviewer: parseAgentDefault(record.reviewer) };
+  }
+
+  private applyDefault(role: AgentDefaultRole, value: AgentDefault | null): void {
+    if (value) this.env[agentDefaultEnvName(role)] = formatAgentDefault(value);
+    else delete this.env[agentDefaultEnvName(role)];
+  }
+
+  // 每个角色的缺省：定了什么、现在能不能用、谁定的。设置操作（engine 的 ui-actions catalog.ts 的 agent_default）读它。
+  agentDefaults(): AgentDefaultEntry[] {
+    let who: Record<string, RuntimeDisabledBy> = {};
+    try {
+      who = loadPlcConfig(this.options.dataDir).runtimes?.defaultsBy ?? {};
+    } catch {
+      // 读不出时不写谁定的。
+    }
+    return AGENT_DEFAULT_ROLES.map((role) => {
+      const value = agentDefault(role, this.env);
+      return { role, value, blocked: value ? agentDefaultBlock(value, this.env) : null, setBy: value ? who[role] ?? null : null };
+    });
+  }
+
+  // 定或者清掉一个角色的缺省。和别的开关同一个队列。runtime 要是登记的，模型要是这个 runtime 认的；
+  // 被停用的执行器或模型家族挡住的不让定（定了也用不上），写明原因。
+  updateAgentDefault(request: AgentDefaultRequest, by: RuntimeSwitchBy = { actor: "user" }): Promise<AgentDefaultEntry[]> {
+    const next = this.queue.then(() => {
+      if (!AGENT_DEFAULT_ROLES.includes(request.role)) throw new RuntimeSwitchRefused(`没有这个角色：${String(request.role)}`);
+      const word = ROLE_WORDS[request.role];
+      if (by.actor === "lead" && !by.reason.trim()) throw new RuntimeSwitchRefused(`Lead 改${word}要写原因。`);
+      let value: AgentDefault | null = null;
+      if (request.value) {
+        const runtime = request.value.runtime?.trim();
+        if (!isRuntimeId(runtime)) {
+          throw new RuntimeSwitchRefused(`没有这个执行器：${String(request.value.runtime)}（可选：${runtimeAdapters().map((adapter) => adapter.id).join("、")}）`);
+        }
+        const parsed = parseAgentDefault({ runtime, model: request.value.model ?? null, effort: request.value.effort ?? null });
+        if (!parsed) throw new RuntimeSwitchRefused(`${word}写得不对：model 和 effort 是不超过 200 个字的一行字。`);
+        if (parsed.model) {
+          try {
+            resolveRuntimeModel(parsed.runtime, parsed.model);
+          } catch (error) {
+            throw new RuntimeSwitchRefused(`${runtimeDisplayName(parsed.runtime)} 用不了模型 ${parsed.model}：${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        const blocked = agentDefaultBlock(parsed, this.env);
+        if (blocked) throw new RuntimeSwitchRefused(`不能把${word}定成 ${describeAgentDefault(parsed)}：${blocked}`);
+        value = parsed;
+      }
+      const file = loadPlcConfig(this.options.dataDir);
+      const runtimes = file.runtimes ?? {};
+      const defaults = { ...runtimes.defaults };
+      const who: Record<string, RuntimeDisabledBy> = { ...runtimes.defaultsBy };
+      if (value) {
+        defaults[request.role] = { runtime: value.runtime, model: value.model, effort: value.effort };
+        who[request.role] = { by: by.actor, reason: by.actor === "lead" ? by.reason.trim() : null, at: new Date().toISOString() };
+      } else {
+        delete defaults[request.role];
+        delete who[request.role];
+      }
+      const { defaults: _defaults, defaultsBy: _who, ...rest } = runtimes;
+      writePlcConfig({
+        ...file,
+        runtimes: { ...rest, defaults, ...(Object.keys(who).length ? { defaultsBy: who } : {}) },
+      }, this.options.dataDir);
+      this.applyDefault(request.role, value);
+      this.options.log?.(`runtime settings: default ${request.role} ${value ? `set to ${formatAgentDefault(value)}` : "cleared"} by ${by.actor}`
+        + `${by.actor === "lead" ? ` (${by.reason.trim()})` : ""}`);
+      this.options.publish?.(RUNTIME_SETTINGS_RESOURCE);
+      this.options.onChange?.();
+      return this.agentDefaults();
+    });
+    this.queue = next.catch(() => undefined);
+    return next;
   }
 
   // config.json 的 runtimes.disabledModelFamilies（工单 #647）。和 runtimes.disabled 一样：没有这一项时不碰环境变量。
@@ -282,5 +376,10 @@ export class RuntimeSettings implements RuntimeSettingsService {
     else this.env[DISABLED_RUNTIMES_ENV] = this.before;
     if (this.familiesBefore === undefined) delete this.env[DISABLED_MODEL_FAMILIES_ENV];
     else this.env[DISABLED_MODEL_FAMILIES_ENV] = this.familiesBefore;
+    for (const role of AGENT_DEFAULT_ROLES) {
+      const before = this.defaultsBefore[role];
+      if (before === undefined) delete this.env[agentDefaultEnvName(role)];
+      else this.env[agentDefaultEnvName(role)] = before;
+    }
   }
 }

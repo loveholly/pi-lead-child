@@ -1,4 +1,5 @@
 // @pi-lead-child/runtime 的公开 API。其他包只能从这里引用本包。
+export * from "./agent-defaults.js";
 export * from "./child-skills.js";
 export * from "./claude.js";
 export * from "./codex.js";

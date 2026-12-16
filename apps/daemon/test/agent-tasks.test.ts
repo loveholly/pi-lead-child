@@ -282,6 +282,70 @@ describe("the agent task dispatcher picks its runtime", () => {
     expect(pi.calls).toEqual([]);
     expect(dispatcher.running()).toEqual([]);
   });
+  // 回归（工单 #735，2026-12-16）：通道派的 4 张评审代查跑在 pi 上，模型按便宜的后台模型选（magpie/gemini/gemini-3.8-flash、
+  // magpie/auto/gpt-6.1-terra）。用户要的是执行者 Claude Opus：派单器以前读不到它。现在先用用户定的缺省执行者。
+  describe("the user's default executor (ticket #735)", () => {
+    const DEFAULT_OPUS = JSON.stringify({ runtime: "claude", model: "opus", effort: "high" });
+
+    it("runs a channel review on the default executor with its model and effort, not on pi's cheap model", async () => {
+      const { f, claude, pi, dispatcher } = await dispatchOnce({ PLC_DEFAULT_EXECUTOR: DEFAULT_OPUS });
+      const dispatched = await dispatcher.dispatch(REQUEST);
+      await dispatcher.idle();
+      expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "claude", model: "opus", effort: "high", purpose: "lookup" });
+      expect(claude.started[0]).toMatchObject({ model: "opus", effort: "high" });
+      expect(pi.calls).toEqual([]);
+    });
+
+    it("hands a default pi model to the in-process session instead of the cheap background model", async () => {
+      const f = await fixture();
+      const asked: Array<string | null | undefined> = [];
+      const dispatcher = createAgentTaskDispatcher({
+        db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => "Leo",
+        env: { PLC_DEFAULT_EXECUTOR: JSON.stringify({ runtime: "pi", model: "vibeproxy/claude-opus-5-5" }) },
+        sessionFactory: async (request) => { asked.push(request.model); throw new Error("stop here"); },
+      });
+      cleanups.push(() => dispatcher.close());
+      const dispatched = await dispatcher.dispatch(REQUEST);
+      await dispatcher.idle();
+      expect(asked).toEqual(["vibeproxy/claude-opus-5-5"]);
+      expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "pi", model: "vibeproxy/claude-opus-5-5" });
+    });
+
+    it("never runs on a disabled family through the default: records why it took the next allowed one", async () => {
+      const { f, claude, dispatcher } = await dispatchOnce({
+        PLC_DEFAULT_EXECUTOR: JSON.stringify({ runtime: "pi", model: "magpie/auto/gpt-6.1-terra" }),
+        PLC_DISABLED_MODEL_FAMILIES: "gpt", PLC_DISABLED_RUNTIMES: "pi",
+      });
+      const dispatched = await dispatcher.dispatch(REQUEST);
+      await dispatcher.idle();
+      expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "claude", model: "sonnet" });
+      expect(claude.started).toHaveLength(1);
+      const skipped = f.db.prepare(
+        "SELECT payload FROM activities WHERE item_id=? AND json_extract(payload, '$.decision')='agent_default_skipped'",
+      ).get(dispatched.itemId) as { payload: string } | undefined;
+      expect(JSON.parse(skipped!.payload).message).toMatch(/缺省执行者是 Pi agent 的magpie\/auto\/gpt-6.1-terra.*现在不能用/);
+      expect(getItem(f.db, dispatched.itemId)?.brief).toContain("现在不能用");
+    });
+
+    it("reports a fault the user sees when no allowed candidate is left, and creates no ticket", async () => {
+      const { f, claude, pi, dispatcher } = await dispatchOnce({
+        PLC_DEFAULT_EXECUTOR: DEFAULT_OPUS, PLC_DISABLED_RUNTIMES: "pi", PLC_DISABLED_MODEL_FAMILIES: "claude",
+      });
+      const items = () => (f.db.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number }).n;
+      const before = items();
+      await expect(dispatcher.dispatch(REQUEST)).rejects.toThrow(/没有可用的 runtime 能跑代查/);
+      await expect(dispatcher.dispatch(REQUEST)).rejects.toThrow(/没有可用的 runtime 能跑代查/);
+      expect(items()).toBe(before);
+      expect(claude.started).toEqual([]);
+      expect(pi.calls).toEqual([]);
+      const faults = listInbox(f.db).filter((row) => JSON.parse(row.payload ?? "{}").kind === "no_allowed_agent");
+      expect(faults).toHaveLength(1);
+      expect(faults[0]).toMatchObject({ severity: "blocker" });
+      expect(faults[0]!.summary).toMatch(/没有允许的执行者和模型/);
+      expect(JSON.parse(faults[0]!.payload ?? "{}")).toMatchObject({ needsUser: true, wakeLead: true });
+    });
+  });
+
   // 回归（工单 #716，2026-12-16）：Lead 用 stop_run 停下在 pi 上跑的代查，想换 Claude Code 重跑。旧代码：派单器一停就把工单收进
   // cancelled，结果按「被停掉了」交回通道卡；recover_ticket_run 再排一个派发请求，挂在已取消的工单上，永远不会开始。
   // 现在：外面停下的工单先留着，recover_ticket_run 经派单器在同一张工单上开新的 Run，结果按新的 Run 交回，工单 done。
