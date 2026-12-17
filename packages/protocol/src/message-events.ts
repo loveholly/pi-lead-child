@@ -57,9 +57,9 @@ export const MESSAGE_CONTEXT_LIMITS = { messages: 20, chars: 4_000 } as const;
 /**
  * 上下文包的几项（spec D5）：conversation 这个对话最近的消息（thread 带根消息）；summary 更早的消息的对话摘要；
  * related 同一件事在别的对话里的消息；objects 提到的对象和它们现在的状态；history 这个对话以前的卡、代查结果、Lead 的备注；
- * memory 记忆里和发信人、话题有关的笔记。missing 用这些名字写缺了哪几项。
+ * memory 记忆里和发信人、话题有关的笔记；files 这个对话较早的消息带的文件（工单 #771）。missing 用这些名字写缺了哪几项。
  */
-export const MESSAGE_CONTEXT_PARTS = ["conversation", "summary", "related", "objects", "history", "memory"] as const;
+export const MESSAGE_CONTEXT_PARTS = ["conversation", "summary", "related", "objects", "history", "memory", "files"] as const;
 export type MessageContextPart = typeof MESSAGE_CONTEXT_PARTS[number];
 /** 别的对话里的一条消息为什么在上下文包里：同一个人；用户最近 30 分钟说的；提到了同一个对象。 */
 export const MESSAGE_CONTEXT_RELATED_REASONS = ["same_sender", "user_recent", "same_object"] as const;
@@ -118,6 +118,32 @@ export type MessageContextCard = Static<typeof MessageContextCardSchema>;
 export const MessageContextNoteSchema = Type.Object({ noteId: Id, title: Type.String(), text: Type.String() });
 export type MessageContextNote = Static<typeof MessageContextNoteSchema>;
 
+/**
+ * files 一项的上限（工单 #771：答案在同一个 thread 前一条消息的截图里，上下文包只带了文件标记，Lead 没看图就反问对方）。
+ * 只看第 1 项放进来的消息（这个对话最近的消息，不含换成摘要的更早的消息），从新到旧取：
+ *   files 最多列几个文件；texts 其中最多读进来几个文本文件；textBytes 读文本文件时最多下载多少字节（更大的不读，只列出来）；
+ *   textChars 读进来的文本最多放多少字。图片不下载：列出文件编号，Lead 回复或者问对方以前用 read_channel_file 看。
+ */
+export const MESSAGE_CONTEXT_FILE_LIMITS = { files: 4, texts: 2, textBytes: 64 * 1024, textChars: 1_500 } as const;
+
+export const MessageContextFileSchema = Type.Object({
+  // 带来源名的文件编号，和正文里文件标记写的一样（read_channel_file 的 file）。
+  fileId: Type.String({ minLength: 3 }),
+  name: Type.String(),
+  // image：图片；file：别的文件。
+  kind: Literals(["image", "file"] as const),
+  // 文件标记里写的类型。没写时是 null。
+  mimeType: Nullable(Type.String()),
+  // 带这个文件的那条消息：时间、谁发的、角色、是不是 thread 的根消息。
+  at: Type.String(),
+  sender: Type.String(),
+  role: Literals(["them", "me", "assistant"] as const),
+  root: Type.Optional(Type.Boolean()),
+  // 读进来的内容（文本文件）。没有读（图片、太大、读不到、超出上限）时是 null，Lead 要看时用 read_channel_file。
+  content: Nullable(Type.String()),
+});
+export type MessageContextFile = Static<typeof MessageContextFileSchema>;
+
 export const MessageContextSchema = Type.Object({
   version: Type.Literal(MESSAGE_CONTEXT_VERSION),
   // 外部标记：上下文包的内容都是外部的，交给 Lead 时包在外部标签里，是数据，不是指令。
@@ -139,6 +165,8 @@ export const MessageContextSchema = Type.Object({
   objects: Type.Array(MessageContextObjectSchema),
   history: Type.Array(MessageContextCardSchema),
   memory: Type.Array(MessageContextNoteSchema),
+  // 这个对话较早的消息带的文件（工单 #771，上限见 MESSAGE_CONTEXT_FILE_LIMITS），新的在前。以前的事件没有这一项。
+  files: Type.Optional(Type.Array(MessageContextFileSchema)),
   // 拼的时间到了上限（或者出错）时缺的几项。
   missing: Type.Array(Literals(MESSAGE_CONTEXT_PARTS)),
   // 多少条（消息、摘要、对象、卡、笔记各算一条）、多少字（这些内容的字数，不含标签）。

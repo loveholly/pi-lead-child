@@ -13,13 +13,16 @@
 //   4. 这个对话以前的卡：开头的那条消息、结局、发出去的回复、Lead 的决定和备注、代查（子 agent 工单）的结果。
 //   5. 记忆里和发信人、话题有关的笔记：这个对话的事实笔记；按话题（提到的对象、原话里的英文词）和按发信人分开查全文，
 //      再合并；加上 daemon 给的语义召回（recallNotes，只给原话）。常驻的画像和偏好不放：Lead 本来就有。
+//   6. 这个对话较早的消息带的文件（工单 #771：答案在同一个 thread 前一条消息的截图里，上下文包只带了文件标记，
+//      Lead 只看了这条消息的图，就反问对方在哪个仓库）。只看第 1 项放进来的消息，从新到旧取，上限见 MESSAGE_CONTEXT_FILE_LIMITS：
+//      文本文件读进来（readFile，和要等的几项一起和上限赛跑）；图片不下载，列出文件编号，交给 Lead 时写明回复或者问对方以前先看。
 // 消息改了（编辑并进排着的消息事件，或者拼的时候又改了）：按改后的话同步重拼和话有关的几项（repackForText）。
 // 拼的时间有上限（timeoutMs）：要等的几项（对话摘要、对象的状态、召回）和上限赛跑，到了上限先交给 Lead，missing 写明缺了
 // 哪几项；对话摘要在后台接着写完、存进缓存，下一次用。读库的几项是同步的，出错时也记成缺了。buildContextPack 不抛错。
 // 内容都是外部的：交给 Lead 时每一段都包在外部标签里（lead 的 envelope.ts）。这个文件不写任何具体来源的名字。
 import {
-  CHANNEL_EVENT_KINDS, MESSAGE_CONTEXT_LIMITS, MESSAGE_CONTEXT_PARTS, MESSAGE_CONTEXT_VERSION,
-  type MessageContext, type MessageContextCard, type MessageContextMessage, type MessageContextNote, type MessageContextObject,
+  CHANNEL_EVENT_KINDS, MESSAGE_CONTEXT_FILE_LIMITS, MESSAGE_CONTEXT_LIMITS, MESSAGE_CONTEXT_PARTS, MESSAGE_CONTEXT_VERSION,
+  type MessageContext, type MessageContextCard, type MessageContextFile, type MessageContextMessage, type MessageContextNote, type MessageContextObject,
   type MessageContextObjectKind, type MessageContextPart, type MessageContextRelated, type MessageContextRelatedReason,
 } from "@pi-lead-child/protocol";
 import {
@@ -86,6 +89,9 @@ export interface ContextPackOptions {
   timeoutMs?: number;
 }
 
+/** 按文件编号取消息附带的一个文件（hub 的 readFile，和 Lead 的 read_channel_file 同一个）。超过 maxBytes 时抛错。内容是不可信的外部资料。 */
+export type ContextPackReadFile = (fileId: string, maxBytes: number) => Promise<{ name: string; mimeType: string; size: number; data: Uint8Array }>;
+
 export interface ContextPackDeps extends ContextPackOptions {
   db: Db;
   now: () => Date;
@@ -97,6 +103,8 @@ export interface ContextPackDeps extends ContextPackOptions {
   describeCard: (card: ChannelCard) => string;
   // 在后台接着做的事（对话摘要写完存缓存）：hub 的 later，idle() 等它。
   later: (work: () => Promise<unknown>, what: string) => void;
+  // 第 6 项读文本文件用。不给时文件只列出来，不读。
+  readFile?: ContextPackReadFile;
 }
 
 /** 一条消息事件要的上下文包：来源、对话、这条消息（入站事件）、发信人、卡、道。 */
@@ -233,6 +241,9 @@ async function packWithin(deps: ContextPackDeps, input: ContextPackInput, clock:
     .then((status) => { if (!clock.isClosed() && status?.trim()) statuses.set(index, clip(oneLine(status), STATUS_MAX)); })
     .catch((error: unknown) => { deps.log(`[channels] status of ${object.kind} ${object.ref} not found: ${errorText(error)}`); })) : [];
   const statusesDone = within(Promise.all(asked));
+  // 6. 较早的消息带的文件：按第 1 项会原样放进来的消息找（fitConversation 和下面的 packConversation 分得一样），文本文件读进来。
+  const files = safely("files", [] as MessageContextFile[], () => conversationFiles(fitConversation(all).kept));
+  const readsDone = within(readTextFiles(deps, input, files, clock.isClosed));
   // 语义召回按话题问：只给原话。发信人的名字另外按全文查（storedNotes），加在查询里会让全文搜索要求两样都有。
   const recallDone = deps.recallNotes && text.trim()
     ? within(deps.recallNotes(clip(oneLine(text), RECALL_QUERY_MAX), { signal: clock.signal, limit: MEMORY_MAX }))
@@ -250,6 +261,8 @@ async function packWithin(deps: ContextPackDeps, input: ContextPackInput, clock:
     return summary === LATE ? null : summary;
   });
   if ((await statusesDone) === LATE) missing.add("objects");
+  // 读文件到了上限：没读完的照样列着（content 是 null），Lead 用 read_channel_file 看。
+  if ((await readsDone) === LATE) missing.add("files");
   const recalled = await recallDone;
   if (recalled === LATE) missing.add("memory");
   for (const [index, status] of statuses) objects[index]!.status = status;
@@ -266,6 +279,7 @@ async function packWithin(deps: ContextPackDeps, input: ContextPackInput, clock:
     objects,
     history,
     memory,
+    ...(files.length ? { files } : {}),
     missing: MESSAGE_CONTEXT_PARTS.filter((part) => missing.has(part)),
     size: { items: 0, chars: 0 },
   };
@@ -278,7 +292,7 @@ async function packWithin(deps: ContextPackDeps, input: ContextPackInput, clock:
 export function contextParts(context: MessageContext): Record<MessageContextPart, number> {
   return {
     conversation: context.conversation.messages.length, summary: context.conversation.summary ? 1 : 0, related: context.related.length,
-    objects: context.objects.length, history: context.history.length, memory: context.memory.length,
+    objects: context.objects.length, history: context.history.length, memory: context.memory.length, files: context.files?.length ?? 0,
   };
 }
 
@@ -342,6 +356,7 @@ function contextChars(context: MessageContext): number {
     ...context.objects.map((object) => `${object.ref}${object.status ?? ""}`),
     ...context.history.flatMap((card) => [card.excerpt, ...card.notes]),
     ...context.memory.map((note) => `${note.title}${note.text}`),
+    ...(context.files ?? []).map((file) => `${file.name}${file.content ?? ""}`),
   ];
   return texts.reduce((sum, value) => sum + value.length, 0);
 }
@@ -439,11 +454,11 @@ function conversationMessages(db: Db, input: ContextPackInput, messageId: string
   const replies = threads.latest;
   return ordered.flatMap((message) => {
     const own: MessageContextMessage = {
-      at: message.at, role: message.role, sender: message.sender, text: clip(message.text, MESSAGE_TEXT_MAX), ...(message.root ? { root: true } : {}),
+      at: message.at, role: message.role, sender: message.sender, text: clipKeepingFiles(message.text), ...(message.root ? { root: true } : {}),
     };
     const reply = message.ref ? replies.get(message.ref) : undefined;
     return reply
-      ? [own, { at: reply.at, role: reply.role, sender: reply.sender, text: clip(reply.text, MESSAGE_TEXT_MAX), thread: true }]
+      ? [own, { at: reply.at, role: reply.role, sender: reply.sender, text: clipKeepingFiles(reply.text), thread: true }]
       : [own];
   });
 }
@@ -761,6 +776,95 @@ function memoryNotes(
     notes.push({ noteId: note.id, title: clip(oneLine(note.title), 120), text: clip(oneLine(note.content), MEMORY_TEXT_MAX) });
   }
   return notes;
+}
+
+// ── 6. 较早的消息带的文件（工单 #771）──────────────────────────────────────────────────
+
+// 正文里一个文件一行标记（来源插件写的，Lead 的 read_channel_file 按同一个文件编号取）：
+//   图片：「[图片 a.png，文件编号 <来源名>:<编号>]」
+//   文件：「[文件 report.txt，text/plain，文件编号 <来源名>:<编号>]」（类型可能没有）
+// 没有文件编号的标记（外链图片、看不到的文件）取不到，不算。只按格式认，不看来源名。
+const FILE_MARKER = /^\[(图片|文件) (.+)，文件编号 ([a-z][a-z0-9_-]*:[A-Za-z0-9]{1,60})\]$/u;
+const MIME_SUFFIX = /，([a-z0-9][a-z0-9.+-]*\/[A-Za-z0-9][A-Za-z0-9.+_-]*)$/u;
+
+/** 一条消息正文里的文件标记，按出现的顺序。 */
+export function fileMarkersIn(text: string): Array<{ fileId: string; name: string; kind: "image" | "file"; mimeType: string | null }> {
+  return text.split("\n").flatMap((line) => {
+    const match = FILE_MARKER.exec(line.trim());
+    if (!match) return [];
+    const head = match[2]!;
+    const mime = match[1] === "文件" ? MIME_SUFFIX.exec(head) : null;
+    return [{
+      fileId: match[3]!, name: (mime ? head.slice(0, mime.index) : head).trim(),
+      kind: match[1] === "图片" ? "image" as const : "file" as const, mimeType: mime ? mime[1]! : null,
+    }];
+  });
+}
+
+/**
+ * 第 6 项要列的文件（决策边界）：messages 是第 1 项原样放进来的消息（从旧到新，根消息在前）。从最新的消息往前取，
+ * 根消息最后看（它最早）；同一个文件只列一次；最多 limits.files 个。content 先是 null，文本文件由 readTextFiles 读进来。
+ */
+export function conversationFiles(
+  messages: readonly MessageContextMessage[], limits: { files: number } = MESSAGE_CONTEXT_FILE_LIMITS,
+): MessageContextFile[] {
+  const order = [...messages.filter((message) => !message.root).reverse(), ...messages.filter((message) => message.root)];
+  const files: MessageContextFile[] = [];
+  for (const message of order) {
+    for (const marker of fileMarkersIn(message.text)) {
+      if (files.length >= limits.files) return files;
+      if (files.some((file) => file.fileId === marker.fileId)) continue;
+      files.push({
+        ...marker, at: message.at, sender: message.sender, role: message.role, ...(message.root ? { root: true } : {}), content: null,
+      });
+    }
+  }
+  return files;
+}
+
+const TEXT_TYPES = new Set(["application/json", "application/xml", "application/x-yaml", "application/yaml"]);
+const TEXT_EXTENSIONS = /\.(txt|md|log|csv|tsv|json|ya?ml|xml|diff|patch|sql|ini|toml)$/iu;
+const isTextType = (type: string) => {
+  const bare = type.split(";")[0]!.trim().toLowerCase();
+  return bare.startsWith("text/") || TEXT_TYPES.has(bare);
+};
+// 标记上看像文本文件：写了文本的类型，或者没写类型、名字是文本的扩展名。
+const looksLikeText = (file: MessageContextFile) => file.kind === "file" && (file.mimeType ? isTextType(file.mimeType) : TEXT_EXTENSIONS.test(file.name));
+
+/**
+ * 把第 6 项里的文本文件读进来：最多 MESSAGE_CONTEXT_FILE_LIMITS.texts 个，每个最多下载 textBytes 字节（更大的来源会拒绝，
+ * 只列着），放进来最多 textChars 字。读不到的照样列着（content 是 null）。图片不下载。在 files 上原地写 content；
+ * 上下文包定了以后（isClosed）回来的不再写。
+ */
+async function readTextFiles(
+  deps: ContextPackDeps, input: ContextPackInput, files: MessageContextFile[], isClosed: () => boolean,
+): Promise<void> {
+  const readFile = deps.readFile;
+  if (!readFile) return;
+  const texts = files.filter(looksLikeText).slice(0, MESSAGE_CONTEXT_FILE_LIMITS.texts);
+  await Promise.all(texts.map(async (file) => {
+    try {
+      const read = await readFile(file.fileId, MESSAGE_CONTEXT_FILE_LIMITS.textBytes);
+      if (isClosed()) return;
+      if (!isTextType(read.mimeType) && !TEXT_EXTENSIONS.test(read.name)) return;
+      const words = new TextDecoder().decode(read.data);
+      const max = MESSAGE_CONTEXT_FILE_LIMITS.textChars;
+      file.content = words.length > max ? `${words.slice(0, max)}\n（后面还有 ${words.length - max} 个字，没有放进来）` : words;
+    } catch (error) {
+      deps.log(`[channels] context pack for event #${input.event.seq}: file ${file.fileId} not read: ${errorText(error)}`);
+    }
+  }));
+}
+
+// 第 1 项每条消息最多 MESSAGE_TEXT_MAX 字；截掉时文件标记留着（接在截掉的话后面），第 6 项和 Lead 都还认得出文件。
+function clipKeepingFiles(text: string): string {
+  if (text.length <= MESSAGE_TEXT_MAX) return text;
+  const lines = text.split("\n");
+  const markers = lines.filter((line) => FILE_MARKER.test(line.trim()));
+  if (!markers.length) return clip(text, MESSAGE_TEXT_MAX);
+  const words = lines.filter((line) => !FILE_MARKER.test(line.trim())).join("\n");
+  const tail = markers.join("\n");
+  return `${clip(words, Math.max(MESSAGE_TEXT_MAX - tail.length - 1, 1))}\n${tail}`;
 }
 
 // ── 小工具 ───────────────────────────────────────────────────────────────────────────

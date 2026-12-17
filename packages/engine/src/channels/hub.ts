@@ -1808,6 +1808,8 @@ export class ChannelHub {
       repos: () => this.candidates(),
       describeCard: (described) => this.describeCard(described),
       later: (work, what) => this.later(work, what),
+      // 第 6 项（较早的消息带的文件，工单 #771）读文本文件：和 Lead 的 read_channel_file 同一个取法。
+      readFile: (fileId, maxBytes) => this.readFile(fileId, maxBytes),
     };
   }
 

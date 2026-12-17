@@ -11,7 +11,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import { getChannelLane, getOpenChannelCard, listEvents, openDb, saveNote, type Db, type EventRecord } from "@pi-lead-child/store";
-import { ChannelHub, ChannelRegistry, createSlackChannelAdapter, type ChannelHubOptions, type SmartModel } from "../src/index.js";
+import {
+  ChannelHub, ChannelRegistry, conversationFiles, createSlackChannelAdapter, fileMarkersIn, type ChannelHubOptions, type SmartModel,
+} from "../src/index.js";
 import { cardIdOf, FakeAgentTaskDispatcher, FakeSlack, scriptedSmartModel } from "../testing/index.js";
 
 const CONTEXT_EVENT = "message.context_packed";
@@ -450,5 +452,120 @@ describe("a DM where the replies are in threads (2026-11-02)", () => {
     const messages = contextOf(latestMessageEvent())!.conversation.messages as Array<Record<string, unknown>>;
     expect(messages.filter((message) => message.root).map((message) => message.text))
       .toEqual(Array.from({ length: 10 }, (_, index) => `root ${index + 3}`));
+  });
+});
+
+// 工单 #771（2026-12-17 的事，人名、仓库名和文字都换过）：Ethan 在一个 thread 里先发「我在这个分支上试过了」，附一张截图，
+// 仓库名只在截图的标题栏里；几分钟后他 @用户，这条只有一张流程图。上下文包只带了前一条消息的文件标记，没有把文件交出来，
+// Lead 只看了流程图，就反问 Ethan 在哪个仓库。现在上下文包多一项 files：较早的消息带的文件，文本文件读进来，
+// 图片列出文件编号，交给 Lead 时写明回复或者问对方以前先看。
+describe("files in earlier messages of the same thread (ticket #771)", () => {
+  const PNG = Uint8Array.from(Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64",
+  ));
+  const filesOf = (event: EventRecord) => (contextOf(event)?.files ?? []) as Array<Record<string, unknown>>;
+
+  it("lists the screenshot from the message before a picture-only mention, so the answer in it can be read", async () => {
+    slack.scopes = [...slack.scopes, "files:read"];
+    const channels = hub();
+    const root = slack.mention("U0ETHAN", "构建加速的方案写好了，大家看看");
+    await deliver(channels, root);
+    const shot = slack.addFile("deploy-console.png", "image/png", PNG);
+    await deliver(channels, slack.mention("U0ETHAN", "我在 feature/faster-ci 上试过了", { thread: slack.messageOf(root).ts, files: [shot] }));
+    pass(8 * MINUTE);
+    const chart = slack.addFile("flow.png", "image/png", PNG);
+    await deliver(channels, slack.mention("U0ETHAN", "", { thread: slack.messageOf(root).ts, files: [chart] }));
+
+    const event = latestMessageEvent();
+    // 触发的消息本身只有流程图。
+    expect(event.payload.text).toContain(`文件编号 slack:${chart.id}`);
+    expect(event.payload.text).not.toContain(shot.id);
+    // 前一条消息的截图在上下文包里：文件编号、谁发的、什么时候；图片不下载（content 是 null），Lead 用 read_channel_file 看。
+    expect(filesOf(event)).toEqual([
+      expect.objectContaining({ fileId: `slack:${shot.id}`, name: "deploy-console.png", kind: "image", sender: "Ethan", role: "them", content: null }),
+    ]);
+    expect(slack.downloads).toEqual([]);
+    // 这张图按文件编号取得到（Lead 的 read_channel_file 走同一个 hub.readFile）。
+    const file = await channels.readFile(`slack:${shot.id}`, 1_000_000);
+    expect(Buffer.from(file.data).equals(Buffer.from(PNG))).toBe(true);
+    expect(packedEvents().at(-1)).toMatchObject({ payload: { parts: expect.objectContaining({ files: 1 }), missing: [] } });
+  });
+
+  it("reads a text file from an earlier message into the pack", async () => {
+    slack.scopes = [...slack.scopes, "files:read"];
+    const channels = hub();
+    const notes = slack.addFile("notes.txt", "text/plain", new TextEncoder().encode("仓库：acme/storefront\n分支：feature/faster-ci"));
+    await deliver(channels, slack.dm("U0ETHAN", "试的记录在这里", { files: [notes] }));
+    pass(8 * MINUTE);
+    const chart = slack.addFile("flow.png", "image/png", PNG);
+    await deliver(channels, slack.dm("U0ETHAN", "", { files: [chart], subtype: "file_share" }));
+
+    const files = filesOf(latestMessageEvent());
+    expect(files).toEqual([
+      expect.objectContaining({ fileId: `slack:${notes.id}`, kind: "file", mimeType: "text/plain", content: "仓库：acme/storefront\n分支：feature/faster-ci" }),
+    ]);
+  });
+});
+
+// files 一项的上限（决策边界）：从最新的消息往前取，根消息最后看；同一个文件只列一次；最多 4 个。
+describe("which earlier files go into the pack (ticket #771)", () => {
+  const at = "2026-12-17T08:00:00.000Z";
+  const message = (text: string, extra: { root?: boolean; sender?: string } = {}) => ({
+    at, role: "them" as const, sender: extra.sender ?? "Ethan", text, ...(extra.root ? { root: true } : {}),
+  });
+  const image = (id: string) => `[图片 ${id}.png，文件编号 slack:${id}]`;
+
+  it("reads both marker shapes and skips markers without a file number", () => {
+    expect(fileMarkersIn([
+      "看一下", image("F01"), "[文件 spec.pdf，application/pdf，文件编号 slack:F02]", "[文件 a，b.txt，文件编号 slack:F03]",
+      "[图片 卡片里的外链图片，不是 Slack 文件，没有文件编号：https://example.com/a.png]", "[文件 看不到：超出了工作区的存储上限]",
+    ].join("\n"))).toEqual([
+      { fileId: "slack:F01", name: "F01.png", kind: "image", mimeType: null },
+      { fileId: "slack:F02", name: "spec.pdf", kind: "file", mimeType: "application/pdf" },
+      { fileId: "slack:F03", name: "a，b.txt", kind: "file", mimeType: null },
+    ]);
+  });
+
+  it("takes the newest messages first, the root last, each file once, at most four", () => {
+    const files = conversationFiles([
+      message(`方案\n${image("F0ROOT")}`, { root: true }),
+      message(`第一条\n${image("F01")}`),
+      message(`第二条\n${image("F02")}\n${image("F03")}`),
+      message(`又发了一次\n${image("F01")}`, { sender: "Nina" }),
+      message(`最新的\n${image("F04")}`),
+    ]);
+    expect(files.map((file) => [file.fileId, file.sender])).toEqual([
+      ["slack:F04", "Ethan"], ["slack:F01", "Nina"], ["slack:F02", "Ethan"], ["slack:F03", "Ethan"],
+    ]);
+    expect(files.every((file) => file.content === null)).toBe(true);
+    expect(conversationFiles([message(image("F0ROOT"), { root: true }), message(image("F01"))]).map((file) => [file.fileId, file.root ?? false]))
+      .toEqual([["slack:F01", false], ["slack:F0ROOT", true]]);
+  });
+
+  it("keeps the file markers of a long message that is clipped", async () => {
+    const channels = hub();
+    const shot = slack.addFile("trace.png", "image/png", new Uint8Array([1]));
+    await deliver(channels, slack.dm("U0ETHAN", "日志：" + "x".repeat(3_000), { files: [shot] }));
+    pass(5 * MINUTE);
+    await deliver(channels, slack.dm("U0ETHAN", "看下上面那张图"));
+    const context = contextOf(latestMessageEvent())!;
+    expect(context.conversation.messages[0].text.length).toBeLessThanOrEqual(1_000);
+    expect(context.conversation.messages[0].text).toContain(`文件编号 slack:${shot.id}]`);
+    expect(context.files).toEqual([expect.objectContaining({ fileId: `slack:${shot.id}` })]);
+  });
+
+  it("reads at most two text files, skips one that is too large, and lists them all", async () => {
+    slack.scopes = [...slack.scopes, "files:read"];
+    const channels = hub();
+    const text = (name: string, words: string) => slack.addFile(name, "text/plain", new TextEncoder().encode(words));
+    const big = text("big.log", "y".repeat(70 * 1024));
+    const a = text("a.txt", "A");
+    const b = text("b.txt", "B");
+    const c = text("c.txt", "C");
+    await deliver(channels, slack.dm("U0ETHAN", "四个文件", { files: [c, b, a, big] }));
+    pass(5 * MINUTE);
+    await deliver(channels, slack.dm("U0ETHAN", "看下"));
+    const files = contextOf(latestMessageEvent())!.files as Array<{ name: string; content: string | null }>;
+    expect(files.map((file) => [file.name, file.content])).toEqual([["c.txt", "C"], ["b.txt", "B"], ["a.txt", null], ["big.log", null]]);
   });
 });
