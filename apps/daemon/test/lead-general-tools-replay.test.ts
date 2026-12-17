@@ -23,6 +23,10 @@ import { createLoopbackBinding, getChannelCard, listEvents, openDb, recordDecisi
 import { startDaemon } from "../src/server.js";
 import { fakePiLead, type FakeCall, type FakeReply } from "./fake-pi-session.js";
 
+// 子 agent 的假模型只放在进程内的 pi 会话里。代码评审和 approve 按核查员选 runtime（工单 #773），缺省是 Claude Code：
+// 把核查员定成 pi，评审才会用到这里的假模型，不去起真的 Claude Code。
+const AGENT_TASK_ENV = { PLC_DEFAULT_REVIEWER: JSON.stringify({ runtime: "pi" }) };
+
 type Step = Parameters<ReturnType<typeof fauxProvider>["setResponses"]>[0][number];
 
 let dir: string;
@@ -104,7 +108,7 @@ async function boot(slack: FakeSlack, options: {
       credentials: { credential: async (provider) => (provider === "slack" ? slack.credential : null) },
       audit: { rate: 0 },
     },
-    ...(options.subAgent ? { agentTasks: { sessionFactory: fauxFactory(options.subAgent) } } : {}),
+    ...(options.subAgent ? { agentTasks: { sessionFactory: fauxFactory(options.subAgent), env: AGENT_TASK_ENV } } : {}),
   });
   const owner = createLoopbackBinding(db, { name: "Mac 网页" });
   // Lead 的工具：和真的会话一样用 daemon 交来的依赖。turnId 为 null 是被事件叫醒的一轮（不是用户的一轮）。
