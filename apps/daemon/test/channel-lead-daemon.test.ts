@@ -16,6 +16,10 @@ import { createLoopbackBinding, getChannelCard, getItem, listEvents, openDb, rec
 import { startDaemon } from "../src/server.js";
 import { fakePiLead } from "./fake-pi-session.js";
 
+// 子 agent 的假模型只放在进程内的 pi 会话里。代码评审和 approve 按核查员选 runtime（工单 #773），缺省是 Claude Code：
+// 把核查员定成 pi，评审才会用到这里的假模型，不去起真的 Claude Code。
+const AGENT_TASK_ENV = { PLC_DEFAULT_REVIEWER: JSON.stringify({ runtime: "pi" }) };
+
 type Step = Parameters<ReturnType<typeof fauxProvider>["setResponses"]>[0][number];
 
 let dir: string;
@@ -106,7 +110,7 @@ describe("a channel request through Lead in the daemon (landing plan B)", () => 
         // 抽查（落地计划 D2）是随机的：这里关掉。
         audit: { rate: 0 },
       },
-      agentTasks: { sessionFactory: fauxFactory(reviewing()) },
+      agentTasks: { sessionFactory: fauxFactory(reviewing()), env: AGENT_TASK_ENV },
       connections: { fetch: gh.fetch, gh: { token: async () => FAKE_GH_TOKEN }, tickMs: 3_600_000 },
     });
     const owner = createLoopbackBinding(db, { name: "test-web" });

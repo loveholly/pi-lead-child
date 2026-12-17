@@ -312,6 +312,22 @@ describe("the agent task runtime", () => {
   });
 });
 
+// 工单 #773：代码评审和 approve 要判断力，会话工厂没收到点名的模型时不能用便宜的后台模型。runtime 在请求里写明 judgment。
+describe("the session an agent task asks for (ticket #773)", () => {
+  it("asks for judgment on a code review and an approve, and not on a knowledge or progress lookup", async () => {
+    const h = await hub();
+    const asked: Record<string, boolean | undefined> = {};
+    for (const intent of ["code_review", "approve", "knowledge", "progress"] as const) {
+      const { itemId, runId } = grantedRun(intent, intent === "code_review" || intent === "approve" ? { pullRequest: PR } : { repos: ["Acme/x"] });
+      const factory: LookupSessionFactory = async (request) => { asked[intent] = request.judgment; throw new Error("stop here"); };
+      const runtime = createAgentTaskRuntime({ intent, ownerName: "Leo", connections: agentTaskConnections(h, db), sessionFactory: factory });
+      const { exit } = await runToEnd(runtime, runId, itemId);
+      expect(exit).toMatchObject({ ok: false, errorCode: "agent_task_setup_failed" });
+    }
+    expect(asked).toEqual({ code_review: true, approve: true, knowledge: undefined, progress: undefined });
+  });
+});
+
 describe("checking the sources of a result against what the run read", () => {
   const grant = computeRunGrant({ repositoryConnection: "github",
     intent: "knowledge", scope: { repos: ["Acme/x"], connections: ["cdp"] }, resolveLocalRepo: () => null,

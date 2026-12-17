@@ -49,4 +49,11 @@ describe("the agent task's model with a disabled family", () => {
     expect(() => lookupModelSpec(LEAD, [priced(LEAD, 10, 40)], noGpt)).toThrow(LookupModelUnavailableError);
     expect(() => lookupModelSpec(LEAD, [priced(LEAD, 10, 40)], noGpt)).toThrow(/GPT/);
   });
+
+  // 工单 #773：要判断力的意图用 Lead 自己的模型；它属于停用的家族时取别家里最贵的，不取最便宜的。
+  it("takes the strongest model of another family for a review when Lead's own model is in a disabled family", () => {
+    expect(lookupModelSpec(LEAD, CATALOG, noGpt, "strong")).toBe("vibeproxy/claude-sonnet-5-5");
+    expect(lookupModelSpec(LEAD, CATALOG, noGpt)).toBe("vibeproxy/claude-haiku-5-5");
+    expect(lookupModelSpec("vibeproxy/claude-sonnet-5-5", CATALOG, noGpt, "strong")).toBe("vibeproxy/claude-sonnet-5-5");
+  });
 });

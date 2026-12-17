@@ -18,7 +18,7 @@
 // 被中断是 run.failed。回复写到输出上限时先让它接着做（AGENT_TASK_MAX_CONTINUATIONS）。结束以后 outcome() 给出核实过出处的
 // 结果（provenance.ts），派单器交回发起方。
 import type { TypedFailure } from "@pi-lead-child/core";
-import type { AgentTaskResult, GrantIntent } from "@pi-lead-child/protocol";
+import { intentNeedsJudgment, type AgentTaskResult, type GrantIntent } from "@pi-lead-child/protocol";
 import {
   AsyncEventQueue, classifyPiFailure, createPiEventMapper, LOCAL_RUNTIME_ID, RuntimeEventSequencer, typedFailure,
   type AgentRuntime, type RuntimeEvent, type RuntimeExit, type RuntimeHandle, type RuntimeProfile, type RuntimeStartRequest,
@@ -236,6 +236,8 @@ export function createAgentTaskRuntime(options: {
           }),
           tools,
           ...(request.model ? { model: request.model } : {}),
+          // 代码评审和 approve 没点名模型时不用便宜的后台模型（工单 #773）。
+          ...(intentNeedsJudgment(options.intent) ? { judgment: true } : {}),
         });
         session = created.session;
         model = created.model;

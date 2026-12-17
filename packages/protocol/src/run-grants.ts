@@ -58,6 +58,14 @@ export type GrantIntent = typeof GRANT_INTENTS[number];
 export const GrantIntentSchema = Literals(GRANT_INTENTS);
 
 /**
+ * 这个意图要不要判断力（工单 #773）。代码评审和 approve 要判断力，结论还会发到外面，所以通道派活时用核查员的模型；
+ * 咨询和查进度是只读查询，用便宜的后台模型就够。
+ */
+export function intentNeedsJudgment(intent: GrantIntent): boolean {
+  return intent === "code_review" || intent === "approve";
+}
+
+/**
  * 一个意图的上限（landing.md 第 5 节「按意图的缺省上限」）。
  *   repos            能读哪些仓库：pull_request 只能读 PR 所在的仓库；chosen 是 Lead 选的仓库。
  *   maxRepos         最多几个仓库（GitHub 和本地分开数）。

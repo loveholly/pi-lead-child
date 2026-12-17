@@ -2,6 +2,8 @@
 //   - dispatch：算权限清单（上限 ∩ Lead 选的范围，protocol 的 computeRunGrant），在同一笔事务里建工单、建 Run、建清单、
 //     写活动；再交给 runItem。runtime 先按用户的停用名单选（runtime 包的 pickAgentTaskRuntime）：缺省仍是进程内的 pi 会话，
 //     pi 被停用时才用 Claude Code（sonnet，medium），都停用了就在建工单以前明确失败（工单 #464，#501）。两种都是只读形态，工具都经连接中心（lead 的 agent-task/）。立刻返回。
+//     代码评审和 approve 要判断力，结论会发到外面：按核查员选（runtime 包的 pickAgentTaskReviewRuntime，工单 #773），
+//     缺省是 Claude Code 的 opus（high）；核查员不能用时按换核查员的规则换下一个，记在工单上。咨询和查进度照旧用便宜的后台模型。
 //   - 结束：工单按结局进 done 或 cancelled（store 的 transition，不直接改 stage）；结果交给发起方登记的回调（callback.kind），
 //     不叫醒 Lead（purpose=lookup 的 Run 不经过 onChildDone，run-finished.ts 也排除了它）。
 //   - cancel：停掉 Run（记成 stopped），工单进 cancelled，回调 cancelled。超时：停掉 Run（记成 failed），回调 failed。
@@ -16,18 +18,19 @@ import { Value } from "typebox/value";
 import { repositoryConnection, type Item } from "@pi-lead-child/core";
 import type { ConnectionHub } from "@pi-lead-child/connections";
 import type { RuntimeId } from "@pi-lead-child/core";
-import { runItem, liveChildren, reportNoAllowedAgent } from "@pi-lead-child/engine";
+import { runItem, liveChildren, recordReviewerSwitch, reportNoAllowedAgent, reviewerUnavailableReason } from "@pi-lead-child/engine";
 import {
-  agentTaskConnections, agentTaskMaxDurationMs, agentTaskPrompt, DEFAULT_AGENT_TASK_MAX_DURATION_MS, createAgentTaskRuntime, createClaudeAgentTaskRuntime, createLookupSessionFactory,
+  AGENT_TASK_RUNTIME_PROFILE, agentTaskConnections, agentTaskMaxDurationMs, agentTaskPrompt, DEFAULT_AGENT_TASK_MAX_DURATION_MS, createAgentTaskRuntime, createClaudeAgentTaskRuntime, createLookupSessionFactory,
   type AgentTaskRuntime, type AgentTaskToolLimits, type LookupSessionFactory,
 } from "@pi-lead-child/lead";
 import {
-  AGENT_TASK_STARTED, AgentTaskRequestSchema, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, describeRunGrant, redactSecretText,
+  AGENT_TASK_STARTED, AgentTaskRequestSchema, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, describeRunGrant, intentNeedsJudgment, redactSecretText,
   type AgentTaskAction, type AgentTaskDispatch, type AgentTaskDispatcher, type AgentTaskOutcome, type AgentTaskRequest, type AgentTaskRestart,
   type GrantLocalRepo, type RunGrant,
 } from "@pi-lead-child/protocol";
 import {
-  AgentTaskRuntimeUnavailableError, agentTaskRuntimeChoice, createDefaultRuntimeRegistry, LOCAL_RUNTIME_ID, pickAgentTaskRuntime, runtimeProfileHash, runtimeProfileOf, typedFailure,
+  AgentTaskRuntimeUnavailableError, agentTaskRuntimeChoice, createDefaultRuntimeRegistry, defaultRuntimeProfile, LOCAL_RUNTIME_ID, pickAgentTaskReviewRuntime,
+  pickAgentTaskRuntime, runtimeProfileHash, runtimeProfileOf, typedFailure,
   type AgentTaskRuntimeChoice, type RuntimeEnv, type RuntimeRegistry,
 } from "@pi-lead-child/runtime";
 import {
@@ -373,6 +376,20 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
     settledNotice(entry.itemId);
   };
 
+  // 评审类意图的候选有没有故障：和换核查员同一条规则（engine 的 reviewerUnavailableReason，查健康账本）。
+  // 进程内的 pi 会话按它自己的 profile 查，不和 pi 命令行的故障混在一起。
+  const reviewerFault = (runtime: RuntimeId, model: string | null): string | null => {
+    try {
+      return reviewerUnavailableReason(db, runtime, {
+        ...(options.env ? { env: options.env } : {}), model,
+        profile: (candidate) => (candidate === LOCAL_RUNTIME_ID ? AGENT_TASK_RUNTIME_PROFILE : defaultRuntimeProfile(candidate)),
+      });
+    } catch (error) {
+      log(`[agent-task] reviewer health check failed for ${runtime}: ${String(error)}`);
+      return null;
+    }
+  };
+
   const buildRuntime = (intent: AgentTaskRequest["intent"], choice: AgentTaskRuntimeChoice): AgentTaskRuntime => {
     // 代查的提示词里有对方的话；风格和名字每次派活时现读（设置 → 消息通道，2026-10-28）。
     const common = { intent, ownerName: options.ownerName() ?? "用户", replyStyle: replyStyleText(db) };
@@ -430,11 +447,15 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
     // 先选 runtime，再写库：用户停用的跳过；都停用了就在这里明确失败，不建工单，也不悄悄落到停用的那个（工单 #464）。
     // 用户定了缺省执行者（设置 → 执行器）就用它（工单 #735）；没定时缺省仍是进程内的 pi 会话，它被停用时才用 Claude Code
     // （sonnet，medium）（工单 #501）。一个允许的都没有时报一条要用户处理的故障（reportNoAllowedAgent）。
+    // 代码评审和 approve（工单 #773）：按核查员选，不用代查的便宜模型。
+    const judgment = intentNeedsJudgment(request.intent);
     let choice: AgentTaskRuntimeChoice;
     try {
-      choice = pickAgentTaskRuntime({
-        ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}),
-      }, options.env);
+      choice = judgment
+        ? pickAgentTaskReviewRuntime(options.env ?? process.env, { unavailable: reviewerFault })
+        : pickAgentTaskRuntime({
+          ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}),
+        }, options.env);
     } catch (error) {
       if (error instanceof AgentTaskRuntimeUnavailableError) {
         try {
@@ -480,8 +501,14 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
           grant: labels, dropped, timeoutMs,
         },
       });
-      // 用户定的缺省执行者没用上（被停用的执行器或模型家族挡住）：记在工单上，不悄悄换（工单 #735）。
-      if (choice.skipped) {
+      // 评审类意图排在最前面的核查员不能用，换了下一个：记成「换了核查员」（工单 #773）。
+      if (choice.switched) {
+        recordReviewerSwitch(db, {
+          itemId, dispatchRequestId: null, from: choice.switched.from, to: choice.runtime, reason: choice.switched.reason, actor: "system",
+          fromModel: choice.switched.fromModel, toModel: choice.model,
+        });
+      } else if (choice.skipped) {
+        // 用户定的缺省执行者没用上（被停用的执行器或模型家族挡住）：记在工单上，不悄悄换（工单 #735）。
         addActivity(db, {
           itemId, runId, actor: "system", kind: "decision",
           payload: { decision: "agent_default_skipped", role: "executor", runtime: choice.runtime, model: choice.model, message: choice.skipped },
@@ -511,7 +538,10 @@ export function createAgentTaskDispatcher(options: AgentTaskDispatcherOptions): 
     if (!request) {
       throw new Error(`工单 #${item.id} 的原始请求已经不在了（daemon 重启过，对方的原话不进库），不能重跑；回到通道卡重新派活。`);
     }
-    const choice = agentTaskRuntimeChoice(input.runtime, { model: input.model ?? null, effort: input.effort ?? null }, options.env);
+    // 评审类意图换模型重跑时，没点名模型就用核查员的缺省（工单 #773）。
+    const choice = agentTaskRuntimeChoice(
+      input.runtime, { model: input.model ?? null, effort: input.effort ?? null }, options.env, intentNeedsJudgment(request.intent) ? "reviewer" : "executor",
+    );
     const runtime = buildRuntime(request.intent, choice);
     const timeoutMs = timeoutOf(request.intent);
     // 清单沿用被停下那个 Run 现在生效的（放宽过的话是放宽以后的）。
