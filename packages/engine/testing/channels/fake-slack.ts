@@ -1098,22 +1098,28 @@ export class FakeSlack {
     });
   }
 
-  /** 别人在频道里提到用户。attachments：消息带的卡片，例如转发的消息。 */
-  mention(from: string, text: string, options: { channel?: string; thread?: string; attachments?: unknown[] } = {}): ChannelDelivery {
+  /** 别人在频道里提到用户。attachments：消息带的卡片，例如转发的消息。files：附带的文件（addFile 加的）。 */
+  mention(
+    from: string, text: string, options: { channel?: string; thread?: string; attachments?: unknown[]; files?: FakeSlackFile[] } = {},
+  ): ChannelDelivery {
     return this.post({
       channel: options.channel ?? "C0PROJ", channel_type: "channel", user: from, text: `<@${this.self.id}> ${text}`,
       ...(options.thread ? { thread_ts: options.thread } : {}),
       ...(options.attachments ? { attachments: options.attachments } : {}),
-    });
+      ...(options.files ? { files: options.files.map((file) => this.wireFile(file)) } : {}),
+    }, options.files);
   }
 
   /** 频道里没有提到用户的消息（thread：发在这个线程里；bot：发信人是一个应用；blocks：消息的 block，例如 rich_text）。 */
-  chatter(from: string, text: string, channel = "C0PROJ", options: { thread?: string; bot?: boolean; blocks?: unknown[] } = {}): ChannelDelivery {
+  chatter(
+    from: string, text: string, channel = "C0PROJ", options: { thread?: string; bot?: boolean; blocks?: unknown[]; files?: FakeSlackFile[] } = {},
+  ): ChannelDelivery {
     return this.post({
       channel, channel_type: "channel", user: from, text, ...(options.thread ? { thread_ts: options.thread } : {}),
       ...(options.bot ? { bot_id: `B0${from.slice(2)}` } : {}),
       ...(options.blocks ? { blocks: options.blocks } : {}),
-    });
+      ...(options.files ? { files: options.files.map((file) => this.wireFile(file)) } : {}),
+    }, options.files);
   }
 
   /** 用户本人在 Slack 里回复了。 */
