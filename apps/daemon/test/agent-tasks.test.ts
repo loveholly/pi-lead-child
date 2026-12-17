@@ -77,12 +77,23 @@ const REQUEST: AgentTaskRequest = {
   callback: { kind: "channel", ref: "card-3" },
 };
 
+// 咨询（只读查询）：缺省仍走 pi 的便宜后台模型（工单 #773 不改它）。
+const KNOWLEDGE_REQUEST: AgentTaskRequest = {
+  intent: "knowledge",
+  request: { source: "slack", requester: "王小明", summary: "退货页的配置在哪", ref: "event-8" },
+  untrusted: { message: "退货页的配置在哪里改？", context: "" },
+  scope: {},
+  callback: { kind: "channel", ref: "card-4" },
+};
+// 代码评审在进程内的 pi 上跑（缺省核查员是 pi）：用假模型走完整的评审流程。没有这个设置时评审走 Claude Code（工单 #773）。
+const REVIEW_ON_PI = { PLC_DEFAULT_REVIEWER: JSON.stringify({ runtime: "pi" }) };
+
 describe("the agent task dispatcher", () => {
   it("dispatches a granted run, lets it comment on the PR, closes the ticket and hands the outcome to the originator", async () => {
     const f = await fixture();
     const outcomes: AgentTaskOutcome[] = [];
     const dispatcher = createAgentTaskDispatcher({
-      db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => "Leo",
+      db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => "Leo", env: REVIEW_ON_PI,
       sessionFactory: fauxFactory([
         call("pull_request_read", { ...pr, method: "get" }),
         call("pull_request_read", { ...pr, method: "get_diff" }),
@@ -145,7 +156,7 @@ describe("the agent task dispatcher", () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const dispatcher = createAgentTaskDispatcher({
-      db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => null,
+      db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => null, env: REVIEW_ON_PI,
       sessionFactory: fauxFactory([
         async () => { await gate; return fauxAssistantMessage([fauxToolCall("search_connection_tools", {})], { stopReason: "toolUse" }); },
         fauxAssistantMessage("x"),
@@ -168,7 +179,7 @@ describe("the agent task dispatcher", () => {
     const f = await fixture();
     const never = new Promise<never>(() => {});
     const dispatcher = createAgentTaskDispatcher({
-      db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => null,
+      db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => null, env: REVIEW_ON_PI,
       sessionFactory: fauxFactory([async () => never]),
     });
     const dispatched = await dispatcher.dispatch(REQUEST);
@@ -240,9 +251,9 @@ describe("the agent task dispatcher picks its runtime", () => {
     return { f, claude, pi, dispatcher, outcomes };
   }
 
-  it("keeps running on pi by default and does not touch Claude Code", async () => {
+  it("keeps running a knowledge lookup on pi by default and does not touch Claude Code", async () => {
     const { f, claude, pi, dispatcher } = await dispatchOnce({});
-    const dispatched = await dispatcher.dispatch(REQUEST);
+    const dispatched = await dispatcher.dispatch(KNOWLEDGE_REQUEST);
     await dispatcher.idle();
     expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "pi", purpose: "lookup" });
     // 假的会话工厂一被调用就抛错：说明派到了进程内的 pi，没有走 Claude Code。
@@ -252,7 +263,7 @@ describe("the agent task dispatcher picks its runtime", () => {
 
   it("never dispatches to pi while pi is disabled: runs on Claude Code with sonnet and medium effort", async () => {
     const { f, claude, pi, dispatcher, outcomes } = await dispatchOnce({ PLC_DISABLED_RUNTIMES: "pi" });
-    const dispatched = await dispatcher.dispatch(REQUEST);
+    const dispatched = await dispatcher.dispatch(KNOWLEDGE_REQUEST);
     await dispatcher.idle();
     expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "claude", model: "sonnet", effort: "medium", purpose: "lookup" });
     expect(claude.started).toHaveLength(1);
@@ -265,7 +276,7 @@ describe("the agent task dispatcher picks its runtime", () => {
 
   it("keeps a model that was asked for when it falls to Claude Code", async () => {
     const { f, claude, pi, dispatcher } = await dispatchOnce({ PLC_DISABLED_RUNTIMES: "pi" }, { model: "opus", effort: "high" });
-    const dispatched = await dispatcher.dispatch(REQUEST);
+    const dispatched = await dispatcher.dispatch(KNOWLEDGE_REQUEST);
     await dispatcher.idle();
     expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "claude", model: "opus", effort: "high" });
     expect(claude.started).toHaveLength(1);
@@ -276,7 +287,7 @@ describe("the agent task dispatcher picks its runtime", () => {
     const { f, claude, pi, dispatcher } = await dispatchOnce({ PLC_DISABLED_RUNTIMES: "claude,pi" });
     const count = (table: string) => (f.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
     const before = { items: count("items"), runs: count("runs") };
-    await expect(dispatcher.dispatch(REQUEST)).rejects.toThrow(/没有可用的 runtime 能跑代查.*Pi agent.*Claude Code/s);
+    await expect(dispatcher.dispatch(KNOWLEDGE_REQUEST)).rejects.toThrow(/没有可用的 runtime 能跑代查.*Pi agent.*Claude Code/s);
     expect({ items: count("items"), runs: count("runs") }).toEqual(before);
     expect(claude.started).toEqual([]);
     expect(pi.calls).toEqual([]);
@@ -287,9 +298,9 @@ describe("the agent task dispatcher picks its runtime", () => {
   describe("the user's default executor (ticket #735)", () => {
     const DEFAULT_OPUS = JSON.stringify({ runtime: "claude", model: "opus", effort: "high" });
 
-    it("runs a channel review on the default executor with its model and effort, not on pi's cheap model", async () => {
+    it("runs a channel lookup on the default executor with its model and effort, not on pi's cheap model", async () => {
       const { f, claude, pi, dispatcher } = await dispatchOnce({ PLC_DEFAULT_EXECUTOR: DEFAULT_OPUS });
-      const dispatched = await dispatcher.dispatch(REQUEST);
+      const dispatched = await dispatcher.dispatch(KNOWLEDGE_REQUEST);
       await dispatcher.idle();
       expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "claude", model: "opus", effort: "high", purpose: "lookup" });
       expect(claude.started[0]).toMatchObject({ model: "opus", effort: "high" });
@@ -305,7 +316,7 @@ describe("the agent task dispatcher picks its runtime", () => {
         sessionFactory: async (request) => { asked.push(request.model); throw new Error("stop here"); },
       });
       cleanups.push(() => dispatcher.close());
-      const dispatched = await dispatcher.dispatch(REQUEST);
+      const dispatched = await dispatcher.dispatch(KNOWLEDGE_REQUEST);
       await dispatcher.idle();
       expect(asked).toEqual(["vibeproxy/claude-opus-5-5"]);
       expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "pi", model: "vibeproxy/claude-opus-5-5" });
@@ -316,7 +327,7 @@ describe("the agent task dispatcher picks its runtime", () => {
         PLC_DEFAULT_EXECUTOR: JSON.stringify({ runtime: "pi", model: "magpie/auto/gpt-6.1-terra" }),
         PLC_DISABLED_MODEL_FAMILIES: "gpt", PLC_DISABLED_RUNTIMES: "pi",
       });
-      const dispatched = await dispatcher.dispatch(REQUEST);
+      const dispatched = await dispatcher.dispatch(KNOWLEDGE_REQUEST);
       await dispatcher.idle();
       expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "claude", model: "sonnet" });
       expect(claude.started).toHaveLength(1);
@@ -333,8 +344,8 @@ describe("the agent task dispatcher picks its runtime", () => {
       });
       const items = () => (f.db.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number }).n;
       const before = items();
-      await expect(dispatcher.dispatch(REQUEST)).rejects.toThrow(/没有可用的 runtime 能跑代查/);
-      await expect(dispatcher.dispatch(REQUEST)).rejects.toThrow(/没有可用的 runtime 能跑代查/);
+      await expect(dispatcher.dispatch(KNOWLEDGE_REQUEST)).rejects.toThrow(/没有可用的 runtime 能跑代查/);
+      await expect(dispatcher.dispatch(KNOWLEDGE_REQUEST)).rejects.toThrow(/没有可用的 runtime 能跑代查/);
       expect(items()).toBe(before);
       expect(claude.started).toEqual([]);
       expect(pi.calls).toEqual([]);
@@ -343,6 +354,88 @@ describe("the agent task dispatcher picks its runtime", () => {
       expect(faults[0]).toMatchObject({ severity: "blocker" });
       expect(faults[0]!.summary).toMatch(/没有允许的执行者和模型/);
       expect(JSON.parse(faults[0]!.payload ?? "{}")).toMatchObject({ needsUser: true, wakeLead: true });
+    });
+  });
+
+  // 回归（工单 #773，2026-12-17）：通道派的代码评审跑在 pi 的便宜后台模型上（先是 gemini-3.8-flash，
+  // 停用 Gemini 以后是 claude-haiku-5-5），主会话每次都要停下再改派 Claude Opus。
+  // 代码评审和 approve 要判断力、结论会发到外面：按核查员选。咨询、查进度照旧用便宜的后台模型。
+  describe("a review or approve uses the reviewer's model (ticket #773)", () => {
+    // 记下会话工厂收到的请求，然后停下（不真的跑模型）。
+    function recordingFactory() {
+      const asked: Array<{ model: string | null | undefined; judgment: boolean | undefined }> = [];
+      const factory: LookupSessionFactory = async (request) => {
+        asked.push({ model: request.model, judgment: request.judgment });
+        throw new Error("stop here");
+      };
+      return { asked, factory };
+    }
+    const decisions = (db: Db, itemId: number) => listActivities(db, itemId).map((row) => JSON.parse(String(row.payload)));
+
+    it("runs a code review on the system reviewer, Claude Code with opus and high effort, even with a cheap default executor", async () => {
+      const { f, claude, pi, dispatcher, outcomes } = await dispatchOnce({
+        PLC_DEFAULT_EXECUTOR: JSON.stringify({ runtime: "pi", model: "magpie/gemini/gemini-3.8-flash" }),
+      });
+      const dispatched = await dispatcher.dispatch(REQUEST);
+      await dispatcher.idle();
+      expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "claude", model: "opus", effort: "high", purpose: "lookup" });
+      expect(claude.started[0]).toMatchObject({ model: "opus", effort: "high" });
+      expect(pi.calls).toEqual([]);
+      expect(outcomes).toMatchObject([{ status: "finished", runId: dispatched.runId }]);
+      expect(decisions(f.db, dispatched.itemId).map((payload) => payload.decision)).not.toContain("reviewer_runtime_switched");
+    });
+
+    it("runs an approve on the user's default reviewer with its model and effort", async () => {
+      const { f, claude, pi, dispatcher } = await dispatchOnce({
+        PLC_DEFAULT_REVIEWER: JSON.stringify({ runtime: "claude", model: "claude-opus-5-5", effort: "max" }),
+      });
+      const dispatched = await dispatcher.dispatch({ ...REQUEST, intent: "approve" });
+      await dispatcher.idle();
+      expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "claude", model: "claude-opus-5-5", effort: "max" });
+      expect(claude.started[0]).toMatchObject({ model: "claude-opus-5-5", effort: "max" });
+      expect(pi.calls).toEqual([]);
+    });
+
+    it("keeps a knowledge lookup on pi's cheap background model: no model named, no judgment", async () => {
+      const f = await fixture();
+      const { asked, factory } = recordingFactory();
+      const dispatcher = createAgentTaskDispatcher({
+        db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => "Leo",
+        env: {}, sessionFactory: factory,
+      });
+      cleanups.push(() => dispatcher.close());
+      const dispatched = await dispatcher.dispatch(KNOWLEDGE_REQUEST);
+      await dispatcher.idle();
+      expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "pi", model: null });
+      expect(asked).toEqual([{ model: undefined, judgment: undefined }]);
+    });
+
+    it("moves a review to pi when Claude Code is disabled, asks for judgment instead of the cheap model, and records the switch", async () => {
+      const f = await fixture();
+      const { asked, factory } = recordingFactory();
+      const dispatcher = createAgentTaskDispatcher({
+        db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => "Leo",
+        env: { PLC_DISABLED_RUNTIMES: "claude" }, sessionFactory: factory,
+      });
+      cleanups.push(() => dispatcher.close());
+      const dispatched = await dispatcher.dispatch(REQUEST);
+      await dispatcher.idle();
+      expect(getRun(f.db, dispatched.runId)).toMatchObject({ runtime: "pi" });
+      expect(asked).toEqual([{ model: undefined, judgment: true }]);
+      const switched = decisions(f.db, dispatched.itemId).find((payload) => payload.decision === "reviewer_runtime_switched");
+      expect(switched).toMatchObject({ from: "claude", to: "pi", fromModel: "opus", reason: expect.stringContaining("停用了 Claude Code") });
+      expect(switched.message).toMatch(/^核查员从 Claude Code 换成 Pi agent：/);
+      expect(getItem(f.db, dispatched.itemId)?.brief).toContain("停用了 Claude Code");
+    });
+
+    it("fails clearly and creates no ticket when the user blocked every reviewer, instead of using the cheap model", async () => {
+      const { f, claude, pi, dispatcher } = await dispatchOnce({ PLC_DISABLED_RUNTIMES: "claude", PLC_DISABLED_MODEL_FAMILIES: "claude", PLC_DEFAULT_REVIEWER: JSON.stringify({ runtime: "pi", model: "vibeproxy/claude-opus-5-5" }) });
+      const items = () => (f.db.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number }).n;
+      const before = items();
+      await expect(dispatcher.dispatch(REQUEST)).rejects.toThrow(/没有可用的 runtime 能跑代查/);
+      expect(items()).toBe(before);
+      expect(claude.started).toEqual([]);
+      expect(pi.calls).toEqual([]);
     });
   });
 
@@ -363,7 +456,7 @@ describe("the agent task dispatcher picks its runtime", () => {
       const restarts: AgentTaskRestart[] = [];
       const dispatcher = createAgentTaskDispatcher({
         db: f.db, dbPath: f.dbPath, dataDir: f.dir, connections: f.hub, resolveLocalRepo: () => null, ownerName: () => "Leo",
-        env: {}, runtimes: { get: () => claude.runtime }, startBridge: claude.startBridge as never,
+        env: REVIEW_ON_PI, runtimes: { get: () => claude.runtime }, startBridge: claude.startBridge as never,
         ...(stopHoldMs !== undefined ? { stopHoldMs } : {}),
         sessionFactory: fauxFactory([
           async () => { await gate; return fauxAssistantMessage([fauxToolCall("search_connection_tools", {})], { stopReason: "toolUse" }); },
@@ -450,6 +543,22 @@ describe("the agent task dispatcher picks its runtime", () => {
       expect(outcomes).toMatchObject([{ status: "finished", runId: result.runId }]);
       expect((f.db.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number }).n).toBe(items);
       expect(dispatchRequests(f.db, dispatched.itemId)).toBe(0);
+    });
+
+    // 工单 #773：评审单被停下以后，在原单上换 Claude Code 重跑；没点名模型时用核查员的缺省（opus，high），不用执行者的 sonnet。
+    it("reruns a stopped review on the same ticket with the reviewer's defaults when Lead names only the runtime", async () => {
+      const { f, claude, dispatcher, dispatched, outcomes } = await stoppedOnPi();
+      const result = recoverTicketRun(f.db, {
+        itemId: dispatched.itemId, failedRunId: dispatched.runId, action: "switch_runtime", runtime: "claude",
+        authorityRef: "lead:review-needs-judgment", catalog: EMPTY_CATALOG,
+        startLookup: (target) => dispatcher.rerun({ itemId: dispatched.itemId, fromRunId: dispatched.runId, ...target }),
+      });
+      expect(result).toMatchObject({ status: "started", runtime: "claude", model: "opus", effort: "high" });
+      await dispatcher.idle();
+      expect(claude.started[0]).toMatchObject({ model: "opus", effort: "high" });
+      expect(getRun(f.db, (result as { runId: number }).runId)).toMatchObject({ item_id: dispatched.itemId, state: "finished" });
+      expect(getItem(f.db, dispatched.itemId)?.stage).toBe("done");
+      expect(outcomes).toMatchObject([{ status: "finished" }]);
     });
 
     it("lets the originator cancel a ticket that waits for a rerun", async () => {

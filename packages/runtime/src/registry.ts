@@ -9,9 +9,9 @@ import type { AgentRuntime, RuntimeAdapter, RuntimeEnv } from "./types.js";
 import type { Run, RuntimeId, TypedFailure } from "@pi-lead-child/core";
 import { piAdapter, type PiRuntimeOptions } from "./pi.js";
 import { codexAdapter, type CodexRuntimeOptions } from "./codex.js";
-import { claudeAdapter, type ClaudeRuntimeOptions } from "./claude.js";
+import { claudeAdapter, claudeDefaultModel, type ClaudeRuntimeOptions } from "./claude.js";
 import { runModelFamilyBlock, runtimeBlockedByModelFamily } from "./model-family.js";
-import { agentDefault, agentDefaultOn, agentDefaultSkippedReason, describeAgentDefault } from "./agent-defaults.js";
+import { agentDefault, agentDefaultOn, agentDefaultSkippedReason, describeAgentDefault, type AgentDefaultRole } from "./agent-defaults.js";
 import {
   classifyHostFailure, matchProviderFailure, residualFailureCode, storedFailure, typedFailure,
   type FailureEvidence,
@@ -97,6 +97,9 @@ export const AGENT_TASK_RUNTIMES: readonly RuntimeId[] = [piAdapter.id, claudeAd
 export const AGENT_TASK_TOOL_CHANNEL_RUNTIME: RuntimeId = claudeAdapter.id;
 // 代查落到 Claude Code（pi 被停用）时缺省用的模型和推理强度。调用方没有指定时用它。
 export const AGENT_TASK_CLAUDE_DEFAULTS = Object.freeze({ model: "sonnet", effort: "medium" });
+// 通道派的代码评审和 approve 落到 Claude Code、又没有配置核查员模型时用的模型和推理强度（工单 #773）。
+// 这两种意图要判断力，结论会发到外面（protocol 的 intentNeedsJudgment），用户要的是 Claude Opus（2026-12-17）。
+export const AGENT_TASK_CLAUDE_REVIEW_DEFAULTS = Object.freeze({ model: "opus", effort: "high" });
 
 export interface AgentTaskRuntimeChoice {
   runtime: RuntimeId;
@@ -105,6 +108,9 @@ export interface AgentTaskRuntimeChoice {
   effort: string | null;
   // 用户定的缺省执行者（agent-defaults.ts）没用上：为什么。用上了、或者没定时没有。派单器把它记在工单上，不悄悄换。
   skipped?: string;
+  // 只有评审类意图（pickAgentTaskReviewRuntime）有：排在最前面的核查员不能用，换成了这一个。从哪个换来，为什么。
+  // 派单器把它记成「换了核查员」（engine 的 recordReviewerSwitch）。
+  switched?: { from: RuntimeId; fromModel: string | null; reason: string };
 }
 
 // 代查没有 runtime 可用：都被用户停用了。派发要明确失败，不能落到停用的那一个。
@@ -172,17 +178,19 @@ export function pickAgentTaskRuntime(
 
 // 代查换 runtime 重跑（recover_ticket_run，工单 #716）：Lead 点名的 runtime。只认 AGENT_TASK_RUNTIMES 里的；用户停用的、
 // 模型家族被停用的都不行，抛错写明原因。pi 的模型由进程内会话的工厂选，点名 pi 时不带模型。
+// role：评审类意图（代码评审、approve，工单 #773）按核查员的缺省选模型；Claude Code 上没有配置时用 AGENT_TASK_CLAUDE_REVIEW_DEFAULTS。
 export function agentTaskRuntimeChoice(
   runtime: RuntimeId,
   input: { model?: string | null; effort?: string | null } = {},
   env: RuntimeEnv = process.env,
+  role: AgentDefaultRole = "executor",
 ): AgentTaskRuntimeChoice {
   if (!AGENT_TASK_RUNTIMES.includes(runtime)) {
     throw new AgentTaskRuntimeUnavailableError([`代查只能用 ${AGENT_TASK_RUNTIMES.join("、")} 跑：${runtime} 隔离不了自带的工具。`]);
   }
   if (isRuntimeDisabled(runtime, env)) throw new AgentTaskRuntimeUnavailableError([runtimeDisabledReason(runtime)]);
-  // 没点名模型时用用户定的缺省执行者在这个 runtime 上的模型和推理强度（工单 #735）。
-  const preferred = agentDefaultOn("executor", runtime, env);
+  // 没点名模型时用用户定的缺省执行者（评审类意图是缺省核查员）在这个 runtime 上的模型和推理强度（工单 #735）。
+  const preferred = agentDefaultOn(role, runtime, env);
   if (runtime !== claudeAdapter.id) {
     if (input.model) throw new AgentTaskRuntimeUnavailableError([`${runtime} 跑代查时模型由系统按 Lead 的模型配置选，不能指定模型。`]);
     const model = preferred?.model ?? null;
@@ -190,11 +198,83 @@ export function agentTaskRuntimeChoice(
     if (blocked) throw new AgentTaskRuntimeUnavailableError([blocked]);
     return { runtime, model, effort: model ? input.effort ?? preferred?.effort ?? null : null };
   }
-  const model = input.model ?? preferred?.model ?? AGENT_TASK_CLAUDE_DEFAULTS.model;
+  const defaults = role === "reviewer" ? claudeReviewDefaults(env) : AGENT_TASK_CLAUDE_DEFAULTS;
+  const model = input.model ?? preferred?.model ?? defaults.model;
   const blocked = agentTaskBlock(runtime, model, env);
   if (blocked) throw new AgentTaskRuntimeUnavailableError([blocked]);
-  const effort = input.effort ?? (!input.model || input.model === preferred?.model ? preferred?.effort : null) ?? AGENT_TASK_CLAUDE_DEFAULTS.effort;
+  const effort = input.effort ?? (!input.model || input.model === preferred?.model ? preferred?.effort : null) ?? defaults.effort;
   return { runtime, model, effort };
+}
+
+// 评审类意图在 Claude Code 上的缺省：核查员平时用的模型（PLC_CLAUDE_MODEL），没有时 AGENT_TASK_CLAUDE_REVIEW_DEFAULTS。
+function claudeReviewDefaults(env: RuntimeEnv): { model: string; effort: string } {
+  return { model: claudeDefaultModel(env) ?? AGENT_TASK_CLAUDE_REVIEW_DEFAULTS.model, effort: AGENT_TASK_CLAUDE_REVIEW_DEFAULTS.effort };
+}
+
+// 评审类意图在这个 runtime 上用的模型和推理强度。缺省核查员在这个 runtime 上时用它的。
+// pi 没有点名模型时为 null：进程内会话的工厂按要判断力的意图用 Lead 自己的模型，不用便宜的后台模型（lead 的 lookup/session.ts）。
+function agentTaskReviewModel(runtime: RuntimeId, env: RuntimeEnv): AgentTaskRuntimeChoice {
+  const preferred = agentDefaultOn("reviewer", runtime, env);
+  if (runtime === claudeAdapter.id) {
+    const defaults = claudeReviewDefaults(env);
+    return { runtime, model: preferred?.model ?? defaults.model, effort: preferred?.effort ?? defaults.effort };
+  }
+  const model = preferred?.model ?? null;
+  return { runtime, model, effort: model ? preferred?.effort ?? null : null };
+}
+
+/**
+ * 通道派的代码评审和 approve 选 runtime 和模型（工单 #773）。这两种意图要判断力，结论会发到外面，所以按核查员选，
+ * 不用代查的便宜模型（以前 pickAgentTaskRuntime 让它们跑在 pi 的便宜后台模型上，例如 gemini-3.8-flash、claude-haiku-5-5）。
+ *   1. 候选按选核查员的顺序（reviewRuntimeOrder：用户定的缺省核查员在最前），只留能跑代查的 runtime（AGENT_TASK_RUNTIMES）。
+ *      用户定的缺省核查员跑不了代查（例如 Codex）时跳过它，写明原因。
+ *   2. 每个候选的模型见 agentTaskReviewModel。用户停用的 runtime 和模型家族照样跳过。
+ *   3. unavailable 是调用方查健康账本（engine 的 reviewerUnavailableReason），和换核查员是同一条规则：有故障的跳过；
+ *      都只是有故障时用第一个没被用户挡住的，Run 失败了照常交回。
+ *   4. 用的不是排在最前面的候选时，switched 写明从哪个换来、为什么，派单器记在工单上。
+ *   5. 一个都不能用（都被用户挡住）时抛错，不落到代查的便宜模型。
+ */
+export function pickAgentTaskReviewRuntime(
+  env: RuntimeEnv = process.env,
+  options: { unavailable?: (runtime: RuntimeId, model: string | null) => string | null } = {},
+): AgentTaskRuntimeChoice {
+  const preferred = agentDefault("reviewer", env);
+  const name = (runtime: RuntimeId) => findRuntimeAdapter(runtime)?.displayName ?? runtime;
+  const reasons: string[] = [];
+  let first: { runtime: RuntimeId; model: string | null } | null = null;
+  if (preferred && !AGENT_TASK_RUNTIMES.includes(preferred.runtime)) {
+    first = { runtime: preferred.runtime, model: preferred.model };
+    reasons.push(agentDefaultSkippedReason("reviewer", preferred,
+      `${describeAgentDefault(preferred)}跑不了通道派的子 agent（只有 ${AGENT_TASK_RUNTIMES.join("、")} 能隔离自带的工具）。`));
+  }
+  const unhealthy: AgentTaskRuntimeChoice[] = [];
+  for (const runtime of reviewRuntimeOrder(env).filter((candidate) => AGENT_TASK_RUNTIMES.includes(candidate))) {
+    const choice = agentTaskReviewModel(runtime, env);
+    first ??= { runtime, model: choice.model };
+    const ownDefault = agentDefaultOn("reviewer", runtime, env);
+    const blocked = agentTaskBlock(runtime, choice.model, env);
+    if (blocked) {
+      reasons.push(ownDefault ? agentDefaultSkippedReason("reviewer", ownDefault, blocked) : `${name(runtime)} 不能当核查员：${blocked}`);
+      continue;
+    }
+    const fault = options.unavailable?.(runtime, choice.model) ?? null;
+    if (fault) {
+      reasons.push(`${name(runtime)} 现在不能当核查员：${fault}`);
+      unhealthy.push(choice);
+      continue;
+    }
+    return withSwitch(choice, first, reasons);
+  }
+  if (unhealthy[0]) return withSwitch(unhealthy[0], first, reasons);
+  throw new AgentTaskRuntimeUnavailableError(reasons.length ? reasons : ["没有能跑代查的核查员。"]);
+}
+
+function withSwitch(
+  choice: AgentTaskRuntimeChoice, first: { runtime: RuntimeId; model: string | null } | null, reasons: readonly string[],
+): AgentTaskRuntimeChoice {
+  if (!reasons.length || !first || (first.runtime === choice.runtime && first.model === choice.model)) return choice;
+  const reason = reasons.join(" ");
+  return { ...choice, skipped: reason, switched: { from: first.runtime, fromModel: first.model, reason } };
 }
 
 // 点名的核查员 runtime：用户定的缺省核查员（设置 → 执行器，agent-defaults.ts，工单 #735），没定时是 PLC_REVIEW_RUNTIME。

@@ -38,6 +38,8 @@ export interface LookupSessionRequest {
   tools: ToolDefinition[];
   // 派单器选好的模型（provider/model，用户定的缺省执行者，工单 #735）。没有时由工厂按后台模型的选法选。
   model?: string | null;
+  // 要判断力的意图（代码评审、approve，工单 #773）：没点名模型时用 Lead 自己的模型，不用便宜的后台模型。
+  judgment?: boolean;
 }
 
 /** 建一个代查会话。model 是 provider/model，记在 Run 上。 */
@@ -146,14 +148,20 @@ export class LookupModelUnavailableError extends Error {
  * 代查最后用的模型（工单 #647）。selectSmartModelSpec 已经跳过了停用的家族，只有它兜底到 Lead 自己的模型时还可能落到停用的一家：
  * 这时改用目录里第一个不属于停用家族的模型（有价格的按价格从低到高）。一个都没有就报错，不悄悄用停用的那一家。
  */
+// prefer：strong 时（要判断力的意图用 Lead 自己的模型，工单 #773）按价格从高到低取，没有价格的排在最后。
 export function lookupModelSpec(
   chosen: string, catalog: readonly LeadCatalogModel[], env: Record<string, string | undefined> = process.env,
+  prefer: "cheap" | "strong" = "cheap",
 ): string {
   if (!isModelFamilyDisabled(chosen, env)) return chosen;
-  const price = (model: LeadCatalogModel) => (model.price ? model.price.input + model.price.output : Number.POSITIVE_INFINITY);
+  const price = (model: LeadCatalogModel) => (model.price ? model.price.input + model.price.output : null);
+  const rank = (model: LeadCatalogModel) => {
+    const value = price(model);
+    return value === null ? Number.POSITIVE_INFINITY : prefer === "strong" ? -value : value;
+  };
   const allowed = catalog.map((model, index) => ({ model, index }))
     .filter(({ model }) => !isModelFamilyDisabled(`${model.provider}/${model.id}`, env))
-    .sort((a, b) => price(a.model) - price(b.model) || a.index - b.index);
+    .sort((a, b) => rank(a.model) - rank(b.model) || a.index - b.index);
   const first = allowed[0]?.model;
   if (first) return `${first.provider}/${first.id}`;
   const family = modelFamilyOf(chosen);
@@ -175,7 +183,10 @@ export function createLookupSessionFactory(input: {
   authPath?: string;
 }): LookupSessionFactory {
   const env = input.env ?? process.env;
-  type Prepared = { key: string; modelRuntime: ModelRuntime; model: NonNullable<ReturnType<ModelRuntime["getModel"]>>; spec: string };
+  // leadSpec：Lead 自己的模型（跳过停用的家族），要判断力的意图没点名模型时用它（工单 #773）。
+  type Prepared = {
+    key: string; modelRuntime: ModelRuntime; model: NonNullable<ReturnType<ModelRuntime["getModel"]>>; spec: string; leadSpec: string;
+  };
   let prepared: Promise<Prepared> | null = null;
   let preparedKey: string | null = null;
   const prepare = async (key: string, config: ReturnType<typeof loadLeadModelConfig>): Promise<Prepared> => {
@@ -186,15 +197,13 @@ export function createLookupSessionFactory(input: {
     for (const note of notes) input.log?.(`[lookup] ${note}`);
     // The priced catalog decides what is cheap; without it, the model family in the registered ids.
     const catalog = await leadModelCatalog(config, env).then((result) => result.models, () => []);
-    const choice = selectSmartModelSpec({
-      env,
-      catalog: catalog.length ? catalog : registeredLeadCatalog(config, modelRuntime),
-      leadSpec: selectedLeadModelSpec(config, env),
-    });
+    const known = catalog.length ? catalog : registeredLeadCatalog(config, modelRuntime);
+    const choice = selectSmartModelSpec({ env, catalog: known, leadSpec: selectedLeadModelSpec(config, env) });
     if (choice.note) input.log?.(`[lookup] ${choice.note}`);
-    const spec = lookupModelSpec(choice.spec, catalog.length ? catalog : registeredLeadCatalog(config, modelRuntime), env);
+    const spec = lookupModelSpec(choice.spec, known, env);
     const { model } = await resolveLeadModel(modelRuntime, spec);
-    return { key, modelRuntime, model, spec };
+    const leadSpec = lookupModelSpec(selectedLeadModelSpec(config, env), known, env, "strong");
+    return { key, modelRuntime, model, spec, leadSpec };
   };
   return async (request) => {
     const config = loadLeadModelConfig(input.dataDir, env);
@@ -209,9 +218,10 @@ export function createLookupSessionFactory(input: {
       // 建不成时下一次再试，不把失败缓存下来。
       prepared.catch(() => { if (preparedKey === key) { prepared = null; preparedKey = null; } });
     }
-    const { modelRuntime, model: chosenModel, spec: chosenSpec } = await prepared;
+    const { modelRuntime, model: chosenModel, spec: chosenSpec, leadSpec } = await prepared;
     // 派单器点名了模型（用户定的缺省执行者，工单 #735）：用它，不再按便宜的后台模型选。它属于停用的家族时报错，不换成别家。
-    const named = request.model?.trim() || null;
+    // 没点名、意图要判断力（代码评审、approve，工单 #773）：用 Lead 自己的模型。
+    const named = request.model?.trim() || (request.judgment ? leadSpec : null);
     if (named && isModelFamilyDisabled(named, env)) {
       const family = modelFamilyOf(named);
       throw new LookupModelUnavailableError(`${family ? modelFamilyDisabledReason(family) : ""}子 agent 要用的 ${named} 属于这一家。`);
