@@ -1347,3 +1347,89 @@ describe("an isolated worktree in another repository or nested in a parent ticke
     expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "active" });
   });
 });
+
+// #790：比对用的 git 命令因为提交找不到、或者两边没有共同历史而失败时，清理扫描以前每次都抛异常，
+// 这个 worktree 永远不会被清理，也没人告诉用户。现在按「有没合并的改动」问用户：放弃，或者先留着。
+describe("a worktree that cannot be compared with the user's repository", () => {
+  let origin: string;
+
+  beforeEach(() => {
+    origin = join(dir, "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "push", "-q", "origin", "main");
+    git(repo, "fetch", "-q", "origin");
+    git(repo, "remote", "set-head", "origin", "main");
+  });
+
+  // 和真实数据一样：仓库换过历史，登记的 worktree 其实是旧仓库的 worktree，它的提交在现在的仓库里找不到。
+  function fromReplacedHistory() {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    const old = join(dir, "old-history");
+    execFileSync("git", ["init", "-q", "-b", "main", old]);
+    git(old, "config", "user.email", "test@example.test");
+    git(old, "config", "user.name", "Test");
+    commitIn(old, "old.txt", "old history\n");
+    git(repo, "worktree", "remove", "--force", worktree.path);
+    git(repo, "branch", "-D", worktree.branch!);
+    git(old, "worktree", "add", "-q", "-b", worktree.branch!, worktree.path, "HEAD");
+    commitIn(worktree.path, "feature.txt", "feature\n");
+    const head = git(worktree.path, "rev-parse", "HEAD");
+    expect(() => git(repo, "cat-file", "-e", `${head}^{commit}`)).toThrow();
+    finish(itemId);
+    return { itemId, worktree, head };
+  }
+
+  it("asks the user instead of failing every sweep when the branch's commit is not in the repository", async () => {
+    const { itemId, worktree, head } = fromReplacedHistory();
+
+    expect(await sweepWorkspaces(db, later(0))).toMatchObject({ cleaned: 0, awaitingDecision: 1, failed: [] });
+    expect(existsSync(join(worktree.path, "feature.txt"))).toBe(true);
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "pending_integration", merge_status: "pending" });
+    const asks = inboxOf("workspace_merge_decision");
+    expect(asks).toHaveLength(1);
+    const payload = JSON.parse(asks[0]!.payload);
+    expect(payload).toMatchObject({ workspaceId: worktree.id, wakeLead: true, needsUser: true });
+    expect(payload.uncomparable).toContain(`分支的提交 ${head.slice(0, 7)}`);
+    expect(payload.uncomparable).toContain("找不到");
+    expect(asks[0]!.summary).toContain("放弃还是保留");
+    expect(decisionsOf(itemId, "workspace_merge_requested")).toHaveLength(1);
+    // 同一天再扫：不再问，也不报错。
+    expect(await sweepWorkspaces(db, later(0))).toMatchObject({ awaitingDecision: 1, failed: [] });
+    expect(inboxOf("workspace_merge_decision")).toHaveLength(1);
+
+    // 释放被拒时说清楚原因和能走的路。
+    const refused = await performWorkspaceAction(db, { action: "release", workspaceId: worktree.id, readPullRequest: null })
+      .then(() => null, (error: Error) => error);
+    expect(refused?.message).toContain("系统没法判断");
+    expect(refused?.message).toContain("「放弃改动」");
+    // 合并做不了：直接说，不去试合并、不记成冲突。
+    await expect(integrateIsolatedWorkspace(db, worktree.id, { actor: "user", reason: "merge" })).rejects.toThrow(/cannot be merged/);
+    expect(getWorkspace(db, worktree.id)).toMatchObject({ state: "pending_integration", merge_status: "pending" });
+    expect(existsSync(join(worktree.path, "feature.txt"))).toBe(true);
+
+    // 用户决定放弃：走完收尾，删掉 worktree。
+    await expect(abandonIsolatedWorkspace(db, worktree.id, { actor: "lead", reason: "old history" })).rejects.toThrow(/user's consent/);
+    const result = await abandonIsolatedWorkspace(db, worktree.id, { actor: "lead", reason: "old history", userConfirmation: "不要了" });
+    expect(result.workspace).toMatchObject({ state: "archived", merge_status: "abandoned" });
+    expect(existsSync(worktree.path)).toBe(false);
+  });
+
+  it("asks the user when the branch has no history in common with origin's default branch", async () => {
+    const itemId = codingTicket();
+    const worktree = isolatedFor(itemId);
+    git(worktree.path, "checkout", "-q", "--orphan", "plc/unrelated");
+    commitIn(worktree.path, "fresh.txt", "unrelated history\n");
+    git(worktree.path, "branch", "-f", worktree.branch!, "HEAD");
+    git(worktree.path, "checkout", "-q", worktree.branch!);
+    finish(itemId);
+
+    expect(await sweepWorkspaces(db, later(0))).toMatchObject({ cleaned: 0, awaitingDecision: 1, failed: [] });
+    expect(existsSync(worktree.path)).toBe(true);
+    const payload = JSON.parse(inboxOf("workspace_merge_decision")[0]!.payload);
+    expect(payload.uncomparable).toBe("分支和 origin/main 没有共同的历史");
+    await expect(integrateIsolatedWorkspace(db, worktree.id, { actor: "user", reason: "merge" })).rejects.toThrow(/cannot be merged/);
+    expect(getWorkspace(db, worktree.id)?.merge_status).toBe("pending");
+  });
+});

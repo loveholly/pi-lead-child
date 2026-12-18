@@ -803,6 +803,10 @@ export interface WorktreeChanges {
   // 拒绝释放时写进理由。别处拼出来的 WorktreeChanges 可以不带。
   repository?: string;
   base?: string;
+  // 比不了（#790）：分支的提交或基准在比较用的仓库里找不到（仓库换过历史，或者 worktree 其实属于另一个仓库），
+  // 或者分支和基准没有共同历史。这时数不出哪些提交没合并，系统也合并不了，按「有没合并的改动」处理，等用户决定。
+  // 值是给人看的一句话。
+  uncomparable?: string;
 }
 
 /**
@@ -901,9 +905,63 @@ export async function worktreeChanges(workspace: Workspace): Promise<WorktreeCha
     : [];
   // 数 origin 默认分支没有的提交：用户的 checkout 常常停在不相干的功能分支上，和它比数出来的不是这条分支的改动（#637）。
   const { base, ref } = await comparisonBase(workspace.repo_root);
-  const counted = head ? Number(await git(["rev-list", "--count", `${ref}..${head}`], workspace.repo_root)) : 0;
-  const unmergedCommits = counted > 0 && head && await contentMergedInto(workspace.repo_root, head) !== null ? 0 : counted;
-  return { head, dirtyFiles, unmergedCommits, repository: realpathOr(workspace.repo_root), base };
+  const repository = realpathOr(workspace.repo_root);
+  if (!head) return { head, dirtyFiles, unmergedCommits: 0, repository, base };
+  const counted = await countUnmerged(workspace.repo_root, ref, head);
+  if (counted.missing.length || counted.unrelated) {
+    const uncomparable = counted.missing.length
+      ? `${counted.missing.map((name) => name === head ? `分支的提交 ${head.slice(0, 7)}` : `基准 ${base}`).join("、")}在仓库 ${displayPath(repository)} 里找不到`
+      : `分支和 ${base} 没有共同的历史`;
+    return { head, dirtyFiles, unmergedCommits: counted.count, repository, base, uncomparable };
+  }
+  const unmergedCommits = counted.count > 0 && await contentMergedInto(workspace.repo_root, head) !== null ? 0 : counted.count;
+  return { head, dirtyFiles, unmergedCommits, repository, base };
+}
+
+/**
+ * 分支（head）上有多少个提交不在 ref 里。比不了的两种情况不抛异常，交给调用方按「有没合并的改动、等用户决定」处理（#790）：
+ * - missing：比对用的提交在仓库里找不到（例如仓库换过历史，worktree 的提交只在旧仓库里）。这时 count 是 0。
+ * - unrelated：两边没有共同历史。count 是 head 的全部历史，不是「这条分支的改动」。
+ * 以前 rev-list 找不到提交就抛异常，清理扫描每次都在这里失败，这个 worktree 永远不会被清理，也没人告诉用户。
+ * 仓库打不开、找得到两个提交却还是失败（超时等）时照样抛出：出错永远不会导致删除。
+ */
+async function countUnmerged(
+  repoRoot: string, ref: string, head: string,
+): Promise<{ count: number; missing: string[]; unrelated: boolean }> {
+  let count: number;
+  try {
+    count = Number(await git(["rev-list", "--count", `${ref}..${head}`], repoRoot));
+  } catch (error) {
+    const missing = await missingCommits(repoRoot, [head, ref]);
+    if (!missing?.length) throw error;
+    return { count: 0, missing, unrelated: false };
+  }
+  if (count === 0) return { count, missing: [], unrelated: false };
+  try {
+    await git(["merge-base", ref, head], repoRoot);
+    return { count, missing: [], unrelated: false };
+  } catch (error) {
+    // merge-base 没有共同祖先时退出码是 1；别的错误不算「没有共同历史」。
+    return { count, missing: [], unrelated: (error as { code?: unknown }).code === 1 };
+  }
+}
+
+// names 里在仓库中找不到提交的那些。仓库本身打不开时为 null：那是别的错误，不是提交不在。
+async function missingCommits(repoRoot: string, names: string[]): Promise<string[] | null> {
+  try {
+    await git(["rev-parse", "--git-dir"], repoRoot);
+  } catch {
+    return null;
+  }
+  const missing: string[] = [];
+  for (const name of names) {
+    try {
+      await git(["rev-parse", "--verify", "--quiet", `${name}^{commit}`], repoRoot);
+    } catch {
+      missing.push(name);
+    }
+  }
+  return missing;
 }
 
 // 分支现在的提交。分支已经不在时（用户合并以后自己删了）是 null：目录也不在时，磁盘上没有可丢的东西。
@@ -1015,7 +1073,7 @@ async function landedEarlier(repoRoot: string, ref: string, head: string): Promi
 }
 
 function hasUnmergedChanges(changes: WorktreeChanges): boolean {
-  return changes.dirtyFiles.length > 0 || changes.unmergedCommits > 0;
+  return changes.dirtyFiles.length > 0 || changes.unmergedCommits > 0 || Boolean(changes.uncomparable);
 }
 
 /**
@@ -1116,6 +1174,12 @@ export function unmergedWorktreeText(
     : "";
   if (mergeStatus === "abandoned") {
     return `工作区 #${workspaceId} 是隔离 worktree，${what}${against}。改动已经放弃，但收尾没有完成：在工单上再点一次「放弃改动」，会走完并删掉 worktree。`;
+  }
+  // 比不了（#790）：系统合并不了这条分支，能走的是放弃，或者先留着、用户自己处理。
+  if (changes?.uncomparable) {
+    return `工作区 #${workspaceId} 是隔离 worktree，系统没法判断它的改动有没有合并：${changes.uncomparable}`
+      + `${changes.repository && changes.base ? `（比的是仓库 ${displayPath(changes.repository)} 的 ${changes.base}）` : ""}。`
+      + "系统也合并不了这条分支。不要这些改动，就在工单上点「放弃改动」，会删掉 worktree；要保留，就先不处理，worktree 留在原处。";
   }
   if (context.pullRequestClosed) {
     return `工作区 #${workspaceId} 是隔离 worktree，${what}${against}。这条分支的 PR 已经关闭、没有合并。`
@@ -1269,6 +1333,11 @@ async function integrateIsolatedWorkspaceNow(
 ): Promise<WorktreeDecisionResult> {
   const workspace = await repairWorktreeRepository(db, assertOwnedWorktree(db, id));
   const changes = await worktreeChanges(workspace);
+  // 比不了的分支（#790）git 合并不了：提交找不到，或者没有共同历史。说清楚，不去试合并、记成冲突。
+  if (changes.uncomparable) {
+    throw new Error(`worktree #${id} cannot be merged: ${changes.uncomparable}. `
+      + "Ask the user to abandon it, or to keep it and merge the work by hand");
+  }
   if (changes.dirtyFiles.length) {
     throw new Error(`worktree #${id} has uncommitted changes (${changes.dirtyFiles.join(", ")}); `
       + "ask the ticket agent to commit them, or abandon the worktree");
@@ -1413,27 +1482,37 @@ function lastMergeRequestAt(db: Db, workspace: Workspace): number | null {
 function askForMergeDecision(db: Db, workspace: Workspace, changes: WorktreeChanges, now: Date, ttlMs: number): void {
   const last = lastMergeRequestAt(db, workspace);
   if (last !== null && now.getTime() - last < ttlMs) return;
+  const { uncomparable } = changes;
+  // 比不了时（#790）不写提交数：找不到的提交数不出来，没有共同历史时数出来的是整段历史。
   const parts = [
-    changes.unmergedCommits ? `${changes.unmergedCommits} 个没合并的 commit` : "",
+    changes.unmergedCommits && !uncomparable ? `${changes.unmergedCommits} 个没合并的 commit` : "",
     changes.dirtyFiles.length ? `${changes.dirtyFiles.length} 个没提交的文件` : "",
-  ].filter(Boolean).join("、");
+  ].filter(Boolean).join("、") || "没合并的改动";
   const conflict = workspace.state === "blocked" || workspace.merge_status === "conflict";
   addActivity(db, {
     itemId: workspace.owner_item_id, actor: "system", kind: "decision",
     payload: {
       decision: MERGE_DECISION_REQUESTED, workspaceId: workspace.id, branch: workspace.branch,
       unmergedCommits: changes.unmergedCommits, dirtyFiles: changes.dirtyFiles, askedAt: now.toISOString(),
+      ...(uncomparable ? { uncomparable } : {}),
     },
   });
   tellLead(db, {
     itemId: workspace.owner_item_id,
-    summary: conflict
-      ? `工单 #${workspace.owner_item_id} 的隔离 worktree #${workspace.id}（分支 ${workspace.branch}）合并时冲突，还有${parts}没进用户的仓库，等用户处理`
-      : `工单 #${workspace.owner_item_id} 已结束，它的隔离 worktree #${workspace.id}（分支 ${workspace.branch}）有${parts}，等合并决定`,
+    summary: uncomparable
+      ? `工单 #${workspace.owner_item_id} 已结束，它的隔离 worktree #${workspace.id}（分支 ${workspace.branch}）没法和用户的仓库比对：${uncomparable}。系统合并不了，等用户决定放弃还是保留`
+      : conflict
+        ? `工单 #${workspace.owner_item_id} 的隔离 worktree #${workspace.id}（分支 ${workspace.branch}）合并时冲突，还有${parts}没进用户的仓库，等用户处理`
+        : `工单 #${workspace.owner_item_id} 已结束，它的隔离 worktree #${workspace.id}（分支 ${workspace.branch}）有${parts}，等合并决定`,
     payload: {
       inboxKind: "workspace_merge_decision", workspaceId: workspace.id, branch: workspace.branch, path: workspace.path,
       unmergedCommits: changes.unmergedCommits, dirtyFiles: changes.dirtyFiles, conflict,
-      nextStep: conflict
+      ...(uncomparable ? { uncomparable } : {}),
+      nextStep: uncomparable
+        ? `告诉用户 worktree ${displayPath(workspace.path)} 的分支 ${workspace.branch} 没法和他的仓库比对（${uncomparable}），系统合并不了。`
+          + "问用户：不要了就放弃（用户在对话里要求放弃时，在那一轮调 ticket_action 的 abandon，不可逆，只认用户这一轮）；"
+          + "要保留就先不动，worktree 留在原处，过一段时间系统会再问。没有用户同意不删。"
+        : conflict
         ? `告诉用户分支 ${workspace.branch} 和他的 checkout 冲突：用户自己合并并解决冲突后，系统会清理这个 worktree；或者用户在对话里要求放弃时，在那一轮调 ticket_action 的 abandon（不可逆，只认用户这一轮）。`
         : "问用户：合并（integrate_workspace）还是放弃。用户在对话里要求放弃时，在那一轮调 ticket_action 的 abandon（不可逆，只认用户这一轮）。没有用户同意不删。",
     },
@@ -1625,9 +1704,12 @@ async function sweepOrphans(
         let detail: Record<string, unknown> = {};
         if (worktree) {
           const dirtyFiles = (await git(["status", "--porcelain", "--untracked-files=normal"], path)).split("\n").filter(Boolean).slice(0, 20);
-          const unmergedCommits = worktree.head ? Number(await git(["rev-list", "--count", `HEAD..${worktree.head}`], repoRoot)) : 0;
-          removable = dirtyFiles.length === 0 && unmergedCommits === 0;
-          detail = { branch: worktree.branch, dirtyFiles, unmergedCommits };
+          // 比不了（提交找不到、没有共同历史，#790）时不删，和有没合并的提交一样问用户。
+          const counted = worktree.head ? await countUnmerged(repoRoot, "HEAD", worktree.head) : null;
+          const unmergedCommits = counted?.count ?? 0;
+          const uncomparable = Boolean(counted && (counted.missing.length || counted.unrelated));
+          removable = dirtyFiles.length === 0 && unmergedCommits === 0 && !uncomparable;
+          detail = { branch: worktree.branch, dirtyFiles, unmergedCommits, ...(uncomparable ? { uncomparable: true } : {}) };
           if (removable) {
             if (!(await retireWorktree(path, repoRoot))) await git(["worktree", "remove", path], repoRoot, WORKTREE_REMOVE_TIMEOUT_MS);
             const branch = worktree.branch?.replace(/^refs\/heads\//, "");
