@@ -7,9 +7,10 @@
 # - install-arch：在 archlinux 容器里跑 install.sh（pacman 装依赖）并启动 daemon。容器里没有 systemd 用户实例，
 #   install 退回后台进程（ops install 写明原因）。
 #
-# 只出产物，不自动发版。要把产物挂到一个已有的 release 上：手动运行，填 tag 并勾 upload。
-# - pull_request 上也跑：PR 里就能看到 Linux 能不能装、能不能跑。只有 contents: read，fork 的代码拿不到写权限。
-# - 只有手动运行并勾了 upload 时，upload job 才有 contents: write。第三方 action 固定到 commit SHA。
+# 只出产物，不发版：这个 workflow 只有 contents: read（写权限只给 release-macos 和 release-android，
+# scripts/desktop/test/release-workflow.test.ts 核对）。要把产物挂到 release 上：从这次运行下载 linux-x64、linux-arm64 两个产物，
+# 再手动上传。
+# - pull_request 上也跑：PR 里就能看到 Linux 能不能装、能不能跑。fork 的代码拿不到写权限。第三方 action 固定到 commit SHA。
 # - tag 和输入先校验格式，再经 env 带引号传给 shell，不用 ${{ }} 拼进脚本。
 name: release-linux
 
@@ -22,11 +23,6 @@ on:
         description: Release tag to package, for example v1.3.0 (empty means a CI build of this commit)
         required: false
         type: string
-      upload:
-        description: Attach the Linux bundles to the existing release of that tag
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -248,30 +244,3 @@ jobs:
           path: evidence
           if-no-files-found: warn
           retention-days: 14
-
-  upload:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload && inputs.tag != '' }}
-    needs: [package, install-ubuntu, install-arch]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      TAG: ${{ inputs.tag }}
-    steps:
-      - name: Fetch the bundles
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: linux-*
-          path: dist-linux
-          merge-multiple: true
-
-      - name: Attach them to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "The tag is not a version such as v1.3.0." >&2
-            exit 1
-          fi
-          gh release upload "$TAG" dist-linux/* --clobber --repo "$GITHUB_REPOSITORY"
