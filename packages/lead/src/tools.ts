@@ -3017,7 +3017,9 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
           return text(JSON.stringify({
             refused: true, action: params.action,
             reasons: ["正在运行的 Supervisor 版本太旧，没有部署闸门，也不会在重启前备份数据库。需要用户先重启一次 Supervisor"
-              + `（launchctl kickstart -k gui/$(id -u)/${APP_SERVICE_LABEL} 2>/dev/null || launchctl kickstart -k gui/$(id -u)/${activeLaunchdLabel()}），之后再请求。`],
+              + (process.platform === "linux"
+                ? "（systemctl --user restart bytezard-lead.service），之后再请求。"
+                : `（launchctl kickstart -k gui/$(id -u)/${APP_SERVICE_LABEL} 2>/dev/null || launchctl kickstart -k gui/$(id -u)/${activeLaunchdLabel()}），之后再请求。`)],
           }, null, 2));
         }
         const input = {
