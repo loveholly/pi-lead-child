@@ -237,7 +237,7 @@ daemon 常驻本机，supervisor 负责守护和自动拉起，所有数据存�
 ### Hermes 更强的地方
 
 - **能接的地方多。** Telegram、Discord、WhatsApp、Signal、邮件都能接；pi-lead-child 目前只接 Slack。
-- **能跑的地方多。** 本机、Docker、SSH，还有几种云沙箱；pi-lead-child 只跑在你的 Mac 上。
+- **能跑的地方多。** 本机、Docker、SSH，还有几种云沙箱；pi-lead-child 只跑在你的 Mac 或者 Linux 机器上。
 - **会自己长技能。** 做完复杂的任务，Hermes 会把做法写成技能，下次用时再改进。
 - **任务板更完整。** Hermes 的 Kanban 有依赖、自动派发和失败重试，和我们的工单很接近。
 - **更成熟。** 社区更大，模型选择更多，文档更全。
@@ -273,13 +273,64 @@ xattr -dr com.apple.quarantine "/Applications/Bytezard Lead.app"
 ```
 <!-- install-guide:zh:end -->
 
-dmg 在本仓库的 [Releases](../../releases/latest) 页面。要从源码构建，看下一节。
+dmg 在本仓库的 [Releases](../../releases/latest) 页面。要从源码构建，看下面的「快速开始」。
+
+
+## 在 Linux 上安装
+
+Linux 上装的是 daemon 和 `plc` 命令行，还没有桌面 App：用 daemon 提供的网页，或者用手机。运行包有 x86_64（`x64`）和 ARM64（`arm64`）两种。我们在 Ubuntu 24.04 和 Arch Linux 容器里实测过。安装脚本也能用在别的用 apt-get、pacman 或 dnf 的发行版上，例如 Debian、Omarchy、Fedora。
+
+1. 下载三个文件：`bytezard-lead-runtime-<版本>-linux-x64.tar.gz`、`manifest-linux-x64.json` 和 `install-linux.sh`。ARM64 的机器用 `linux-arm64` 的文件。
+2. 用你自己的用户运行安装脚本，不要用 root：
+
+   ```sh
+   bash install-linux.sh --archive bytezard-lead-runtime-<版本>-linux-x64.tar.gz --manifest manifest-linux-x64.json
+   ```
+
+3. 运行 `plc daemon status`，打开它显示的网关地址，用手机扫码配对。
+
+release 带 Linux 文件时，文件在 [Releases](../../releases/latest) 页面。还没有时，在 Actions 页面打开 `release-linux` workflow 最近一次成功的运行，下载 `linux-x64` 或 `linux-arm64` 产物。
+
+安装脚本做这几件事：
+
+- 用 apt-get、pacman 或 dnf 装 `bubblewrap`、`socat`、`ripgrep`、`git`、`curl` 和 libsecret 的 `secret-tool`，sudo 会问你的密码。自己装好了的话加 `--no-deps`。
+- 按 manifest 里的 SHA-256 核对运行包，解到 `~/.local/share/bytezard-lead/runtime/versions/<版本>/`，跑运行包的自检。
+- 启动 systemd 用户服务 `bytezard-lead.service`，并打开 linger：退出登录以后服务照常运行，开机时自动启动。
+- 建 `~/.local/bin/plc` 链接。
+
+升级：用新的运行包运行同一条命令。`~/.local/share/bytezard-lead/` 里的数据和设置都保留。脚本先备份账本；新版本起不来时，它恢复备份，再启动上一个版本。卸载服务：运行 `bash install-linux.sh --uninstall`，数据保留。
+
+### Linux 上沙箱起不来时
+
+Fairy 和执行者的命令在 bubblewrap 沙箱里跑，不会在沙箱外跑。bubblewrap 起不来时，命令失败，报错写明原因。
+
+- 缺 `bwrap`、`socat` 或 `rg` 时，用包管理器装 `bubblewrap socat ripgrep`。
+- Ubuntu 23.10 及以后，AppArmor 默认不让普通用户建用户命名空间。运行下面两条命令放开：
+
+  ```sh
+  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+  echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-bytezard-lead-userns.conf
+  ```
+
+`plc doctor` 会显示沙箱依赖、服务和密钥存在哪里。
+
+### Linux 上的服务、日志和密钥
+
+- 服务：`systemctl --user status bytezard-lead.service`。日志在 `~/.local/share/bytezard-lead/logs/`。容器里没有 systemd 用户实例时，脚本改为启动后台进程；机器重启以后要运行 `plc daemon start`。
+- 密钥：有桌面会话（GNOME Keyring、KWallet）时，保险库的密钥存在 Secret Service 里。没有时，密钥存在数据目录里一个权限为 0600 的文件里，`plc doctor` 会提示。`AM_API_KEY` 这类密钥可以用 `secret-tool store --label dev-secret:AM_API_KEY service dev-secret:AM_API_KEY account "$USER"` 存进 Secret Service，或者写进 `~/.local/share/bytezard-lead/config.json` 的 `env` 段。
+
+### Linux 上还没有的
+
+- 没有桌面 App：没有菜单栏图标、桌面通知和一键更新，也不能用「打开文件」。
+- 沙箱挡住 home 下 6 层以内找到的每个仓库的 `.git/hooks` 和 `.git/config`。bubblewrap 不认「任何仓库」这样的通配，所以更深的仓库、5 分钟以内新建的仓库挡不住。
+- 沙箱不能把 ssh-agent 交给执行者。工单分支由 daemon 替它们推送。
+- Hindsight 记忆服务没有在 Linux 上测过。默认的记忆（SQLite）能用。
 
 ---
 
 ## 快速开始
 
-需要 macOS 和 Node 24。
+需要 macOS 或 Linux，以及 Node 24。Linux 上的沙箱还要 `bubblewrap`、`socat` 和 `ripgrep`。
 
 ```bash
 npm install

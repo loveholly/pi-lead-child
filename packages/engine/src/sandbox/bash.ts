@@ -44,6 +44,10 @@ export function initSandbox(policy: SandboxPolicy): Promise<string | null> {
         if (missing) return missing;
         const userns = probeBubblewrap();
         if (userns) return userns;
+        // sandbox-runtime 在没有 seccomp 时只警告，Unix socket 就不挡了：沙箱里的命令能连上 daemon 的 plc.sock。
+        // macOS 上 Unix socket 只放行清单里的。挡不住就不跑（工单 #789：挡不了的显式报错，不悄悄放开）。
+        const blocking = linuxSandboxBlockers(candidate.checkDependencies());
+        if (blocking) return blocking;
       }
       await candidate.initialize(sandboxRuntimeConfig(policy) as Parameters<typeof candidate.initialize>[0], allowEveryHost);
       manager = candidate;
@@ -76,6 +80,17 @@ export function probeBubblewrap(
     + "多半是系统不让普通用户建用户命名空间：Ubuntu 23.10 及以后的 AppArmor 默认这样限制。"
     + "改法（要管理员权限）：sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0，"
     + "长期生效写进 /etc/sysctl.d/；或者给 bwrap 装一份 AppArmor 配置。也可以重新运行安装脚本 install.sh，它会检查并提示";
+}
+
+/**
+ * sandbox-runtime 的依赖检查里让 Linux 沙箱不能用的项：所有错误，加上 seccomp 不可用的警告（那时 Unix socket 不受限制）。
+ * 都没有时为 null。
+ */
+export function linuxSandboxBlockers(report: { errors: string[]; warnings: string[] }): string | null {
+  const blocking = [...report.errors, ...report.warnings.filter((warning) => /seccomp/i.test(warning))];
+  if (!blocking.length) return null;
+  return `沙箱起不来：${blocking.join("；")}。命令不会在沙箱外跑。`
+    + "seccomp 不可用时沙箱挡不住 Unix socket（包括 plc 自己的 plc.sock），所以不跑：运行包只支持 x64 和 arm64";
 }
 
 /** 测试用：关掉沙箱（代理、临时 CA），下一条命令按新的 policy 重新初始化。 */

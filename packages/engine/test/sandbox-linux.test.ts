@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { sandboxPolicy } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { probeBubblewrap, resetSandboxForTests, sandboxedBashOperations } from "../src/sandbox/bash.js";
+import { linuxSandboxBlockers, probeBubblewrap, resetSandboxForTests, sandboxedBashOperations } from "../src/sandbox/bash.js";
 
 describe("probeBubblewrap", () => {
   it("does nothing on macOS", () => {
@@ -22,6 +22,17 @@ describe("probeBubblewrap", () => {
     expect(problem).toContain("bwrap: setting up uid map: Permission denied");
     expect(problem).toContain("kernel.apparmor_restrict_unprivileged_userns=0");
     expect(problem).toContain("不会在沙箱外跑");
+  });
+});
+
+describe("linuxSandboxBlockers", () => {
+  it("treats a missing seccomp filter as a blocker, since Unix sockets would be open", () => {
+    expect(linuxSandboxBlockers({ errors: [], warnings: [] })).toBeNull();
+    expect(linuxSandboxBlockers({ errors: [], warnings: ["ripgrep is outdated"] })).toBeNull();
+    const problem = linuxSandboxBlockers({ errors: [], warnings: ["seccomp not available - unix socket access not restricted"] })!;
+    expect(problem).toContain("seccomp not available");
+    expect(problem).toContain("plc.sock");
+    expect(linuxSandboxBlockers({ errors: ["socat not installed"], warnings: [] })).toContain("socat not installed");
   });
 });
 
