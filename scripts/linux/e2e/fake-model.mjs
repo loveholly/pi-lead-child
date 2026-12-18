@@ -94,12 +94,12 @@ function streamChunks(body, turn, id) {
 
 let counter = 0;
 const server = createServer((request, response) => {
-  if (request.method === "GET" && /\/models$/.test(request.url ?? "")) {
+  if (request.method === "GET" && (request.url ?? "").endsWith("/models")) {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ object: "list", data: [{ id: "fake-model", object: "model" }] }));
     return;
   }
-  if (request.method !== "POST" || !/\/chat\/completions$/.test(request.url ?? "")) {
+  if (request.method !== "POST" || !(request.url ?? "").endsWith("/chat/completions")) {
     response.writeHead(404, { "content-type": "application/json" });
     response.end(JSON.stringify({ error: { message: `not found: ${request.method} ${request.url}` } }));
     return;

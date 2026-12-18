@@ -1,6 +1,6 @@
 # 测试
 
-本文说明仓库里的三套 vitest 测试怎样跑、怎样并发，以及哪些测试只在 macOS 上跑。
+本文说明仓库里的三套 vitest 测试怎样跑、怎样并发，哪些测试用真的沙箱，以及哪些测试只在 macOS 上跑。
 
 ## 三套测试
 
@@ -64,23 +64,33 @@ companion 的 `dom` 组和 `packages/components` 的测试都在 happy-dom 里�
 
 happy-dom 的 `getComputedStyle` 会解析 CSS 变量，颜色照写法给出（例如 `#1868DB`、`transparent`，不换成 `rgb(…)`）。断言某处用了某个 token 时，用 `test/render.tsx` 的 `cssVar('--c-surface')` 取这个 token 的值来比。
 
+## 用真的沙箱的测试
+
+下面这些测试用真的沙箱：macOS 上是 `sandbox-exec`，Linux 上是 bubblewrap（工单 #789）。Linux 上要装 bubblewrap、socat 和 ripgrep。
+装了就跑；CI 上（`CI=true`）不管装没装都跑，缺了就失败，不悄悄跳过（`@pi-lead-child/core/testing` 的 `realSandboxAvailable`）。
+pr-checks 的 root-tests 装这三个包，并用 `sysctl kernel.apparmor_restrict_unprivileged_userns=0` 让普通用户能建用户命名空间。
+
+| 文件 | 范围 |
+| --- | --- |
+| `packages/engine/test/sandbox-bash.test.ts` | 整个文件；Linux 另有一条：systemd 用户单元、自启动、钥匙串、别的仓库的钩子 |
+| `packages/engine/test/sandbox-extension.test.ts` | 整个文件 |
+| `packages/engine/test/sandbox-secrets.test.ts` | 整个文件 |
+| `packages/engine/test/sandbox-linux.test.ts` | 缺 bubblewrap 时命令不跑、报错写明装法（只在 Linux 上） |
+| `packages/lead/test/hands.test.ts` | `Lead's hands in a pi session` 一组 |
+
+Linux 的安装、常驻、升级回滚和最小任务不在单元测试里，在 `.github/workflows/release-linux.yml` 里实测。
+
 ## 只在 macOS 上跑的测试
 
-产品只有 macOS 版。下面这些测试用到 macOS 自己的东西，在别的系统上跳过。CI 跑在 ubuntu 上，所以 CI 不跑它们。发版前在 Mac 上跑一次全量 `npm test`，它们就都跑了。
+下面这些测试用到 macOS 自己的东西，在别的系统上跳过。CI 跑在 ubuntu 上，所以 CI 不跑它们。发版前在 Mac 上跑一次全量 `npm test`，它们就都跑了。
 
 | 文件 | 跳过的范围 | 依赖 |
 | --- | --- | --- |
-| `packages/engine/test/sandbox-bash.test.ts` | 整个文件 | 真的沙箱（`sandbox-exec`） |
-| `packages/engine/test/sandbox-extension.test.ts` | 整个文件 | 真的沙箱（`sandbox-exec`） |
-| `packages/engine/test/sandbox-secrets.test.ts` | 整个文件 | 真的沙箱（`sandbox-exec`） |
-| `packages/lead/test/hands.test.ts` | `Lead's hands in a pi session` 一组 | 真的沙箱里的 Lead bash |
 | `packages/core/test/sandbox-policy.test.ts` | `sandboxTrustEnv` 一组 | 钥匙串里的证书（`security`） |
 | `apps/daemon/test/vault-key.test.ts` | `the daemon's Keychain key` 一组 | 钥匙串 |
 | `scripts/desktop/test/agent-bundle.test.ts` | 两条签名的用例 | `codesign` |
 | `scripts/desktop/test/smoke.test.ts` | `smokeRuntime` 里查进程名的三条 | `ps -o comm=` 给出可执行文件的路径 |
 | `desktop/test/runtime-bundle.test.ts` | `unpackRuntime re-uses what did not change` 一组 | `cp -c`（APFS 克隆） |
-
-Linux 上的沙箱要 bubblewrap、socat 和 ripgrep。产品不在 Linux 上跑，所以 CI 不装它们，直接跳过前四个文件。
 
 新写一个依赖 macOS 的测试时：
 
