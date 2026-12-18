@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { dataDir as defaultDataDir } from "@pi-lead-child/core";
+import { dataDir as defaultDataDir, hostShell } from "@pi-lead-child/core";
 import {
   HOST_COMMAND_FINISHED_KIND, HOST_COMMAND_STARTED_KIND, hostCommandEntityKey, redactKnownValues, redactSecretText, secretEnvValues,
   type HostCommandJudgement, type HostCommandTurnOrigin, type HostCommandVia,
@@ -105,7 +105,7 @@ export function spawnHostProcess(command: string, options: {
   let size = 0;
   let cut = false;
   return new Promise((resolve) => {
-    const child = spawn(options.shell ?? "/bin/zsh", ["-lc", command], {
+    const child = spawn(options.shell ?? hostShell(), ["-lc", command], {
       cwd: options.cwd, env: { ...process.env, TERM: "dumb" }, stdio: ["ignore", "pipe", "pipe"], detached: true,
     });
     let timedOut = false;

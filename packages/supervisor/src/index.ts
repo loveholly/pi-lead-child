@@ -12,6 +12,7 @@ export * from "./deploy/hindsight.js";
 export * from "./deploy/hindsight-models.js";
 export * from "./deploy/keychain.js";
 export * from "./deploy/launchd.js";
+export * from "./deploy/systemd.js";
 export * from "./deploy/readiness.js";
 export * from "./deploy/release.js";
 export * from "./deploy/update-kind.js";

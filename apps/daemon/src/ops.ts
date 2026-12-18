@@ -5,7 +5,11 @@
 //                  用户 plc daemon stop 过、或者维护进行中时，supervisor 拒绝，退出码 3。
 //                  显式启动在维护进行中也被拒绝（退出码 3）
 //   stop           没有 supervisor 时停 daemon，并在 supervisor-state.json 里记下"用户停的"
-//   install        安装 launchd 常驻 supervisor（开发安装；运行包里运行时不查 AM_API_KEY）
+//   install [--root <安装根>/current]
+//                  安装常驻 supervisor：macOS 是 launchd（开发安装；运行包里运行时不查 AM_API_KEY），
+//                  Linux 是 systemd 的用户单元（工单 #789）。Linux 的安装脚本（scripts/linux/install.sh）传 --root：
+//                  单元写 current 软链接的路径，换版本只换 current。没有 systemd 用户实例（容器、WSL）时退回后台进程，
+//                  写明不会开机自启
 //   desktop-install --root <安装根>/current [--locale en|zh] [--progress-json] [--service app [--app-service-fingerprint <指纹>]]
 //                  桌面版：一条命令装好 launchd 服务并等到健康，按行输出 JSON 进度（supervisor 的 desktop-install.ts）。
 //                  --service app：后台服务由 App 用 SMAppService 注册（工单 #541），注册经 stdin/stdout 交给 App
@@ -20,7 +24,7 @@
 //   identity [--json]
 //                  后台服务的身份自检（工单 #541）：走 App 注册的服务还是旧 plist、launchd 的 label 和程序、App 和 lead-agent 的
 //                  签名身份、上次安装时 launchd 这一步的结果（supervisor 的 service-identity.ts）。只读
-//   uninstall      卸载 launchd 常驻
+//   uninstall      卸载常驻（macOS 的 launchd，Linux 的 systemd 用户单元）
 //   doctor         只读诊断
 //   lead-model     显示 Lead 模型与 provider
 //   lead-use SPEC  把 Lead 默认模型写入 config.json
@@ -33,16 +37,18 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, statfsSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   DAEMON_ONLY_ENV_NAMES,
   captureLoginShellPath, dataDir, dbPath, defaultDataDir, distDir, envConfigPath, isPreRenameDataDir, loadEnvConfig,
+  sandboxDependencyProblem, secretServiceAvailable,
   isReleaseRuntime, packageSource, preRenameDataDir, projectRoot, runtimeAssetPaths, saveLoginShellPath, workspaceDir,
 } from "@pi-lead-child/core";
 import {
   activeLaunchdLabel, AGENT_BINARY, agentStatus, appServiceLink, formatServiceIdentity, resetLegacyPrivacy, serviceIdentity, autoStartRefusal, bootstrapAgent, installAgentBinary, itemsBlockingMaintenance,
   launchAgentsDir, launchctl, runDataDirMigration, socketListening, SUPERVISOR_WAIT_MS, buildsFreshReal, ensureRunningTimeoutMs, hasReleaseManifest, plistPath as launchdPlistPath,
-  KEEP_DEV_INSTALL_ENV, isAppServiceFingerprint, preRenamePlistPaths, readReleaseManifest, runDesktopInstall, loadSupervisorState, saveSupervisorState, dbProbesReal, distFreshReal, formatChecks, installAgent, keychainSecretExists,
+  KEEP_DEV_INSTALL_ENV, isAppServiceFingerprint, installSystemdUnit, systemdUnitContent, systemdUnitPath, systemdUnitStatus,
+  systemdUserAvailable, uninstallSystemdUnit, preRenamePlistPaths, readReleaseManifest, runDesktopInstall, loadSupervisorState, saveSupervisorState, dbProbesReal, distFreshReal, formatChecks, installAgent, keychainSecretExists,
   plistContent, plistPath, resolveDaemonOnlyKey, resolveKeyReal, runDoctor, supervisorListening, supervisorRequest, supervisorSockPath,
   uninstallAgent, uninstallHindsightService, type BuildOutput, type DoctorProbes, type SupervisorStatus,
 } from "@pi-lead-child/supervisor";
@@ -58,7 +64,7 @@ import {
 import { formatSchedTrace, readTraceLogLines, readTraceSessionEntries, SCHED_TRACE_ID, schedTrace, unitsOf } from "./sched-trace.js";
 
 const PROJECT_ROOT = projectRoot();
-const USAGE = "usage: ops.mjs start [--auto] | stop | install | desktop-install --root <dir> [--locale en|zh] [--progress-json] [--service app [--app-service-fingerprint <fingerprint>]] | login-shell-path | selfcheck | migrate-data-dir [--locale en|zh] [--follow] | identity [--json] | uninstall | doctor | lead-model | lead-use <provider/model> | ledger-guard status|uninstall | sched-trace <unit_…|turn_…> [--log <file>]...";
+const USAGE = "usage: ops.mjs start [--auto] | stop | install [--root <dir>] | desktop-install --root <dir> [--locale en|zh] [--progress-json] [--service app [--app-service-fingerprint <fingerprint>]] | login-shell-path | selfcheck | migrate-data-dir [--locale en|zh] [--follow] | identity [--json] | uninstall | doctor | lead-model | lead-use <provider/model> | ledger-guard status|uninstall | sched-trace <unit_…|turn_…> [--log <file>]...";
 const SCHED_TRACE_USAGE = "usage: plc sched trace <unit_…|turn_…> [--log <file>]...";
 // start --auto 被 supervisor 拒绝（plc 的 daemon-link.ts 认这个退出码）。
 const AUTO_START_REFUSED = 3;
@@ -81,9 +87,9 @@ function supervisorCommand(): { bin: string; args: string[] } {
   };
 }
 
-function spawnSupervisorDetached(): void {
+function spawnSupervisorDetached(command: { bin: string; args: string[] } = supervisorCommand()): void {
   const logFd = openSync(join(dataDir(), "supervisor.log"), "a");
-  const { bin, args } = supervisorCommand();
+  const { bin, args } = command;
   const proc = spawn(bin, args, { detached: true, stdio: ["ignore", logFd, logFd], env: process.env });
   proc.unref();
 }
@@ -245,7 +251,13 @@ async function stop(): Promise<number> {
 
 // 停掉正在跑的 supervisor 和 daemon：launchd 管的先 bootout，自己起的发 shutdown。install 和 desktop-install 共用。
 async function stopRunningService(): Promise<void> {
-  if ((await agentStatus()) !== null) {
+  // Linux：systemd 管着的先 stop（KillMode=process，supervisor 自己排空、停 daemon），再看有没有自己起的。
+  if (process.platform === "linux") {
+    if ((await systemdUnitStatus()) !== null) {
+      await systemctlStop();
+      await waitForSupervisorStopped();
+    }
+  } else if ((await agentStatus()) !== null) {
     await uninstallAgent(plistPath());
     await waitForSupervisorStopped();
   }
@@ -269,7 +281,60 @@ async function placeDevAgent(dir: string): Promise<{ binary: string; launcher: s
   });
 }
 
-async function install(): Promise<number> {
+async function systemctlStop(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    execFile("systemctl", ["--user", "stop", "bytezard-lead.service"], { timeout: 330_000 }, () => resolve());
+  });
+}
+
+// Linux 的安装（工单 #789）：systemd 的用户单元代替 LaunchAgent。--root 是运行包的 <安装根>/current（安装脚本传）；
+// 不给时是开发 checkout：用这个 Node 和 dist。运行包里不查 AM_API_KEY（同 macOS）。
+async function installLinux(args: string[]): Promise<number> {
+  const root = flagValue(args, "--root");
+  if (args.includes("--root") && (!root || !isAbsolute(root))) { console.error(USAGE); return 2; }
+  const command = root
+    ? { bin: join(root, "bin", "lead-agent"), args: [join(root, "apps", "daemon", "dist", "supervisor.mjs")], cwd: root }
+    : { bin: process.execPath, args: [join(distDir(), "supervisor.mjs")], cwd: PROJECT_ROOT };
+  if (!existsSync(command.args[0]!)) { console.error(root ? `${command.args[0]} 不存在` : "先构建: npm run build"); return 1; }
+  const release = root ? hasReleaseManifest(root) : hasReleaseManifest(PROJECT_ROOT);
+  const configuredKey = resolveKeyReal(dataDir(), {}, "AM_API_KEY") === "config";
+  if (!release && !configuredKey && !keychainSecretExists("AM_API_KEY")) {
+    console.error(
+      "无法安装：后台服务没有可持久读取的 AM_API_KEY。把它写进 "
+      + `${envConfigPath()} 的 env 段，或者存进 Secret Service：secret-tool store --label dev-secret:AM_API_KEY service dev-secret:AM_API_KEY account "$USER"`,
+    );
+    return 1;
+  }
+  const sandboxProblem = sandboxDependencyProblem();
+  if (sandboxProblem) console.error(`警告：${sandboxProblem}`);
+  await stopRunningService();
+  const logDir = join(dataDir(), "logs");
+  mkdirSync(logDir, { recursive: true });
+  // systemd 起的服务的 PATH 很短：和桌面版一样，先存下登录 shell 的 PATH，supervisor 和 daemon 读它。
+  const login = await captureLoginShellPath();
+  if (login.state === "ok") saveLoginShellPath(dataDir(), login);
+  const systemd = await systemdUserAvailable();
+  if (systemd.ok) {
+    const unit = await installSystemdUnit(systemdUnitPath(), systemdUnitContent({
+      nodeBin: command.bin, entry: command.args[0]!, cwd: command.cwd, logDir,
+    }));
+    await waitForSupervisor(60_000);
+    await supervisorRequest({ type: "ensure_running" }, { timeoutMs: ensureRunningTimeoutMs() });
+    console.log(`已安装并启动 Supervisor（systemd 用户单元）: ${unit}\n日志: ${logDir}/supervisor.{out,err}.log`);
+    console.log("要在退出登录以后、开机时也运行，打开 linger：loginctl enable-linger \"$USER\"");
+    return 0;
+  }
+  console.error(`没有可用的 systemd 用户实例（${systemd.reason}）。改为后台进程启动：现在能用，但不会开机自启，`
+    + "重启机器以后要再运行 plc daemon start。");
+  spawnSupervisorDetached({ bin: command.bin, args: command.args });
+  await waitForSupervisor(60_000);
+  await supervisorRequest({ type: "ensure_running" }, { timeoutMs: ensureRunningTimeoutMs() });
+  console.log(`Supervisor 与 daemon 已启动（后台进程），日志: ${join(dataDir(), "supervisor.log")}`);
+  return 0;
+}
+
+async function install(args: string[] = []): Promise<number> {
+  if (process.platform === "linux") return installLinux(args);
   const entry = join(distDir(), "supervisor.mjs");
   if (!existsSync(entry)) { console.error("先构建: npm run build"); return 1; }
   // 还没迁移的开发机：不在旧目录旁边另装一个新任务。
@@ -574,6 +639,12 @@ async function identity(json: boolean): Promise<number> {
 }
 
 async function uninstall(): Promise<void> {
+  if (process.platform === "linux") {
+    await uninstallSystemdUnit(systemdUnitPath());
+    if (await supervisorListening()) await supervisorRequest({ type: "shutdown" }, { timeoutMs: 35_000 }).catch(() => {});
+    console.log("已卸载 systemd 用户单元（Supervisor 和 daemon 已停止；数据目录保留）");
+    return;
+  }
   const label = activeLaunchdLabel();
   await uninstallAgent(join(launchAgentsDir(), `${label}.plist`), label);
   // Hindsight 记忆服务是独立的 launchd 任务，一起停掉。它的数据（Postgres 里的库或者 ~/.pg0）留着。
@@ -605,11 +676,22 @@ async function doctor(): Promise<number> {
     },
     launchdLoaded: async () => {
       try {
-        return (await agentStatus()) !== null;
+        return process.platform === "linux" ? (await systemdUnitStatus()) !== null : (await agentStatus()) !== null;
       } catch {
         return false;
       }
     },
+    // Linux 的服务名、沙箱依赖和凭证存储（工单 #789）。macOS 不传，doctor 的输出不变。
+    ...(process.platform === "linux" ? {
+      serviceName: "systemd user unit",
+      sandboxProblem: () => sandboxDependencyProblem(),
+      secretStore: (): "secret-service" | "file" => {
+        const key = join(dataDir(), "connections.key");
+        if (existsSync(`${key}-store`)) return "secret-service";
+        if (existsSync(key)) return "file";
+        return secretServiceAvailable() ? "secret-service" : "file";
+      },
+    } : {}),
     // daemon 和 plc 各有一份构建产物，两份都要新于源码。
     distFresh: () => buildsFreshReal([
       appBuild("daemon", DAEMON_PACKAGES, join(distDir(), "supervisor.mjs")),
@@ -766,11 +848,16 @@ try {
 }
 
 const [command, ...args] = process.argv.slice(2);
+// 只有 macOS 有的命令（桌面版 App、改名迁移、App 的服务身份）：Linux 上直接说明，不去调 launchctl、codesign（工单 #789）。
+const MACOS_ONLY_COMMANDS = ["desktop-install", "migrate-data-dir", "identity"];
 try {
-  switch (command) {
+  if (process.platform !== "darwin" && command && MACOS_ONLY_COMMANDS.includes(command)) {
+    console.error(`${command} 只在 macOS 上用（桌面版 App 和 launchd）。Linux 上用 install、uninstall、start、stop、doctor。`);
+    process.exitCode = 2;
+  } else switch (command) {
     case "start": process.exitCode = await start(args.includes("--auto"), args.includes("--force")); break;
     case "stop": process.exitCode = await stop(); break;
-    case "install": process.exitCode = await install(); break;
+    case "install": process.exitCode = await install(args); break;
     case "desktop-install": process.exitCode = await desktopInstall(args); break;
     case "login-shell-path": process.exitCode = await loginShellPath(); break;
     case "selfcheck": process.exitCode = selfcheck(); break;

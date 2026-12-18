@@ -7,7 +7,8 @@
 // 合并以后、迁移以前，开发机上还是旧目录和旧任务，而主 checkout 的构建在任何一次重启时就会生效。这段时间里
 // 代码照旧用旧目录和旧任务（preRenameLayoutActive），不新建一个空的数据目录，也不再装一个 Hindsight 抢同一个端口。
 import { existsSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 /** 改名以前的数据目录，相对 home。 */
 export const PRE_RENAME_DATA_DIR = ".pi-lead-child";
@@ -16,11 +17,38 @@ export const PRE_RENAME_HINDSIGHT_LABEL = "com.pi-lead-child.hindsight";
 /** 更早的 daemon 任务（supervisor 出现以前），装和卸的时候顺手 bootout。 */
 export const PRE_RENAME_COORDINATORD_LABEL = "com.pi-lead-child.coordinatord";
 
-/** 新的数据目录，相对 home（第 9 节决定 6）。 */
+/** 新的数据目录，相对 home（第 9 节决定 6）。macOS 用这个。 */
 export const DATA_DIR_SEGMENTS = ["Library", "Application Support", "Bytezard Lead"] as const;
+/** Linux 的数据目录名：放在 $XDG_DATA_HOME 下（缺省 ~/.local/share）。 */
+export const LINUX_DATA_DIR_NAME = "bytezard-lead";
 
-export function defaultDataDir(home: string): string {
+/** $XDG_DATA_HOME：设了并且是绝对路径时用它，否则是 ~/.local/share（XDG Base Directory 规范）。 */
+export function xdgDataHome(home: string, env: Record<string, string | undefined> = process.env): string {
+  const value = env.XDG_DATA_HOME?.trim();
+  return value && isAbsolute(value) ? value : join(home, ".local", "share");
+}
+
+/**
+ * 缺省的数据目录。macOS 是 ~/Library/Application Support/Bytezard Lead；Linux 是 $XDG_DATA_HOME/bytezard-lead
+ * （缺省 ~/.local/share/bytezard-lead）。只按系统分，不按发行版分。
+ */
+export function defaultDataDir(
+  home: string, platform: NodeJS.Platform = process.platform, env: Record<string, string | undefined> = process.env,
+): string {
+  if (platform === "linux") return join(xdgDataHome(home, env), LINUX_DATA_DIR_NAME);
   return join(home, ...DATA_DIR_SEGMENTS);
+}
+
+/**
+ * 给模型和人看的缺省数据目录：home 写成 ~，不带结尾的斜杠。macOS 上是 ~/Library/Application Support/Bytezard Lead。
+ * 设了 XDG_DATA_HOME 并且不在 home 下时，写它的绝对路径。
+ */
+export function defaultDataDirLabel(
+  home: string = homedir(), platform: NodeJS.Platform = process.platform, env: Record<string, string | undefined> = process.env,
+): string {
+  const dir = defaultDataDir(home, platform, env);
+  const rel = relative(home, dir);
+  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? `~/${rel}` : dir;
 }
 
 export function preRenameDataDir(home: string): string {

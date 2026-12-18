@@ -69,7 +69,7 @@ import {
 } from "@pi-lead-child/engine";
 import { acceptanceCriteriaText, recordedDeliverySnapshot } from "@pi-lead-child/engine";
 import { ACCEPTANCE_CRITERIA_LIMITS, addAcceptanceCriteria, normalizeCriterionTexts } from "@pi-lead-child/store";
-import { localIso, projectRoot, readTailLines, tildeHome } from "@pi-lead-child/core";
+import { defaultDataDirLabel, localIso, psAllProcessesArgs, projectRoot, readTailLines, tildeHome } from "@pi-lead-child/core";
 import type { RuntimeId, Item, ItemPriority, ItemStage, Run, RunPurpose, VerificationPolicy, Workspace } from "@pi-lead-child/core";
 import type { AttachableLaunch } from "@pi-lead-child/runtime";
 import {
@@ -2997,7 +2997,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
         "向 Supervisor 提交受限维护请求。restart 和 upgrade 都会运行主 checkout 里构建好的代码：Supervisor 先检查只部署已提交的代码——"
         + "主 checkout 里会进构建的代码有没提交的改动、或者 dist 不是从干净的 commit 构建的，就拒绝并返回原因（refused=true）。"
         + "通过后 Supervisor 等 Lead 这一轮结束（busy=false）、等接管不了的 Run 排空，停 daemon，把数据库备份到 "
-        + "~/Library/Application Support/Bytezard Lead/backups/，启动并验证 schema。不能传 shell、路径、SQL 或强制中断参数。",
+        + `${defaultDataDirLabel()}/backups/，启动并验证 schema。不能传 shell、路径、SQL 或强制中断参数。`,
       parameters: Type.Object({
         action: Type.Union([Type.Literal("restart"), Type.Literal("upgrade")]),
         reason: Type.String({ minLength: 1 }),
@@ -3378,7 +3378,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 400 })),
       }),
       execute: async (_id, params: { match?: string; limit?: number }) => {
-        const { stdout } = await execFileAsync("/bin/ps", ["-axo", "pid=,ppid=,etime=,rss=,command="], {
+        const { stdout } = await execFileAsync("/bin/ps", psAllProcessesArgs("pid=,ppid=,etime=,rss=,command="), {
           encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 15_000,
         });
         const needle = params.match?.trim().toLowerCase() ?? "";

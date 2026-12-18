@@ -12,6 +12,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { defaultLoginShell } from "./platform.js";
 
 const MARKER = "__PLC_LOGIN_ENV__";
 
@@ -36,7 +37,7 @@ export function parseLoginShellEnv(output: string): Record<string, string> | nul
  * 值里可能有密钥：只给 mergeLoginShellEnv 挑选，不要整个存下或者打印。
  */
 export function loginShellEnv(options: { shell?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Record<string, string> | null {
-  const shell = options.shell ?? options.env?.SHELL ?? process.env.SHELL ?? "/bin/zsh";
+  const shell = options.shell ?? options.env?.SHELL ?? process.env.SHELL ?? defaultLoginShell();
   try {
     const result = spawnSync(shell, ["-ilc", `printf '%s' ${MARKER}; command env -0`], {
       encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: options.timeoutMs ?? 8_000,

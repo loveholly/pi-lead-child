@@ -16,7 +16,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
-import { sandboxEnv, sandboxRuntimeConfig, type SandboxPolicy } from "@pi-lead-child/core";
+import { findOnPath, sandboxDependencyProblem, sandboxEnv, sandboxRuntimeConfig, type SandboxPolicy } from "@pi-lead-child/core";
 import { isSpawnFailureErrno, markSandboxSpawnHealthy, recordSandboxSpawnFailure } from "./health.js";
 
 type SandboxManagerModule = typeof import("@anthropic-ai/sandbox-runtime");
@@ -36,6 +36,11 @@ export function initSandbox(policy: SandboxPolicy): Promise<string | null> {
       const module = await import("@anthropic-ai/sandbox-runtime") as SandboxManagerModule;
       const candidate = module.SandboxManager;
       if (!candidate.isSupportedPlatform()) return `这个系统（${process.platform}）不支持沙箱`;
+      // Linux：先查 bubblewrap、socat、ripgrep（工单 #789）。缺了就是不能用，写明装法，不起没有沙箱的命令。
+      const missing = sandboxDependencyProblem();
+      if (missing) return missing;
+      const userns = probeBubblewrap();
+      if (userns) return userns;
       await candidate.initialize(sandboxRuntimeConfig(policy) as Parameters<typeof candidate.initialize>[0], allowEveryHost);
       manager = candidate;
       return null;
@@ -44,6 +49,29 @@ export function initSandbox(policy: SandboxPolicy): Promise<string | null> {
     }
   })();
   return ready;
+}
+
+/**
+ * Linux：bubblewrap 能不能建隔离（用户命名空间）。能时为 null，不能时是写明原因和改法的一句话。
+ * Ubuntu 23.10 起 AppArmor 默认限制没有特权的用户命名空间，bwrap 会报「setting up uid map: Permission denied」这类错。
+ * 只在初始化时跑一次。macOS 上不跑。
+ */
+export function probeBubblewrap(
+  platform: NodeJS.Platform = process.platform,
+  run: (file: string, args: string[]) => { status: number | null; stderr: string; error?: Error } = (file, args) => {
+    const result = spawnSync(file, args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "ignore", "pipe"] });
+    return { status: result.status, stderr: result.stderr ?? "", ...(result.error ? { error: result.error } : {}) };
+  },
+): string | null {
+  if (platform !== "linux") return null;
+  const bwrap = findOnPath("bwrap") ?? "bwrap";
+  const result = run(bwrap, ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-user", "--unshare-net", "--", "/bin/true"]);
+  if (!result.error && result.status === 0) return null;
+  const detail = (result.error?.message ?? result.stderr).trim().split(/\r?\n/)[0] ?? "";
+  return `沙箱起不来：bubblewrap 建不了隔离（${detail || `退出码 ${result.status}`}）。命令不会在沙箱外跑。`
+    + "多半是系统不让普通用户建用户命名空间：Ubuntu 23.10 及以后的 AppArmor 默认这样限制。"
+    + "改法（要管理员权限）：sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0，"
+    + "长期生效写进 /etc/sysctl.d/；或者给 bwrap 装一份 AppArmor 配置。也可以重新运行安装脚本 install.sh，它会检查并提示";
 }
 
 /** 测试用：关掉沙箱（代理、临时 CA），下一条命令按新的 policy 重新初始化。 */

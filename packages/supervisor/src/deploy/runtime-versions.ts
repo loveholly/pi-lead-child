@@ -12,6 +12,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
+import { psAllProcessesArgs } from "@pi-lead-child/core";
 
 // 和 scripts/desktop/lib/release.ts 同一条规则：版本号就是目录名。
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
@@ -74,7 +75,7 @@ export function pruneRuntimeVersions(o: PruneRuntimeVersionsOptions): PruneRunti
 
 // 只在这里比对路径，不输出命令行（里面可能有别的程序的参数）。
 function psCommands(): string[] {
-  return execFileSync("/bin/ps", ["-axww", "-o", "command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n");
+  return execFileSync("/bin/ps", psAllProcessesArgs("command=", { wide: true }), { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n");
 }
 
 /**

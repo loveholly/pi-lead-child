@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { Readable } from "node:stream";
@@ -26,7 +26,7 @@ import {
 } from "./typed-failure.js";
 import {
   claudeSandboxSettings, dataDir, sandboxCacheEnv, sandboxPolicy, sandboxTrustEnv, type TypedFailure,
-  warmGitDirs, warmSandboxTrustBundle,
+  claudeSandboxTmpDir, sandboxDependencyProblem, warmGitDirs, warmHomeGitRepos, warmSandboxTrustBundle,
 } from "@pi-lead-child/core";
 import { adapterProfile, type RuntimeProfile } from "./profile.js";
 import { childEnvironment } from "./environment.js";
@@ -295,6 +295,8 @@ export function classifyClaudeFailure(evidence: FailureEvidence): TypedFailure {
   if (evidence.errorCode === "claude_error_max_turns") return typedFailure("task_failed", evidence);
   if (evidence.errorCode === "claude_tool_channel_unavailable") return typedFailure("tool_channel_unavailable", evidence);
   if (evidence.errorCode === "claude_tool_channel_failed") return typedFailure("tool_channel_failed", evidence);
+  // Linux 上沙箱缺依赖（工单 #789）：装好以前重试也一样失败，要用户装包。
+  if (evidence.errorCode === "claude_sandbox_unavailable") return typedFailure("runtime_start_failed", evidence);
   if (SESSION_NOT_FOUND.test(evidence.message ?? "")) return typedFailure("session_not_found", evidence);
   if (MODEL_NOT_AVAILABLE.test(evidence.message ?? "")) return typedFailure("model_unsupported", evidence);
   return typedFailure(matchProviderFailure(evidence.message) ?? residualFailureCode(evidence), evidence);
@@ -447,9 +449,29 @@ export class ClaudeRuntime implements AgentRuntime {
     const queue = new AsyncEventQueue<ReturnType<RuntimeEventSequencer["event"]>>();
     const sequencer = new RuntimeEventSequencer(request.runId);
     const emit = (event: RuntimeEventInput): void => queue.push(sequencer.event(event));
+    // Linux 上沙箱缺 bubblewrap、socat 或 ripgrep 时不起 Claude Code（工单 #789）：设置里写了不许绕开沙箱，
+    // 但不能把边界押在 CLI 怎么处理缺依赖上。这次运行直接失败，原因写明装法。只读的轻子 agent 不用沙箱设置，不查。
+    const sandboxProblem = request.agentTask ? null : sandboxDependencyProblem();
+    if (sandboxProblem) {
+      const exit: RuntimeExit = {
+        ok: false, exitCode: null, signal: null, externalSessionId: null,
+        errorCode: "claude_sandbox_unavailable", errorMessage: sandboxProblem,
+      };
+      emit({ type: "run.started", runtime: "claude", model: request.model ?? null });
+      emit({
+        type: "run.failed", exitCode: null, errorCode: exit.errorCode!, error: sandboxProblem,
+        failure: classifyClaudeFailure({ errorCode: exit.errorCode, message: sandboxProblem }),
+      });
+      queue.end();
+      return { pid: null, events: queue, interrupt: async () => {}, wait: async () => exit };
+    }
     const mcpConfig = request.mcpServer ? writeMcpConfig(request.mcpServer) : null;
     // 沙箱策略要的 git 目录和根证书先在子进程里查好：buildArgs 和下面的环境只读缓存（2026-11-03）。
-    await Promise.all([warmGitDirs([request.workdir]), warmSandboxTrustBundle()]);
+    // Linux 上还要 home 下的仓库（core 的 linuxRepoDenyWrite）。
+    await Promise.all([
+      warmGitDirs([request.workdir]), warmSandboxTrustBundle(),
+      ...(process.platform === "linux" ? [warmHomeGitRepos(homedir())] : []),
+    ]);
     const args = this.buildArgs(request, mcpConfig?.path ?? null);
 
     let proc: LaunchedProcess;
@@ -1111,11 +1133,11 @@ function claudeBin(): string {
   return process.env.PLC_CLAUDE_BIN ?? "claude";
 }
 
-// Claude Code 命令里的 $TMPDIR 是 /private/tmp/claude-<uid>。后台命令的输出在
+// Claude Code 命令里的 $TMPDIR 是 /private/tmp/claude-<uid>（Linux 上是 /tmp/claude-<uid>，core 的 claudeSandboxTmpDir）。后台命令的输出在
 // <那里>/<工作目录，非字母数字换成 -><会话号>/tasks/（2026-10-29）。
 function claudeTempFiles(context: { workdir: string | null; sessionId: string | null }): { tmpdir: string; tasks: string | null } | null {
   if (typeof process.getuid !== "function") return null;
-  const tmpdir = `/private/tmp/claude-${process.getuid()}`;
+  const tmpdir = claudeSandboxTmpDir(process.getuid());
   const tasks = context.workdir && context.sessionId
     ? `${tmpdir}/${context.workdir.replace(/[^A-Za-z0-9]/g, "-")}/${context.sessionId}/tasks/`
     : null;
