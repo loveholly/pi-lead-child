@@ -769,3 +769,12 @@ describe("claudePermissionMode", () => {
     expect(claudePermissionMode({ PLC_CLAUDE_PERMISSION_MODE: "yolo" })).toBe("auto");
   });
 });
+
+// 工单 #789：Linux 上沙箱缺 bubblewrap、socat 或 ripgrep 时，这次运行算起不来、要改配置（装包），不是任务失败。
+describe("classifyClaudeFailure when the Linux sandbox is missing", () => {
+  it("is a runtime start failure that needs config", async () => {
+    const { classifyClaudeFailure } = await import("../src/claude.js");
+    expect(classifyClaudeFailure({ errorCode: "claude_sandbox_unavailable", message: "Linux 上的沙箱缺 bwrap（bubblewrap）" }))
+      .toMatchObject({ code: "runtime_start_failed", scope: "runtime", needs: "config" });
+  });
+});

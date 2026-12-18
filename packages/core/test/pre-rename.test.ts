@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { dataDir } from "../src/config.js";
-import { defaultDataDir, installedDataDir, isPreRenameDataDir, preRenameDataDir, preRenameLayoutActive } from "../src/pre-rename.js";
+import { defaultDataDir, defaultDataDirLabel, installedDataDir, isPreRenameDataDir, preRenameDataDir, preRenameLayoutActive } from "../src/pre-rename.js";
 import { sandboxPolicy } from "../src/sandbox-policy.js";
 import { tempDir } from "../testing/temp-dirs.js";
 
@@ -19,10 +19,21 @@ afterEach(() => {
 
 describe("the data folder name", () => {
   it("is ~/Library/Application Support/Bytezard Lead", () => {
-    expect(defaultDataDir("/Users/alice")).toBe("/Users/alice/Library/Application Support/Bytezard Lead");
+    expect(defaultDataDir("/Users/alice", "darwin")).toBe("/Users/alice/Library/Application Support/Bytezard Lead");
+    expect(defaultDataDirLabel("/Users/alice", "darwin")).toBe("~/Library/Application Support/Bytezard Lead");
     expect(preRenameDataDir("/Users/alice")).toBe("/Users/alice/.pi-lead-child");
     expect(isPreRenameDataDir("/Users/alice/.pi-lead-child/", "/Users/alice")).toBe(true);
     expect(isPreRenameDataDir("/Users/alice/Library/Application Support/Bytezard Lead", "/Users/alice")).toBe(false);
+  });
+
+  // 工单 #789：Linux 按 XDG Base Directory 放，不按发行版分。
+  it("is $XDG_DATA_HOME/bytezard-lead on Linux, ~/.local/share/bytezard-lead without it", () => {
+    expect(defaultDataDir("/home/alice", "linux", {})).toBe("/home/alice/.local/share/bytezard-lead");
+    expect(defaultDataDir("/home/alice", "linux", { XDG_DATA_HOME: "/data/xdg" })).toBe("/data/xdg/bytezard-lead");
+    // 相对路径的 XDG_DATA_HOME 按规范忽略。
+    expect(defaultDataDir("/home/alice", "linux", { XDG_DATA_HOME: "relative" })).toBe("/home/alice/.local/share/bytezard-lead");
+    expect(defaultDataDirLabel("/home/alice", "linux", {})).toBe("~/.local/share/bytezard-lead");
+    expect(defaultDataDirLabel("/home/alice", "linux", { XDG_DATA_HOME: "/data/xdg" })).toBe("/data/xdg/bytezard-lead");
   });
 
   it("uses the new folder on a new Mac, and creates it", () => {

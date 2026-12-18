@@ -13,8 +13,8 @@ const execFileAsync = promisify(execFile);
 export const DEFAULT_NODE_DIST_URL = "https://nodejs.org/dist";
 export const SHASUMS_FILE = "SHASUMS256.txt";
 
-export function nodeTarballName(version: string, arch: string): string {
-  return `node-v${version}-darwin-${arch}.tar.gz`;
+export function nodeTarballName(version: string, arch: string, platform: "darwin" | "linux" = "darwin"): string {
+  return `node-v${version}-${platform}-${arch}.tar.gz`;
 }
 
 /** SHASUMS256.txt 的每一行是「<64 位十六进制哈希>  <文件名>」。返回文件名到哈希的表。 */
@@ -52,11 +52,11 @@ async function fetchText(fetchImpl: FetchLike, url: string): Promise<string> {
  * 缓存里已有的 tar.gz 只有哈希对得上才复用，对不上就重新下载一次再校验。
  */
 export async function fetchVerifiedNode(o: {
-  version: string; arch: string; cacheDir: string; baseUrl?: string; fetchImpl?: FetchLike; log?: (line: string) => void;
+  version: string; arch: string; platform?: "darwin" | "linux"; cacheDir: string; baseUrl?: string; fetchImpl?: FetchLike; log?: (line: string) => void;
 }): Promise<{ tarball: string; sha256: string }> {
   const fetchImpl = o.fetchImpl ?? ((url: string) => fetch(url));
   const base = `${(o.baseUrl ?? DEFAULT_NODE_DIST_URL).replace(/\/+$/, "")}/v${o.version}`;
-  const name = nodeTarballName(o.version, o.arch);
+  const name = nodeTarballName(o.version, o.arch, o.platform);
   const sums = parseShasums(await fetchText(fetchImpl, `${base}/${SHASUMS_FILE}`));
   const expected = sums.get(name);
   if (!expected) throw new Error(`${base}/${SHASUMS_FILE} 里没有 ${name}`);
@@ -77,8 +77,10 @@ export async function fetchVerifiedNode(o: {
 }
 
 /** 从 Node 的 tar.gz 里只取出 bin/node，复制到 dest（权限 0755）。 */
-export async function extractNodeBinary(o: { tarball: string; version: string; arch: string; dest: string; workDir: string }): Promise<void> {
-  const member = `node-v${o.version}-darwin-${o.arch}/bin/node`;
+export async function extractNodeBinary(o: {
+  tarball: string; version: string; arch: string; platform?: "darwin" | "linux"; dest: string; workDir: string;
+}): Promise<void> {
+  const member = `node-v${o.version}-${o.platform ?? "darwin"}-${o.arch}/bin/node`;
   const scratch = mkdtempSync(join(o.workDir, "node-extract-"));
   try {
     await execFileAsync("tar", ["-xzf", o.tarball, "-C", scratch, member]);

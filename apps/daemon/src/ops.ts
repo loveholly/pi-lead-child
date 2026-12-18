@@ -5,7 +5,7 @@
 //                  用户 plc daemon stop 过、或者维护进行中时，supervisor 拒绝，退出码 3。
 //                  显式启动在维护进行中也被拒绝（退出码 3）
 //   stop           没有 supervisor 时停 daemon，并在 supervisor-state.json 里记下"用户停的"
-//   install [--root <安装根>/current]
+//   install [--root <安装根>/current] [--no-service]
 //                  安装常驻 supervisor：macOS 是 launchd（开发安装；运行包里运行时不查 AM_API_KEY），
 //                  Linux 是 systemd 的用户单元（工单 #789）。Linux 的安装脚本（scripts/linux/install.sh）传 --root：
 //                  单元写 current 软链接的路径，换版本只换 current。没有 systemd 用户实例（容器、WSL）时退回后台进程，
@@ -64,7 +64,7 @@ import {
 import { formatSchedTrace, readTraceLogLines, readTraceSessionEntries, SCHED_TRACE_ID, schedTrace, unitsOf } from "./sched-trace.js";
 
 const PROJECT_ROOT = projectRoot();
-const USAGE = "usage: ops.mjs start [--auto] | stop | install [--root <dir>] | desktop-install --root <dir> [--locale en|zh] [--progress-json] [--service app [--app-service-fingerprint <fingerprint>]] | login-shell-path | selfcheck | migrate-data-dir [--locale en|zh] [--follow] | identity [--json] | uninstall | doctor | lead-model | lead-use <provider/model> | ledger-guard status|uninstall | sched-trace <unit_…|turn_…> [--log <file>]...";
+const USAGE = "usage: ops.mjs start [--auto] | stop | install [--root <dir>] [--no-service] | desktop-install --root <dir> [--locale en|zh] [--progress-json] [--service app [--app-service-fingerprint <fingerprint>]] | login-shell-path | selfcheck | migrate-data-dir [--locale en|zh] [--follow] | identity [--json] | uninstall | doctor | lead-model | lead-use <provider/model> | ledger-guard status|uninstall | sched-trace <unit_…|turn_…> [--log <file>]...";
 const SCHED_TRACE_USAGE = "usage: plc sched trace <unit_…|turn_…> [--log <file>]...";
 // start --auto 被 supervisor 拒绝（plc 的 daemon-link.ts 认这个退出码）。
 const AUTO_START_REFUSED = 3;
@@ -313,7 +313,8 @@ async function installLinux(args: string[]): Promise<number> {
   // systemd 起的服务的 PATH 很短：和桌面版一样，先存下登录 shell 的 PATH，supervisor 和 daemon 读它。
   const login = await captureLoginShellPath();
   if (login.state === "ok") saveLoginShellPath(dataDir(), login);
-  const systemd = await systemdUserAvailable();
+  // --no-service：不装 systemd 单元，直接起后台进程（容器、只想试一下的时候）。
+  const systemd = args.includes("--no-service") ? { ok: false, reason: "--no-service" } : await systemdUserAvailable();
   if (systemd.ok) {
     const unit = await installSystemdUnit(systemdUnitPath(), systemdUnitContent({
       nodeBin: command.bin, entry: command.args[0]!, cwd: command.cwd, logDir,

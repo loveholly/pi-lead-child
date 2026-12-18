@@ -4,12 +4,12 @@
 // 没绑定主机的，沙箱里没有。
 import { afterEach, describe, expect, it } from "vitest";
 import { sandboxPolicy, SANDBOX_SECRET_HOSTS_ENV } from "@pi-lead-child/core";
-import { tempDir } from "@pi-lead-child/core/testing";
+import { tempDir, realSandboxAvailable } from "@pi-lead-child/core/testing";
 import { resetSandboxForTests, sandboxedBashOperations } from "../src/sandbox/bash.js";
 
-// 用真的沙箱，只在 macOS 上跑。Linux 上的沙箱要 bubblewrap、socat 和 ripgrep，CI 的 ubuntu runner 不装它们，
-// 产品也只有 macOS 版，所以在别的系统上跳过（docs/testing.md 的「只在 macOS 上跑的测试」）。
-const supported = process.platform === "darwin";
+// 用真的沙箱：macOS 上是 sandbox-exec，Linux 上是 bubblewrap（要 bubblewrap、socat 和 ripgrep，CI 的 ubuntu runner 装它们）。
+// 在哪里跑见 core/testing 的 realSandboxAvailable（工单 #789）。
+const supported = realSandboxAvailable;
 
 async function run(ops: ReturnType<typeof sandboxedBashOperations>, command: string, cwd: string) {
   let output = "";

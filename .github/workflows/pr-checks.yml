@@ -8,19 +8,22 @@
 #   任何一片失败或者没有交出报告，这个 job 就失败。
 #   vitest 5 起 blob 报告缺省写在 .vitest/blob/ 下（以前是 .vitest-reports/），--merge-reports 缺省也读这个目录。
 #
-# 根测试以前跑在 macos-15 上。macOS runner 要排队（两次没排到），也慢。产品只有 macOS 版，但大多数测试不依赖 macOS。
-# 真的依赖 macOS 的测试在别的系统上跳过（describe.runIf / it.skipIf），只在发版前的 Mac 上跑。清单见 docs/testing.md，
-# 现在是这些：
-#   packages/engine/test/sandbox-bash.test.ts        真的沙箱（sandbox-exec）
-#   packages/engine/test/sandbox-extension.test.ts   真的沙箱（sandbox-exec）
-#   packages/engine/test/sandbox-secrets.test.ts     真的沙箱（sandbox-exec）
-#   packages/lead/test/hands.test.ts                 真的沙箱（sandbox-exec）里的 Lead bash
+# 根测试以前跑在 macos-15 上。macOS runner 要排队（两次没排到），也慢。大多数测试不依赖系统。
+# 用真的沙箱的测试在这里也跑（工单 #789，产品支持 Linux 以后）：Linux 上的沙箱是 bubblewrap，要 bubblewrap、socat 和
+# ripgrep，root-tests 装它们，并让普通用户能建用户命名空间（Ubuntu 23.10 起 AppArmor 默认不让）。CI=true 时缺了就失败，
+# 不悄悄跳过（core/testing 的 realSandboxAvailable）：
+#   packages/engine/test/sandbox-bash.test.ts        真的沙箱（Linux 上另有一条：systemd 用户单元、自启动、钥匙串、别的仓库的钩子）
+#   packages/engine/test/sandbox-extension.test.ts   真的沙箱
+#   packages/engine/test/sandbox-secrets.test.ts     真的沙箱
+#   packages/engine/test/sandbox-linux.test.ts       缺 bubblewrap 时命令不跑、报错写明装法（只在 Linux 上）
+#   packages/lead/test/hands.test.ts                 真的沙箱里的 Lead bash
+# 真的依赖 macOS 的测试在别的系统上跳过（describe.runIf / it.skipIf），只在发版前的 Mac 上跑。清单见 docs/testing.md：
 #   packages/core/test/sandbox-policy.test.ts        sandboxTrustEnv 一组：钥匙串里的证书（security）
 #   apps/daemon/test/vault-key.test.ts               the daemon's Keychain key 一组：钥匙串
 #   scripts/desktop/test/agent-bundle.test.ts        两条：codesign
 #   scripts/desktop/test/smoke.test.ts               smokeRuntime 里查进程名的三条：ps -o comm= 给出可执行文件的路径
 #   desktop/test/runtime-bundle.test.ts              unpackRuntime re-uses what did not change 一组：cp -c（APFS 克隆）
-# Linux 上的沙箱要 bubblewrap、socat 和 ripgrep，产品不在 Linux 上跑，所以不装它们，直接跳过。
+# Linux 的安装、常驻和最小任务在 release-linux.yml 里实测。
 #
 # - lint 全仓库只用根目录的 .oxlintrc.json。npm run lint 从仓库根跑，apps/companion 的文件也在里面，所以不再单独跑
 #   companion 的 lint（它的 lint 脚本也是用同一份配置的 oxlint）。expo lint 写死了 ESLint，换不成 oxlint。
@@ -191,11 +194,16 @@ jobs:
           git config --global user.name "pr-checks"
           git config --global user.email "pr-checks@example.com"
 
-      # 沙箱外执行命令（run_on_host、免沙箱的 bash）用 /bin/zsh -lc，和 macOS 上一样。ubuntu runner 没有 zsh。
-      - name: Install zsh for the host-command tests
+      # 沙箱外执行命令（run_on_host、免沙箱的 bash）的测试按 /bin/zsh -lc 写，和 macOS 上一样；ubuntu runner 没有 zsh。
+      # Linux 上的沙箱要 bubblewrap、socat 和 ripgrep（工单 #789）。
+      - name: Install zsh and the sandbox packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zsh
+          sudo apt-get install -y --no-install-recommends zsh bubblewrap socat ripgrep
+
+      # Ubuntu 23.10 起 AppArmor 不让普通用户建用户命名空间，bubblewrap 建不了沙箱（报 setting up uid map: Permission denied）。
+      - name: Let bubblewrap create user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       # runtime 目录按可执行文件在不在判断 codex、claude 能不能用（packages/runtime 的 locateExecutable）。
       # 开发机上装着这两个 CLI，runner 上没有，点名 codex 的测试就退回 pi，报 "child runtime 'pi' is not configured"。

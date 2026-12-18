@@ -36,11 +36,15 @@ export function initSandbox(policy: SandboxPolicy): Promise<string | null> {
       const module = await import("@anthropic-ai/sandbox-runtime") as SandboxManagerModule;
       const candidate = module.SandboxManager;
       if (!candidate.isSupportedPlatform()) return `这个系统（${process.platform}）不支持沙箱`;
-      // Linux：先查 bubblewrap、socat、ripgrep（工单 #789）。缺了就是不能用，写明装法，不起没有沙箱的命令。
-      const missing = sandboxDependencyProblem();
-      if (missing) return missing;
-      const userns = probeBubblewrap();
-      if (userns) return userns;
+      // Linux：先查 bubblewrap、socat、ripgrep，再试 bubblewrap 能不能建隔离（工单 #789）。不能用时写明原因和装法，
+      // 不起没有沙箱的命令。sandbox-runtime 自己也查依赖，但它的报错是英文的一串名字，不说怎么装。
+      // 只在真的 sandbox-runtime 上查（它有 checkDependencies）：测试里换成假的沙箱时不查。
+      if (process.platform === "linux" && typeof candidate.checkDependencies === "function") {
+        const missing = sandboxDependencyProblem();
+        if (missing) return missing;
+        const userns = probeBubblewrap();
+        if (userns) return userns;
+      }
       await candidate.initialize(sandboxRuntimeConfig(policy) as Parameters<typeof candidate.initialize>[0], allowEveryHost);
       manager = candidate;
       return null;

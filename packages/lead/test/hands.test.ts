@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { sandboxPolicy } from "@pi-lead-child/core";
-import { tempDir } from "@pi-lead-child/core/testing";
+import { tempDir, realSandboxAvailable } from "@pi-lead-child/core/testing";
 import { createItem, openDb } from "@pi-lead-child/store";
 import { resetSandboxForTests } from "@pi-lead-child/engine";
 import { credentialGuardExtension } from "../src/credential-guard.js";
@@ -18,9 +18,9 @@ import {
 import type { LeadTurnOrigin } from "../src/turn-origin.js";
 import { installToolAbortGuard, type ToolAbortGuardOptions } from "../src/tool-abort-guard.js";
 
-// 用真的沙箱，只在 macOS 上跑。Linux 上的沙箱要 bubblewrap、socat 和 ripgrep，CI 的 ubuntu runner 不装它们，
-// 产品也只有 macOS 版，所以在别的系统上跳过（docs/testing.md 的「只在 macOS 上跑的测试」）。
-const supported = process.platform === "darwin";
+// 用真的沙箱：macOS 上是 sandbox-exec，Linux 上是 bubblewrap（要 bubblewrap、socat 和 ripgrep，CI 的 ubuntu runner 装它们）。
+// 在哪里跑见 core/testing 的 realSandboxAvailable（工单 #789）。
+const supported = realSandboxAvailable;
 type Step = Parameters<ReturnType<typeof fauxProvider>["setResponses"]>[0][number];
 const call = (name: string, args: Record<string, unknown>): Step =>
   fauxAssistantMessage([fauxToolCall(name, args as never)], { stopReason: "toolUse" });

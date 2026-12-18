@@ -12,11 +12,12 @@ import { promisify } from "node:util";
 import { RUNTIME_ASSETS } from "@pi-lead-child/core";
 import { AGENT_BINARY, installAgent, type SignFn } from "./agent-bundle.js";
 import { copyExternals, externalClosure, type ClosureEntry, type Lockfile } from "./externals.js";
+import { assertElfArch } from "./elf.js";
 import { assertMachOArch } from "./macho.js";
 import { extractNodeBinary, fetchVerifiedNode, type FetchLike } from "./node-dist.js";
 import {
-  hashComponents, hashFiles, MANIFEST_FILE, RELEASE_FILE, releaseManifest, runtimeArchiveName, sha256File, sourceMapArchiveName,
-  SUPPORTED_ARCH, updateManifest, type ReleaseManifest, type UpdateManifest,
+  DARWIN_TARGET, hashComponents, hashFiles, manifestFileName, RELEASE_FILE, releaseManifest, runtimeArchiveName, sha256File,
+  sourceMapArchiveName, updateManifest, type PackTarget, type ReleaseManifest, type UpdateManifest,
 } from "./release.js";
 
 const execFileAsync = promisify(execFile);
@@ -59,6 +60,8 @@ exec "$ROOT/bin/lead-agent" "$ROOT/apps/cli/dist/cli.mjs" "$@"
 `;
 
 export interface PackOptions {
+  /** 打哪个系统、哪个架构的包。缺省是 macOS arm64（桌面版）。Linux 的包不签名，原生文件按 ELF 核对架构（工单 #789）。 */
+  target?: PackTarget;
   repoRoot: string;
   outDir: string;
   version: string;
@@ -135,7 +138,14 @@ function copyDist(source: string, target: string): void {
 
 export async function packRuntime(o: PackOptions): Promise<PackResult> {
   const log = o.log ?? (() => {});
-  const arch = SUPPORTED_ARCH;
+  const target = o.target ?? DARWIN_TARGET;
+  const arch = target.arch;
+  const linux = target.platform === "linux";
+  // 原生文件的架构核对：macOS 是 Mach-O，Linux 是 ELF。
+  const assertArch = (path: string, label: string) => linux ? assertElfArch(path, label, arch) : assertMachOArch(path, label, arch);
+  if (linux && process.platform !== "linux") {
+    throw new Error("Linux 的运行包要在 Linux 上打：node_modules 里 better-sqlite3 的原生模块要是 Linux 的");
+  }
   const repoRoot = resolve(o.repoRoot);
   const outDir = resolve(o.outDir);
   if (outDir === repoRoot) throw new Error("--out 不能是仓库根目录");
@@ -146,10 +156,10 @@ export async function packRuntime(o: PackOptions): Promise<PackResult> {
   }
 
   const runtimeDir = join(outDir, "runtime");
-  const archiveName = runtimeArchiveName(o.version);
+  const archiveName = runtimeArchiveName(o.version, target);
   const archive = join(outDir, archiveName);
-  const manifestPath = join(outDir, MANIFEST_FILE);
-  const sourceMapArchive = join(outDir, sourceMapArchiveName(o.version));
+  const manifestPath = join(outDir, manifestFileName(target));
+  const sourceMapArchive = join(outDir, sourceMapArchiveName(o.version, target));
   // 只清掉这个脚本自己产出的东西，cache 留着。
   for (const path of [runtimeDir, archive, manifestPath, sourceMapArchive]) rmSync(path, { recursive: true, force: true });
   mkdirSync(join(runtimeDir, "bin"), { recursive: true });
@@ -157,15 +167,17 @@ export async function packRuntime(o: PackOptions): Promise<PackResult> {
   // Node：官方二进制，校验哈希，改名为 lead-agent（设计文档第 9 节决定 6、7），用自己的标识重新做 ad-hoc 签名，
   // 再建软链接 bin/Bytezard Lead 给 launchd 用：登录项显示这个软链接的名字，进程名还是 lead-agent（第 8.7 节，做法 1b）。
   const node = await fetchVerifiedNode({
-    version: o.nodeVersion, arch, cacheDir: join(outDir, "cache", "node"), baseUrl: o.nodeDistUrl, fetchImpl: o.fetchImpl, log,
+    version: o.nodeVersion, arch, platform: target.platform, cacheDir: join(outDir, "cache", "node"), baseUrl: o.nodeDistUrl,
+    fetchImpl: o.fetchImpl, log,
   });
   await installAgent({
     root: runtimeDir,
     placeBinary: async (dest) => {
-      await extractNodeBinary({ tarball: node.tarball, version: o.nodeVersion, arch, dest, workDir: outDir });
-      assertMachOArch(dest, AGENT_BINARY, arch);
+      await extractNodeBinary({ tarball: node.tarball, version: o.nodeVersion, arch, platform: target.platform, dest, workDir: outDir });
+      assertArch(dest, AGENT_BINARY);
     },
-    sign: o.sign,
+    // Linux 没有代码签名这一步：进程名、后台项目的显示都不靠签名。
+    sign: linux ? async () => {} : o.sign,
   });
   // 给 #!/usr/bin/env node 的脚本用（pi 的 bin 就是这样的脚本）。
   symlinkSync("lead-agent", join(runtimeDir, "bin", "node"));
@@ -188,10 +200,10 @@ export async function packRuntime(o: PackOptions): Promise<PackResult> {
   log(`node_modules：${externals.length} 个包（${o.externals.join("、")} 及其依赖）`);
   const sqlite = join(runtimeDir, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node");
   if (!existsSync(sqlite)) throw new Error("运行包里没有 better-sqlite3 的原生模块 build/Release/better_sqlite3.node");
-  assertMachOArch(sqlite, "better-sqlite3 的 .node 文件", arch);
+  assertArch(sqlite, "better-sqlite3 的 .node 文件");
 
   // 其余的 Mach-O 文件也用发版证书签（工单 #541）：bin/lead-agent 上面签过了。
-  if (o.signMachO) {
+  if (o.signMachO && !linux) {
     const native = machOFiles(runtimeDir, [AGENT_BINARY]);
     for (const file of native) await o.signMachO(join(runtimeDir, file));
     log(`签名：${native.length} 个原生文件（${native.join("、") || "没有"}）`);
@@ -200,6 +212,7 @@ export async function packRuntime(o: PackOptions): Promise<PackResult> {
   const release = releaseManifest({
     version: o.version, node: o.nodeVersion, schemaVersion: o.schemaVersion, sourceTree: o.sourceTree,
     builtAt: o.now ?? new Date(), repository: o.repository, files: await hashFiles(runtimeDir), components: hashComponents(runtimeDir),
+    arch,
   });
   writeJson(join(runtimeDir, RELEASE_FILE), release);
 

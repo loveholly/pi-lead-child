@@ -587,3 +587,29 @@ describe("eventLogReal（真实 probe）", () => {
     expect(existsSync(join(dir, "missing.db"))).toBe(false);
   });
 });
+
+// 工单 #789：Linux 上 ops 传服务名、沙箱依赖和凭证存储；macOS 不传，输出不变。
+describe("doctor on Linux", () => {
+  it("names the systemd unit and reports the sandbox packages and the secret store", async () => {
+    const checks = await runDoctor({
+      ...okProbes,
+      serviceName: "systemd user unit",
+      sandboxProblem: () => "Linux 上的沙箱缺 bwrap（bubblewrap），命令不会在沙箱外跑。",
+      secretStore: () => "file",
+    });
+    expect(checks.find((check) => check.name === "systemd user unit")).toBeTruthy();
+    expect(checks.find((check) => check.name === "launchd job")).toBeUndefined();
+    const sandbox = checks.find((check) => check.name === "沙箱依赖")!;
+    expect(sandbox.ok).toBe(false);
+    expect(sandbox.fix).toMatch(/apt-get install -y bubblewrap socat ripgrep/);
+    const store = checks.find((check) => check.name === "凭证存储")!;
+    expect(store.ok).toBeNull();
+    expect(store.detail).toMatch(/0600/);
+  });
+
+  it("adds no Linux rows when the probes are not given", async () => {
+    const checks = await runDoctor(okProbes);
+    expect(checks.find((check) => check.name === "launchd job")).toBeTruthy();
+    expect(checks.some((check) => check.name === "沙箱依赖" || check.name === "凭证存储")).toBe(false);
+  });
+});

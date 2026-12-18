@@ -2,6 +2,8 @@
 // 先在仓库根运行 npm run build && npm run build:web，再运行：
 //   node --import tsx scripts/desktop/pack-runtime.ts --arch arm64 --version 1.3.0 --repository <owner>/<repo>
 // 产出 out/runtime/、out/bytezard-lead-runtime-<版本>-arm64.tar.gz 和 out/manifest.json。用法见 docs/desktop/runtime-bundle.md。
+// Linux（工单 #789，在 Linux 上运行）：加 --platform linux --arch x64|arm64，产出
+// out/bytezard-lead-runtime-<版本>-linux-<架构>.tar.gz 和 out/manifest-linux-<架构>.json，不签名。
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -20,7 +22,9 @@ const signApp = createRequire(import.meta.url)("../../desktop/scripts/sign-app.c
 try {
   const args = parsePackArgs(process.argv.slice(2));
   const root = projectRoot();
+  const linux = args.platform === "linux";
   const result = await packRuntime({
+    target: { platform: args.platform, arch: args.arch },
     repoRoot: root,
     outDir: args.out ? resolve(args.out) : join(root, "out"),
     version: args.version,
@@ -32,8 +36,10 @@ try {
     nodeDistUrl: args.nodeDistUrl ?? undefined,
     log: (line) => console.log(`[pack-runtime] ${line}`),
     // 有发版证书时 bin/lead-agent 也用它签（工单 #541）；没有时 ad-hoc，并打印警告。
-    sign: releaseAgentSigner(process.env, signApp, (line) => console.warn(`[pack-runtime] ${line}`)),
-    signMachO: releaseMachOSigner(process.env, signApp),
+    ...(linux ? {} : {
+      sign: releaseAgentSigner(process.env, signApp, (line) => console.warn(`[pack-runtime] ${line}`)),
+      signMachO: releaseMachOSigner(process.env, signApp),
+    }),
   });
   console.log(JSON.stringify({
     ok: true, runtime: result.runtimeDir, archive: result.archive, manifest: result.manifestPath,

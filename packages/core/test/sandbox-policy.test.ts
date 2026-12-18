@@ -1,4 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { mkdirSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "../testing/temp-dirs.js";
+import {
+  LINUX_SANDBOX_COMMANDS, resetHomeGitRepoCacheForTests, sandboxDenyWriteHome, SANDBOX_DENY_WRITE_HOME_LINUX, SANDBOX_DENY_READ_HOME_LINUX,
+  sandboxDependencyProblem, scanHomeGitRepos,
+} from "../src/sandbox-policy.js";
 import {
   claudeSandboxSettings, deniedHomeWritesIn, parseSecretHosts, SANDBOX_DENY_WRITE_HOME, sandboxDenyWriteHomeLabels, SANDBOX_DEFAULT_DOMAINS, SANDBOX_EXTRA_DOMAINS_ENV, SANDBOX_SECRET_HOSTS_ENV,
   sandboxAllowedDomains, sandboxCacheEnv, sandboxEnv, sandboxPolicy, sandboxWriteBlocker, sandboxRuntimeConfig, sandboxSecrets, sandboxToolNote,
@@ -9,7 +16,7 @@ describe("deniedHomeWritesIn", () => {
   const home = "/Users/alice";
 
   it("labels every entry of SANDBOX_DENY_WRITE_HOME once, in order", () => {
-    const labels = sandboxDenyWriteHomeLabels();
+    const labels = sandboxDenyWriteHomeLabels("darwin");
     expect(labels).toHaveLength(SANDBOX_DENY_WRITE_HOME.length);
     expect(labels).toContain("~/.pi");
     expect(labels).toContain("~/Library/LaunchAgents");
@@ -43,7 +50,7 @@ describe("sandboxPolicy", () => {
   // 自己的账本密钥」。
   it("writes home, the run's own directories and the temp dirs, and blocks paths that run outside the sandbox", () => {
     const policy = sandboxPolicy({
-      role: "executor", writable: ["/repo.plc-workspaces/item-1", "relative/path"], home, dataDir: `${home}/.pi-lead-child`,
+      role: "executor", writable: ["/repo.plc-workspaces/item-1", "relative/path"], home, dataDir: `${home}/.pi-lead-child`, platform: "darwin",
       env: { PATH: `/usr/bin:${home}/.local/bin:${home}/.nvm/versions/node/v24/bin` },
     });
     expect(policy.allowWrite).toEqual(expect.arrayContaining([home, "/repo.plc-workspaces/item-1", "/tmp"]));
@@ -61,7 +68,7 @@ describe("sandboxPolicy", () => {
   });
 
   it("reads CLI logins, and denies private keys and the data dir's secrets", () => {
-    const policy = sandboxPolicy({ role: "lead", writable: [], home, dataDir: "/data", env: {} });
+    const policy = sandboxPolicy({ role: "lead", writable: [], home, dataDir: "/data", env: {}, platform: "darwin" });
     expect(policy.denyRead).toEqual(expect.arrayContaining([`${home}/.ssh/id_*`, `${home}/.gnupg`, `${home}/Library/Keychains`]));
     for (const path of [".ssh", ".aws", ".config/gh/hosts.yml", ".netrc", ".kube", ".config/acme"]) {
       expect(policy.denyRead).not.toContain(`${home}/${path}`);
@@ -269,5 +276,66 @@ describe("sandboxPolicyAsync", () => {
       process.env.PATH = path;
     }
     expect(policy.allowWrite).toContain(join(realpathSync(repo), ".git"));
+  });
+});
+
+// 工单 #789：Linux 的边界和 macOS 的一样挡，另外挡 Linux 上会在沙箱外执行的地方。bubblewrap 不认写路径的通配，
+// 所以 home 下各个仓库的 .git/hooks 和 .git/config 写成具体路径。
+describe("the Linux boundary", () => {
+  it("keeps every macOS entry and adds the Linux autostart, session and keyring paths", () => {
+    const linux = sandboxDenyWriteHome("linux");
+    for (const entry of SANDBOX_DENY_WRITE_HOME) expect(linux).toContain(entry);
+    for (const entry of [".config/systemd/user", ".config/autostart", ".config/hypr", ".pam_environment", ".local/share/keyrings"]) {
+      expect(linux).toContain(entry);
+    }
+    // macOS 的清单不变。
+    expect(sandboxDenyWriteHome("darwin")).toEqual(SANDBOX_DENY_WRITE_HOME);
+    for (const entry of SANDBOX_DENY_WRITE_HOME_LINUX) expect(sandboxDenyWriteHome("darwin")).not.toContain(entry);
+    expect(deniedHomeWritesIn("cp x ~/.config/systemd/user/evil.service", "/home/alice", "linux")).toEqual(["~/.config/systemd/user"]);
+    expect(deniedHomeWritesIn("cp x ~/.config/systemd/user/evil.service", "/home/alice", "darwin")).toEqual([]);
+  });
+
+  it("turns the repositories in home into concrete hook and config paths, and drops glob entries", () => {
+    // 策略里的路径是真实路径（macOS 上 /tmp 是 /private/tmp 的链接）。
+    const home = realpathSync(tempDir("plc-linux-home-"));
+    for (const repo of ["Workspace/app", ".local/share/omarchy", "node_modules/pkg", ".cache/x/repo"]) {
+      mkdirSync(join(home, repo, ".git", "hooks"), { recursive: true });
+    }
+    resetHomeGitRepoCacheForTests();
+    expect(scanHomeGitRepos(home)).toEqual([join(home, ".local/share/omarchy"), join(home, "Workspace/app")]);
+    const policy = sandboxPolicy({ role: "executor", writable: [], home, dataDir: join(home, ".local/share/bytezard-lead"), env: {}, platform: "linux" });
+    for (const repo of ["Workspace/app", ".local/share/omarchy"]) {
+      expect(policy.denyWrite).toContain(join(home, repo, ".git", "hooks"));
+      expect(policy.denyWrite).toContain(join(home, repo, ".git", "config"));
+    }
+    expect(policy.denyWrite.some((path) => path.includes("*"))).toBe(false);
+    expect(policy.denyWrite).toContain(join(home, ".config/systemd/user"));
+    expect(policy.denyWrite).toContain(join(home, ".zshrc"));
+    expect(policy.denyWrite).toContain(join(home, ".local/share/bytezard-lead", "plc.db"));
+    for (const entry of SANDBOX_DENY_READ_HOME_LINUX) expect(policy.denyRead).toContain(join(home, entry));
+    expect(policy.denyRead).toContain(join(home, ".ssh/id_*"));
+    expect(policy.denyRead).toContain(join(home, ".local/share/bytezard-lead", "connections.key"));
+    resetHomeGitRepoCacheForTests();
+  });
+});
+
+describe("sandboxDependencyProblem", () => {
+  const all = () => "/usr/bin/x";
+  it("needs nothing on macOS", () => {
+    expect(sandboxDependencyProblem("darwin", () => null)).toBeNull();
+  });
+
+  it("is satisfied on Linux when bwrap, socat and rg are on PATH", () => {
+    expect(sandboxDependencyProblem("linux", all)).toBeNull();
+    expect(LINUX_SANDBOX_COMMANDS.map((entry) => entry.command)).toEqual(["bwrap", "socat", "rg"]);
+  });
+
+  it("names what is missing and how to install it, and says the command does not run outside the sandbox", () => {
+    const problem = sandboxDependencyProblem("linux", (command) => (command === "bwrap" ? null : "/usr/bin/x"))!;
+    expect(problem).toContain("bwrap（bubblewrap）");
+    expect(problem).not.toContain("socat（");
+    expect(problem).toContain("sudo apt-get install -y bubblewrap");
+    expect(problem).toContain("sudo pacman -S --needed bubblewrap");
+    expect(problem).toContain("不会在沙箱外跑");
   });
 });

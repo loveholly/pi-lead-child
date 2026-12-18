@@ -1,0 +1,277 @@
+# Linux 的运行包、安装和最小任务（工单 #789）。三组 job：
+# - package：在 Linux 上打 x64 和 arm64 的运行包（scripts/desktop/pack-runtime.ts --platform linux），跑运行包的冒烟测试，
+#   把 tar.gz、manifest-linux-<架构>.json 和 scripts/linux/install.sh 存成 workflow 的产物。
+# - install-ubuntu：在 ubuntu-24.04 上按 README 的步骤装（install.sh 用 apt-get 装依赖），systemd 用户单元常驻，
+#   派一个最小任务（pi 执行者，模型是本机的假模型 scripts/linux/e2e/fake-model.mjs，不要密钥），
+#   再升级到下一个版本（数据要在），最后装一个起不来的版本，看它回滚到上一个版本。
+# - install-arch：在 archlinux 容器里跑 install.sh（pacman 装依赖）并启动 daemon。容器里没有 systemd 用户实例，
+#   install 退回后台进程（ops install 写明原因）。
+#
+# 只出产物，不自动发版。要把产物挂到一个已有的 release 上：手动运行，填 tag 并勾 upload。
+# - pull_request 上也跑：PR 里就能看到 Linux 能不能装、能不能跑。只有 contents: read，fork 的代码拿不到写权限。
+# - 只有手动运行并勾了 upload 时，upload job 才有 contents: write。第三方 action 固定到 commit SHA。
+# - tag 和输入先校验格式，再经 env 带引号传给 shell，不用 ${{ }} 拼进脚本。
+name: release-linux
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to package, for example v1.3.0 (empty means a CI build of this commit)
+        required: false
+        type: string
+      upload:
+        description: Attach the Linux bundles to the existing release of that tag
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-linux-${{ github.event.pull_request.number || inputs.tag || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      TAG: ${{ inputs.tag }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Pick the version
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -n "$TAG" ]; then
+            if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+              echo "The tag is not a version such as v1.3.0." >&2
+              exit 1
+            fi
+            echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+            echo "CHECKOUT_REF=refs/tags/$TAG" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=0.0.1-ci.$RUN_NUMBER" >> "$GITHUB_ENV"
+            echo "CHECKOUT_REF=" >> "$GITHUB_ENV"
+          fi
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          persist-credentials: false
+
+      - name: Set up Node (the same version as the runtime bundle)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: desktop/node-version
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build && npm run build:web
+
+      - name: Pack the Linux runtime bundle
+        run: node --import tsx scripts/desktop/pack-runtime.ts --platform linux --arch "$ARCH" --version "$VERSION" --repository "$GITHUB_REPOSITORY"
+
+      - name: Smoke-test the runtime bundle
+        run: node --import tsx scripts/desktop/smoke-runtime.ts out/runtime
+
+      - name: Collect the installable files
+        run: |
+          mkdir -p dist-linux
+          cp "out/bytezard-lead-runtime-${VERSION}-linux-${ARCH}.tar.gz" "out/manifest-linux-${ARCH}.json" dist-linux/
+          cp scripts/linux/install.sh dist-linux/install-linux.sh
+          ls -l dist-linux
+
+      - name: Keep the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist-linux
+          if-no-files-found: error
+          retention-days: 14
+
+  install-ubuntu:
+    needs: [package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out (for the end-to-end scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the x64 bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64
+          path: dist-linux
+
+      # Ubuntu 23.10 起 AppArmor 不让普通用户建用户命名空间，bubblewrap 建不了沙箱。install.sh 会检查并给出这条改法。
+      - name: Let bubblewrap create user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # runner 的用户没有登录会话，也就没有 systemd 用户实例。打开 linger 让 systemd 为它起一个，和装在桌面机器上一样。
+      - name: Start a systemd user instance for the runner user
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          uid="$(id -u)"
+          for i in $(seq 1 30); do [ -S "/run/user/$uid/bus" ] && break; sleep 1; done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+
+      - name: Point pi at the local fake model
+        run: |
+          mkdir -p ~/.pi/agent
+          cat > ~/.pi/agent/models.json <<'EOF'
+          {"providers":{"e2e-fake":{"baseUrl":"http://127.0.0.1:18080/v1","api":"openai-completions","apiKey":"not-a-secret","models":[{"id":"fake-model","name":"Fake model","contextWindow":32000,"maxTokens":1000}]}}}
+          EOF
+          echo '{"defaultProvider":"e2e-fake","defaultModel":"fake-model"}' > ~/.pi/agent/settings.json
+          mkdir -p "$RUNNER_TEMP/evidence"
+          nohup node scripts/linux/e2e/fake-model.mjs --port 18080 --log "$RUNNER_TEMP/evidence/fake-model.jsonl" > "$RUNNER_TEMP/evidence/fake-model.out" 2>&1 &
+          sleep 1
+
+      - name: Install as the README says (apt-get installs the packages)
+        run: |
+          bash dist-linux/install-linux.sh --yes \
+            --archive dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz \
+            --manifest dist-linux/manifest-linux-x64.json 2>&1 | tee "$RUNNER_TEMP/evidence/install.log"
+
+      - name: The daemon runs under systemd
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          systemctl --user status bytezard-lead.service --no-pager | tee "$RUNNER_TEMP/evidence/systemd-status.txt"
+          systemctl --user is-active bytezard-lead.service
+          ~/.local/bin/plc daemon status | tee "$RUNNER_TEMP/evidence/daemon-status.txt"
+          ~/.local/bin/plc doctor | tee "$RUNNER_TEMP/evidence/doctor.txt" || true
+
+      - name: Dispatch a minimal task (pi executor, sandboxed bash)
+        run: |
+          ~/.local/share/bytezard-lead/runtime/current/bin/lead-agent scripts/linux/e2e/minimal-task.mjs --timeout 600 \
+            2>&1 | tee "$RUNNER_TEMP/evidence/minimal-task.log"
+
+      - name: Upgrade to a newer version and keep the data
+        run: |
+          before="$(readlink ~/.local/share/bytezard-lead/runtime/current)"
+          tickets_before="$(~/.local/bin/plc list -v all | wc -l)"
+          bash scripts/linux/e2e/repack.sh dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz "$RUNNER_TEMP/upgrade" 0.0.2-ci.upgrade
+          bash dist-linux/install-linux.sh --yes --no-deps \
+            --archive "$RUNNER_TEMP/upgrade/bytezard-lead-runtime-0.0.2-ci.upgrade-linux-x64.tar.gz" 2>&1 | tee "$RUNNER_TEMP/evidence/upgrade.log"
+          after="$(readlink ~/.local/share/bytezard-lead/runtime/current)"
+          tickets_after="$(~/.local/bin/plc list -v all | wc -l)"
+          echo "current: $before -> $after; ticket list lines: $tickets_before -> $tickets_after" | tee -a "$RUNNER_TEMP/evidence/upgrade.log"
+          test "$after" = "versions/0.0.2-ci.upgrade"
+          test "$tickets_after" -ge "$tickets_before"
+          test "$tickets_after" -gt 0
+          systemctl --user is-active bytezard-lead.service
+
+      - name: A version that does not start is rolled back
+        run: |
+          bash scripts/linux/e2e/repack.sh dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz "$RUNNER_TEMP/broken" 0.0.3-ci.broken --break
+          if bash dist-linux/install-linux.sh --yes --no-deps \
+            --archive "$RUNNER_TEMP/broken/bytezard-lead-runtime-0.0.3-ci.broken-linux-x64.tar.gz" > "$RUNNER_TEMP/evidence/rollback.log" 2>&1; then
+            cat "$RUNNER_TEMP/evidence/rollback.log"
+            echo "the broken version was installed without a rollback" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/evidence/rollback.log"
+          grep -q "rolled back: 0.0.2-ci.upgrade is running again" "$RUNNER_TEMP/evidence/rollback.log"
+          test "$(readlink ~/.local/share/bytezard-lead/runtime/current)" = "versions/0.0.2-ci.upgrade"
+          ~/.local/bin/plc daemon status
+
+      - name: Keep the evidence
+        if: ${{ !cancelled() }}
+        run: |
+          cp -r ~/.local/share/bytezard-lead/logs "$RUNNER_TEMP/evidence/data-logs" 2>/dev/null || true
+          cp ~/.local/share/bytezard-lead/supervisor.log "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+          journalctl --user -u bytezard-lead.service --no-pager > "$RUNNER_TEMP/evidence/journal.txt" 2>&1 || true
+
+      - name: Upload the evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-ubuntu
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  install-arch:
+    needs: [package]
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    timeout-minutes: 30
+    steps:
+      - name: Fetch the x64 bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64
+          path: dist-linux
+
+      # 容器里只有 root。install.sh 平常拒绝 root（它用 sudo 装包），这里明确允许；root 装包不用 sudo。
+      - name: Install with the script (pacman installs the packages)
+        env:
+          PLC_ALLOW_ROOT: "1"
+        run: |
+          mkdir -p evidence
+          # 新容器的软件包数据库是空的：先同步并升级一次（Arch 不支持只同步不升级），install.sh 再装依赖。
+          pacman -Syu --noconfirm 2>&1 | tail -n 3
+          bash dist-linux/install-linux.sh --yes \
+            --archive dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz \
+            --manifest dist-linux/manifest-linux-x64.json 2>&1 | tee evidence/install.log
+
+      - name: The daemon runs
+        run: |
+          for command in bwrap socat rg git secret-tool; do command -v "$command"; done | tee evidence/packages.txt
+          ~/.local/bin/plc daemon status | tee evidence/daemon-status.txt
+          ~/.local/bin/plc doctor | tee evidence/doctor.txt || true
+
+      - name: Upload the evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence-arch
+          path: evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  upload:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload && inputs.tag != '' }}
+    needs: [package, install-ubuntu, install-arch]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Fetch the bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          path: dist-linux
+          merge-multiple: true
+
+      - name: Attach them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "The tag is not a version such as v1.3.0." >&2
+            exit 1
+          fi
+          gh release upload "$TAG" dist-linux/* --clobber --repo "$GITHUB_REPOSITORY"
