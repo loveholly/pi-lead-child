@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { sandboxPolicy } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { BwrapSetupGate, linuxSandboxBlockers, probeBubblewrap, resetSandboxForTests, sandboxedBashOperations } from "../src/sandbox/bash.js";
+import { BwrapSetupGate, bwrapRacedPath, linuxSandboxBlockers, probeBubblewrap, resetSandboxForTests, sandboxedBashOperations } from "../src/sandbox/bash.js";
 
 describe("probeBubblewrap", () => {
   it("does nothing on macOS", () => {
@@ -33,6 +33,24 @@ describe("linuxSandboxBlockers", () => {
     expect(problem).toContain("seccomp not available");
     expect(problem).toContain("plc.sock");
     expect(linuxSandboxBlockers({ errors: ["socat not installed"], warnings: [] })).toContain("socat not installed");
+  });
+});
+
+// 工单 #817：重跑时日志写明哪个路径被别的进程删了。绑定以后的报错写的是沙箱里的路径（带 /newroot），换成主机上的路径。
+describe("bwrapRacedPath", () => {
+  it.each([
+    ["bwrap: Can't get type of source /home/alice/.config/fish: No such file or directory\n", "/home/alice/.config/fish"],
+    ["bwrap: Can't find source /home/alice/work/acme/.gitconfig: No such file or directory\n", "/home/alice/work/acme/.gitconfig"],
+    ["bwrap: Can't bind mount /oldroot/dev/null on /newroot/home/alice/.local/share/keyrings: Unable to remount destination "
+      + "\"/newroot/home/alice/.local/share/keyrings\" with correct flags: No such file or directory\n", "/home/alice/.local/share/keyrings"],
+    ["bwrap: Can't bind mount /oldroot/dev/null on /newroot/home/alice/work/acme/.gitconfig: Unable to find "
+      + "\"/newroot/home/alice/work/acme/.gitconfig\" in mount table\n", "/home/alice/work/acme/.gitconfig"],
+  ])("finds the host path in %s", (message, path) => {
+    expect(bwrapRacedPath(message)).toBe(path);
+  });
+
+  it("returns null for other bwrap errors", () => {
+    expect(bwrapRacedPath("bwrap: setting up uid map: Permission denied\n")).toBeNull();
   });
 });
 

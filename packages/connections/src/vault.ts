@@ -208,15 +208,20 @@ export function keychainKeySource(
 export function fileKeySource(path: string): VaultKeySource {
   return {
     load() {
-      if (existsSync(path)) {
-        const key = Buffer.from(readFileSync(path, "utf8").trim(), "hex");
+      // 空文件当成还没建：Linux 上 bubblewrap 给不存在的禁写路径建的空占位一直留着（工单 #817）。空文件里没有密钥，
+      // 也就没有用它封过的数据。
+      const existing = existsSync(path) ? readFileSync(path, "utf8").trim() : null;
+      if (existing) {
+        const key = Buffer.from(existing, "hex");
         if (key.length !== KEY_BYTES) throw new Error(`vault: key file ${path} is not ${KEY_BYTES} bytes`);
         chmodSync(path, 0o600);
         return key;
       }
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
       const key = randomBytes(KEY_BYTES);
-      writeFileSync(path, key.toString("hex"), { mode: 0o600, flag: "wx" });
+      // 没有文件时 wx：两个进程同时新建，只有一个写得进去。是空占位时 r+ 写进同一个文件，不换掉它（沙箱可能正绑着它）。
+      writeFileSync(path, key.toString("hex"), { mode: 0o600, flag: existing === null ? "wx" : "r+" });
+      chmodSync(path, 0o600);
       return key;
     },
   };

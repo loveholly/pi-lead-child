@@ -59,7 +59,15 @@ describe("edit and write on a path only the host can write", () => {
   });
 
   it("points edit at a scratch copy and run_on_host, with home paths that keep ~ outside the quotes", () => {
-    const text = refusal(`${home}/Library/LaunchAgents/com.example.agent.plist`, "edit")!;
+    // ~/Library/LaunchAgents 只在 macOS 上会被执行，所以只有 macOS 的策略挡它；Linux 的禁写清单不放它（工单 #817，
+    // 用户 2026-12-21）。这条测的是拒绝的话怎么写，用 macOS 的策略。
+    const target = `${home}/Library/LaunchAgents/com.example.agent.plist`;
+    const options = { role: "lead" as const, writable: ["/data/lead-scratch"], home, dataDir: "/data", env: { PATH: "/usr/bin" } };
+    const on = (platform: NodeJS.Platform) => leadWriteRefusal(target, {
+      cwd: "/data", home, policy: sandboxPolicy({ ...options, platform }), tool: "edit", scratch: "/data/lead-scratch",
+    });
+    expect(on("linux")).toBeNull();
+    const text = on("darwin")!;
     expect(text).toContain("~/Library/LaunchAgents 只能在沙箱外写");
     expect(text).toContain("用 bash 跑 mkdir -p /data/lead-scratch/host-writes && cp ~/Library/LaunchAgents/com.example.agent.plist"
       + " /data/lead-scratch/host-writes/com.example.agent.plist");

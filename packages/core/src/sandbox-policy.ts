@@ -14,10 +14,10 @@
 // 这里只有边界，不调沙箱：Claude Code 用它自带的 sandbox 设置（claudeSandboxSettings），pi 和 Lead 用
 // @anthropic-ai/sandbox-runtime（engine 的 sandbox/bash.ts）。
 import { execFile, execFileSync } from "node:child_process";
-import { accessSync, constants as fsConstants, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSecretEnvName, KNOWN_SECRET_ENV_NAMES } from "@pi-lead-child/protocol";
 import { installedDataDir } from "./pre-rename.js";
@@ -94,6 +94,45 @@ export const SANDBOX_DENY_WRITE_HOME_LINUX: readonly string[] = [
   ".config/Code/User", ".config/Cursor/User",
   ".local/share/keyrings", ".local/share/kwalletd",
 ];
+
+// SANDBOX_DENY_WRITE_HOME 里只在 macOS 上有意义的条目。Linux 的策略不挡它们：占位一直留着（工单 #817），
+// 挡了就会在 Linux 的 home 里留下 ~/Library 这类目录。
+export const SANDBOX_DENY_WRITE_HOME_MACOS_ONLY: readonly string[] = [
+  "Library/LaunchAgents", "Library/Keychains", ".hammerspoon", ".config/karabiner",
+  "Library/Application Support/Code/User", "Library/Application Support/Cursor/User", "Library/Caches/*.ShipIt",
+];
+
+// home 里不能写的条目中本来是目录的（Linux 上包装之前先建成空目录，见 SandboxPolicy.denyDirectories）。
+// 别的条目是文件：.bashrc、.gitconfig、.npmrc 这类，占位留成空文件。
+export const SANDBOX_DENY_WRITE_HOME_DIRECTORIES: readonly string[] = [
+  ".vscode", ".idea", ".config/fish", ".config/git", ".ssh", ".gnupg", ".claude", ".pi", ".codex", ".gemini",
+  ".cli-proxy-api", ".config/nvim", ".config/tmux", ".cache/pre-commit",
+  ".config/systemd/user", ".config/autostart", ".config/environment.d", ".config/hypr", ".config/uwsm", ".config/sway",
+  ".config/i3", ".config/Code/User", ".config/Cursor/User", ".local/share/keyrings", ".local/share/kwalletd",
+];
+
+// 数据目录里一定挡的条目中本来是目录的：Lead 的 pi 授权（agent/auth.json）和备份。
+const DATA_DIR_DENY_WRITE_DIRECTORIES: readonly string[] = ["agent", "backups"];
+
+/**
+ * Linux：本来是目录的禁写路径，不存在、又在能写的范围里时，建成空目录（0700）。sandbox-runtime 包装时就把它当成
+ * 已有的目录只读地绑进沙箱，不给它建空文件当占位。建不了（例如上级是个文件）时跳过：那时照旧由 sandbox-runtime 处理。
+ * 返回新建的目录。
+ */
+export function ensureSandboxDirectories(paths: readonly string[], allowWrite: readonly string[]): string[] {
+  const created: string[] = [];
+  for (const path of new Set(paths)) {
+    if (existsSync(path)) continue;
+    if (!allowWrite.some((root) => within(path, resolve(root)))) continue;
+    try {
+      mkdirSync(path, { recursive: true, mode: 0o700 });
+      created.push(path);
+    } catch {
+      // 建不了：交给 sandbox-runtime。
+    }
+  }
+  return created;
+}
 
 /**
  * 这个系统上 home 里不能写的（相对 home）。macOS 是 SANDBOX_DENY_WRITE_HOME；Linux 再加 SANDBOX_DENY_WRITE_HOME_LINUX。
@@ -172,6 +211,41 @@ function realPath(path: string): string {
   }
 }
 
+// 测试用：换掉占位挂载点的锁所在的目录（sandboxMountPointDir）。同一次测试里的进程要用同一个值。
+export const SANDBOX_MOUNT_POINT_DIR_ENV = "PLC_SANDBOX_MOUNT_POINT_DIR";
+
+/**
+ * Linux：占位挂载点的锁和 plc 建过的占位的记录所在的目录（工单 #817，engine 的 sandbox/mount-points.ts）。
+ * daemon 里的 Lead、pi 执行者和并发跑的测试文件都要用同一个，所以按账号在系统里登记的 home 定，不跟 HOME 和 TMPDIR 走：
+ * 测试会换 HOME，每次执行有自己的 TMPDIR（工单 #809）。
+ */
+export function sandboxMountPointDir(env: Record<string, string | undefined> = process.env): string {
+  const override = env[SANDBOX_MOUNT_POINT_DIR_ENV];
+  if (override && isAbsolute(override)) return resolve(override);
+  let home = homedir();
+  try {
+    home = userInfo().homedir || home;
+  } catch {
+    // 系统里没有这个账号（容器里随便给的 uid）：用 HOME。
+  }
+  return join(home, ".cache", "plc", "sandbox-mount-points");
+}
+
+// Linux：沙箱里的命令不能写占位挂载点的锁目录。能写的话，它可以换掉锁文件，让以后要删占位文件的操作以为没有沙箱在跑；
+// 也能删掉占位的记录，让命令结束后的检查少看一个占位目录。先建好目录：不存在时 sandbox-runtime 会在它的位置建占位文件，
+// 本进程之后就建不了这个目录。只在真的 Linux 上建（别的系统上测 Linux 的策略时不建）；建不了时照样挡住这个路径。
+function sandboxMountPointDenyWrite(): string[] {
+  const dir = sandboxMountPointDir();
+  if (process.platform === "linux") {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch {
+      // 建不了（例如上级是只读的）：挡住路径就够了。
+    }
+  }
+  return [dir];
+}
+
 // PATH 里在 home 下面的目录：往里放一个同名的程序（例如假的 git），用户下次在沙箱外跑这个命令时它就执行了。
 function homePathDirs(env: Record<string, string | undefined>, home: string): string[] {
   return (env.PATH ?? "").split(delimiter)
@@ -244,6 +318,11 @@ export interface SandboxPolicy {
   // 沙箱里只看到占位值、发往绑定主机时换成真值的密钥；没绑定主机、沙箱里不给的密钥（见文件头）。
   maskedSecrets: SandboxSecret[];
   withheldSecrets: string[];
+  // Linux：禁写路径里本来是目录的（绝对路径）。不存在时 plc 在包装之前建成空目录（ensureSandboxDirectories），
+  // sandbox-runtime 就不会给它建空文件当占位：占位一直留着（工单 #817），留成空文件以后谁也建不了这个目录。
+  denyDirectories?: string[];
+  // plc 自己的进程在命令运行时也会写的目录（数据目录：config.json、账本）。命令结束后的写穿检查不看这里面的路径。
+  hostWrittenDirs?: string[];
 }
 
 // 一个目录所在 git 仓库的目录（2026-10-28）：在隔离 worktree 里 git commit 要写 worktree 自己的 gitdir
@@ -540,10 +619,13 @@ export function sandboxPolicy(input: SandboxPolicyInput): SandboxPolicy {
     // Linux 的沙箱不认写路径的通配（见 linuxRepoDenyWrite）：通配的条目去掉，换成 home 下各个仓库的具体路径。
     denyWrite: [...new Set([
       ...git.deny,
-      ...sandboxDenyWriteHome(platform).filter((path) => !linux || !path.includes("*")).map((path) => join(home, path)),
+      ...sandboxDenyWriteHome(platform)
+        .filter((path) => !linux || (!path.includes("*") && !SANDBOX_DENY_WRITE_HOME_MACOS_ONLY.includes(path)))
+        .map((path) => join(home, path)),
       ...(linux ? linuxRepoDenyWrite(home) : []),
       ...dataDirDenyWrite(dataDir),
       ...homePathDirs(env, resolve(home)),
+      ...(linux ? sandboxMountPointDenyWrite() : []),
     ].map(realPath))],
     denyRead: [
       ...sandboxDenyReadHome(platform).map((path) => join(home, path)),
@@ -554,6 +636,13 @@ export function sandboxPolicy(input: SandboxPolicyInput): SandboxPolicy {
     allowUnixSockets: input.role === "executor" && sshAgent && isAbsolute(sshAgent) ? [sshAgent] : [],
     maskedSecrets: secrets.masked,
     withheldSecrets: secrets.withheld,
+    ...(linux ? {
+      denyDirectories: [
+        ...SANDBOX_DENY_WRITE_HOME_DIRECTORIES.map((path) => join(home, path)),
+        ...DATA_DIR_DENY_WRITE_DIRECTORIES.map((name) => join(dataDir, name)),
+      ].map(realPath),
+      hostWrittenDirs: [realPath(dataDir)],
+    } : {}),
   };
 }
 

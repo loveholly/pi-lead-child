@@ -7,10 +7,26 @@ import {
   ARTIFACT_ORPHAN_GRACE_MS_DEFAULT,
   loadArtifactStorageConfig,
   loadEnvConfig,
+  loadPlcConfig,
 } from "../src/config.js";
 
 let dir: string;
 beforeEach(() => { dir = tempDir("plc-"); });
+
+// 工单 #817：Linux 上 bubblewrap 给不存在的禁写路径建的空占位一直留着，config.json 还没写过时就是一个空文件。
+describe("loadPlcConfig", () => {
+  it("reads an empty or blank config.json as no config", () => {
+    for (const text of ["", "\n  \n"]) {
+      writeFileSync(join(dir, "config.json"), text);
+      expect(loadPlcConfig(dir)).toEqual({});
+    }
+  });
+
+  it("still refuses a config.json that is not JSON", () => {
+    writeFileSync(join(dir, "config.json"), "{ not json");
+    expect(() => loadPlcConfig(dir)).toThrow(/config.json 解析失败/);
+  });
+});
 
 describe("loadEnvConfig", () => {
   it("config value 优先于已有环境变量", () => {

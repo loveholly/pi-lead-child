@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { promisify } from "node:util";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp-dirs.js";
@@ -10,7 +10,8 @@ import {
 } from "../src/sandbox-policy.js";
 import {
   claudeSandboxSettings, deniedHomeWritesIn, parseSecretHosts, SANDBOX_DENY_WRITE_HOME, sandboxDenyWriteHomeLabels, SANDBOX_DEFAULT_DOMAINS, SANDBOX_EXTRA_DOMAINS_ENV, SANDBOX_SECRET_HOSTS_ENV,
-  sandboxAllowedDomains, sandboxCacheEnv, sandboxEnv, sandboxPolicy, sandboxWriteBlocker, sandboxRuntimeConfig, sandboxSecrets, sandboxToolNote,
+  sandboxAllowedDomains, sandboxCacheEnv, sandboxEnv, SANDBOX_MOUNT_POINT_DIR_ENV, sandboxMountPointDir, sandboxPolicy,
+  ensureSandboxDirectories, SANDBOX_DENY_WRITE_HOME_DIRECTORIES, SANDBOX_DENY_WRITE_HOME_MACOS_ONLY, sandboxWriteBlocker, sandboxRuntimeConfig, sandboxSecrets, sandboxToolNote,
 } from "../src/sandbox-policy.js";
 
 // Lead 要写这些路径时直接走 run_on_host（lead 的 hands.ts）：判断和清单都从 SANDBOX_DENY_WRITE_HOME 来。
@@ -338,6 +339,67 @@ describe("the Linux boundary", () => {
     expect(policy.denyRead).toContain(join(home, ".ssh/id_*"));
     expect(policy.denyRead).toContain(join(home, ".local/share/bytezard-lead", "connections.key"));
     resetHomeGitRepoCacheForTests();
+  });
+});
+
+// 工单 #817：占位挂载点的锁目录。沙箱里的命令能写的话，它可以换掉锁文件，让别的进程删掉它正用着的占位文件。
+describe("sandboxMountPointDir", () => {
+  it("is the same for every process of the account, whatever HOME says", () => {
+    expect(sandboxMountPointDir({})).toBe(sandboxMountPointDir({ HOME: "/home/alice/fake-home" }));
+    expect(sandboxMountPointDir({})).toMatch(/\/\.cache\/plc\/sandbox-mount-points$/);
+    expect(sandboxMountPointDir({ [SANDBOX_MOUNT_POINT_DIR_ENV]: "/tmp/plc-test-locks" })).toBe("/tmp/plc-test-locks");
+  });
+
+  it("is write-protected in the Linux sandbox only", () => {
+    const home = realpathSync(tempDir("plc-mp-home-"));
+    const dir = realpathSync(tempDir("plc-mp-locks-"));
+    const saved = process.env[SANDBOX_MOUNT_POINT_DIR_ENV];
+    process.env[SANDBOX_MOUNT_POINT_DIR_ENV] = dir;
+    try {
+      const input = { role: "executor" as const, writable: [], home, dataDir: join(home, ".plc"), env: {} };
+      expect(sandboxPolicy({ ...input, platform: "linux" }).denyWrite).toContain(dir);
+      expect(sandboxPolicy({ ...input, platform: "darwin" }).denyWrite).not.toContain(dir);
+    } finally {
+      if (saved === undefined) delete process.env[SANDBOX_MOUNT_POINT_DIR_ENV];
+      else process.env[SANDBOX_MOUNT_POINT_DIR_ENV] = saved;
+    }
+  });
+});
+
+// 工单 #817：Linux 上占位一直留着。本来是目录的禁写路径要先建成空目录，不能让 sandbox-runtime 留成空文件
+// （2026-12-21 PR #164 的 CI：~/.config/systemd/user、数据目录的 agent、backups）。
+describe("folder-type denied paths on Linux", () => {
+  it("lists the folder-type paths and the data dir, and leaves macOS-only entries out of the Linux deny list", () => {
+    const home = realpathSync(tempDir("plc-dirs-home-"));
+    const dataDir = join(home, ".local/share/bytezard-lead");
+    const linux = sandboxPolicy({ role: "executor", writable: [], home, dataDir, env: {}, platform: "linux" });
+    expect(linux.denyDirectories).toEqual(expect.arrayContaining([
+      join(home, ".config/systemd/user"), join(home, ".ssh"), join(dataDir, "agent"), join(dataDir, "backups"),
+    ]));
+    expect(linux.hostWrittenDirs).toEqual([dataDir]);
+    for (const entry of SANDBOX_DENY_WRITE_HOME_MACOS_ONLY) expect(linux.denyWrite).not.toContain(join(home, entry));
+    // 目录型的条目都是禁写条目。
+    for (const entry of SANDBOX_DENY_WRITE_HOME_DIRECTORIES) expect(linux.denyWrite).toContain(join(home, entry));
+    // 其余条目两个平台都不能少（用户 2026-12-21：只有 macOS 才会执行的路径不进 Linux 的清单）。
+    for (const entry of sandboxDenyWriteHome("linux")) {
+      if (entry.includes("*") || SANDBOX_DENY_WRITE_HOME_MACOS_ONLY.includes(entry)) continue;
+      expect(linux.denyWrite, entry).toContain(join(home, entry));
+    }
+    const mac = sandboxPolicy({ role: "executor", writable: [], home, dataDir, env: {}, platform: "darwin" });
+    expect(mac.denyDirectories).toBeUndefined();
+    for (const entry of SANDBOX_DENY_WRITE_HOME) expect(mac.denyWrite, entry).toContain(join(home, entry));
+  });
+
+  it("creates the absent ones inside the writable roots as folders, and nothing else", () => {
+    const root = tempDir("plc-dirs-");
+    const outside = tempDir("plc-dirs-outside-");
+    const existing = join(root, ".ssh");
+    mkdirSync(existing);
+    const wanted = [join(root, ".config/systemd/user"), existing, join(outside, ".gnupg")];
+    expect(ensureSandboxDirectories(wanted, [root])).toEqual([join(root, ".config/systemd/user")]);
+    expect(statSync(join(root, ".config/systemd/user")).isDirectory()).toBe(true);
+    expect(statSync(join(root, ".config/systemd/user")).mode & 0o777).toBe(0o700);
+    expect(existsSync(join(outside, ".gnupg"))).toBe(false);
   });
 });
 

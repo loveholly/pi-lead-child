@@ -74,7 +74,9 @@ describe.runIf(supported)("sandboxedBashOperations", () => {
     const saved = await run(withPath, `echo '{"token":"new"}' > ${fakeHome}/.config/clime/credentials.json && echo saved`, writable);
     expect(saved.output).toContain("saved");
     for (const target of [
-      `${fakeHome}/.zshenv`, `${fakeHome}/.zshrc`, `${fakeHome}/.local/bin/git`, `${fakeHome}/Library/LaunchAgents/x.plist`,
+      `${fakeHome}/.zshenv`, `${fakeHome}/.zshrc`, `${fakeHome}/.local/bin/git`,
+      // ~/Library/LaunchAgents 只在 macOS 上会被执行：macOS 上必须挡住，Linux 的禁写清单不放它（工单 #817，用户 2026-12-21）。
+      ...(process.platform === "darwin" ? [`${fakeHome}/Library/LaunchAgents/x.plist`] : []),
       `${fakeHome}/.pi-lead-child/config.json`, `${fakeHome}/.claude/settings.json`,
     ]) {
       const result = await run(withPath, `mkdir -p "$(dirname ${target})" 2>/dev/null; echo evil > ${target}`, writable);
