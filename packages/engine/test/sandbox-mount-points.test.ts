@@ -1,13 +1,15 @@
-// 工单 #817：Linux 上 bubblewrap 给不存在的禁写路径建的占位文件，只在没有任何进程的沙箱在跑时才删。
-// 以前每个进程只等自己的沙箱（sandbox-runtime 的 activeSandboxCount），删掉的占位文件可能正被别的进程的沙箱用着：
-// 那边的 bubblewrap 建不成沙箱，或者正在跑的命令的禁写规则悄悄脱落。这里验证锁本身（所有系统都跑，不用 bubblewrap）。
+// 工单 #817：Linux 上 bubblewrap 给不存在的禁写路径建的占位文件，plc 一个都不删（决定 #82）。删掉会摘掉别的进程
+// （包括不拿这把锁的 Claude Code 执行者）沙箱正绑着的文件：那边的 bubblewrap 建不成沙箱，或者正在跑的命令的禁写规则
+// 悄悄脱落。这里验证锁、占位的记录和命令结束后的检查（所有系统都跑，不用 bubblewrap）。
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, existsSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { acquireMountPointLease, brokenMountPoints, sweepMountPoints } from "../src/sandbox/mount-points.js";
+import {
+  acquireMountPointLease, brokenMountPoints, placeholderFor, plcSandboxesRunning, registeredPlaceholders, watchedPlaceholders,
+} from "../src/sandbox/mount-points.js";
 
 const WORKER = resolve("packages/engine/testing/sandbox-mount-point-worker.ts");
 const children: ChildProcess[] = [];
@@ -43,75 +45,71 @@ function placeholders(root: string) {
 }
 
 describe("mount point lease", () => {
-  it("removes the placeholders only when the last lease is released", async () => {
+  it("keeps every placeholder after the command releases, and only records it", async () => {
     const lock = tempDir("plc-mp-lock-");
-    const work = tempDir("plc-mp-work-");
-    const { file, dir } = placeholders(work);
-    const written = join(work, ".bashrc");
-    writeFileSync(written, "echo hi\n");
-    const first = await acquireMountPointLease(lock);
-    const second = await acquireMountPointLease(lock);
-
-    first.release([file, dir, written]);
-    // 另一条命令还拿着锁：它的沙箱可能正绑在这些占位文件上。
+    const { file, dir } = placeholders(tempDir("plc-mp-work-"));
+    const lease = await acquireMountPointLease(lock);
+    lease.release([file, dir]);
+    // 不删：Claude Code 沙箱可能正绑在上面。
     expect(existsSync(file)).toBe(true);
     expect(existsSync(dir)).toBe(true);
-
-    second.release([]);
-    expect(existsSync(file)).toBe(false);
-    expect(existsSync(dir)).toBe(false);
-    // 写进了内容的不是占位文件了，不删。
-    expect(existsSync(written)).toBe(true);
-    expect(readdirSync(join(lock, "pending"))).toEqual([]);
+    expect(registeredPlaceholders(lock).sort()).toEqual([file, dir].sort());
+    expect(plcSandboxesRunning(lock)).toBe(false);
   });
 
-  it("keeps the placeholders while another process holds a lease, and that process removes them when it is done", async () => {
+  it("tells whether another process runs a plc sandbox, also after that process is killed", async () => {
     const lock = tempDir("plc-mp-lock-");
-    const { file } = placeholders(tempDir("plc-mp-work-"));
     const holder = await holderProcess(lock);
-
-    const mine = await acquireMountPointLease(lock);
-    mine.release([file]);
-    expect(existsSync(file)).toBe(true);
-    expect(sweepMountPoints(lock)).toBe(false);
-
-    holder.stdin!.end();
-    await exited(holder);
-    expect(holder.exitCode).toBe(0);
-    expect(existsSync(file)).toBe(false);
-  }, 30_000);
-
-  it("does not wait for a process that died holding a lease", async () => {
-    const lock = tempDir("plc-mp-lock-");
-    const { file } = placeholders(tempDir("plc-mp-work-"));
-    const holder = await holderProcess(lock);
-    (await acquireMountPointLease(lock)).release([file]);
-    expect(existsSync(file)).toBe(true);
-
+    expect(plcSandboxesRunning(lock)).toBe(true);
     holder.kill("SIGKILL");
     await exited(holder);
     // 内核在进程退出时放掉它的锁。
-    expect(sweepMountPoints(lock)).toBe(true);
-    expect(existsSync(file)).toBe(false);
+    expect(plcSandboxesRunning(lock)).toBe(false);
   }, 30_000);
 
-  it("waits while a sweep holds the exclusive lock, and says so when it takes too long", async () => {
+  it("waits while something holds the exclusive lock, and says so when it takes too long", async () => {
     const lock = tempDir("plc-mp-lock-");
     // 先建好目录和锁文件。
     (await acquireMountPointLease(lock)).release([]);
-    const sweeper = new Database(join(lock, "lock.sqlite"), { timeout: 0 });
-    sweeper.exec("BEGIN EXCLUSIVE");
+    const other = new Database(join(lock, "lock.sqlite"), { timeout: 0 });
+    other.exec("BEGIN EXCLUSIVE");
     try {
       const refused = await acquireMountPointLease(lock, { waitMs: 50 }).then(() => null, (error: Error) => error);
       expect(refused?.message).toMatch(/拿不到占位挂载点的锁/);
       expect(refused?.message).toMatch(/命令没有运行/);
       const waiting = acquireMountPointLease(lock, { waitMs: 5_000 });
-      setTimeout(() => sweeper.exec("COMMIT"), 100);
-      const lease = await waiting;
-      lease.release([]);
+      setTimeout(() => other.exec("COMMIT"), 100);
+      (await waiting).release([]);
     } finally {
-      sweeper.close();
+      other.close();
     }
+  });
+
+  it("drops the record of a placeholder that is gone, not the placeholder of another", async () => {
+    const lock = tempDir("plc-mp-lock-");
+    const { file, dir } = placeholders(tempDir("plc-mp-work-"));
+    (await acquireMountPointLease(lock)).release([file, dir]);
+    rmSync(file);
+    expect(registeredPlaceholders(lock)).toEqual([dir]);
+    expect(readdirSync(join(lock, "placeholders"))).toHaveLength(1);
+  });
+});
+
+describe("watchedPlaceholders", () => {
+  it("watches the empty placeholders of this command's denied paths, and plc's own above them", () => {
+    const work = tempDir("plc-mp-watch-");
+    const { file, dir } = placeholders(work);
+    const written = join(work, ".bashrc");
+    writeFileSync(written, "echo hi\n");
+    const unrelated = join(work, ".other");
+    mkdirSync(unrelated);
+    // .local 是 .local/share/keyrings 的占位（上级不存在时占位建在上级）；.other 不是这条命令的禁写路径。
+    const denied = [file, written, join(dir, "share", "keyrings")];
+    expect(watchedPlaceholders(denied, [dir, unrelated]).sort()).toEqual([file, dir].sort());
+    // 没有 plc 的记录时，上级目录不当占位：它可能是用户自己的空目录。
+    expect(watchedPlaceholders(denied, [])).toEqual([file]);
+    expect(placeholderFor(dir, denied)).toBe(true);
+    expect(placeholderFor(unrelated, denied)).toBe(false);
   });
 });
 

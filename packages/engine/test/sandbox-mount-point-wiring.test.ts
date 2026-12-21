@@ -1,9 +1,10 @@
 // 工单 #817：Linux 上 sandboxedBashOperations 从包装之前到命令结束都拿着占位挂载点的共享锁，接手 sandbox-runtime
-// 记下的占位文件，命令结束后检查它们，再交给锁去删。#816 的重跑留着，给不拿这把锁的程序兜底。
-// sandbox-runtime 换成假的：包装出来的命令先建占位文件（真的 bubblewrap 也是在命令运行前建），再跑命令。
+// 记下的占位文件，命令结束后检查禁写路径有没有被写穿。占位文件一个都不删（决定 #82），#816 的重跑留着兜底。
+// sandbox-runtime 换成假的：和真的一样，只记下包装时还不存在的路径；包装出来的命令先建这些占位文件（真的 bubblewrap
+// 也是在命令运行前建），再跑命令。
 // 只在 Linux 上做，这里把 process.platform 换成 linux。
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { sandboxPolicy, SANDBOX_MOUNT_POINT_DIR_ENV } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
@@ -26,14 +27,14 @@ vi.mock("@anthropic-ai/sandbox-runtime", () => ({
     cleanupAfterCommand: () => { fake.cleanups += 1; },
     wrapWithSandboxArgv: async (command: string) => {
       fake.wraps += 1;
+      const absent = fake.placeholders.filter((path) => !existsSync(path));
+      fake.tracked.push(...absent);
       const failure = fake.failures.shift();
       if (failure !== undefined) {
         // sandbox-runtime 已经记下了占位文件，bubblewrap 还没建就失败了。
-        fake.tracked.push(...fake.placeholders);
         return { argv: ["/bin/sh", "-c", "printf '%s\\n' \"$1\" >&2; exit 1", "sh", failure] };
       }
-      const make = fake.placeholders.map((path) => `: > '${path}'`).join("; ");
-      fake.tracked.push(...fake.placeholders);
+      const make = absent.map((path) => `: > '${path}'`).join("; ");
       return { argv: ["/bin/sh", "-c", `${make ? `${make}; ` : ""}${command}`] };
     },
   },
@@ -46,14 +47,15 @@ vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js", () 
 const lockDir = tempDir("plc-mp-wiring-lock-");
 process.env[SANDBOX_MOUNT_POINT_DIR_ENV] = lockDir;
 const { resetSandboxForTests, sandboxedBashOperations } = await import("../src/sandbox/bash.js");
-const { acquireMountPointLease, sweepMountPoints } = await import("../src/sandbox/mount-points.js");
+const { plcSandboxesRunning, registeredPlaceholders } = await import("../src/sandbox/mount-points.js");
 
 const SETUP_FAILURE = "bwrap: Can't bind mount /oldroot/dev/null on /newroot/home/alice/.local/share/keyrings: Unable to remount "
   + "destination \"/newroot/home/alice/.local/share/keyrings\" with correct flags: No such file or directory";
 
 describe("sandboxed bash with the mount point lease (Linux)", () => {
-  const cwd = tempDir("plc-mp-wiring-");
-  const placeholder = join(cwd, ".gitconfig");
+  // 每条用例一个新的工作目录：占位文件会一直留着。
+  let cwd = "";
+  let placeholder = "";
   const ops = sandboxedBashOperations(() => sandboxPolicy({ role: "lead", writable: [cwd], env: {}, home: cwd, dataDir: join(cwd, ".plc") }));
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 
@@ -70,6 +72,8 @@ describe("sandboxed bash with the mount point lease (Linux)", () => {
   });
 
   beforeEach(async () => {
+    cwd = tempDir("plc-mp-wiring-");
+    placeholder = join(cwd, ".gitconfig");
     fake.placeholders = [placeholder];
     fake.tracked = [];
     fake.failures = [];
@@ -78,35 +82,40 @@ describe("sandboxed bash with the mount point lease (Linux)", () => {
     await resetSandboxForTests();
   });
 
-  it("holds the lease while the command runs and removes the placeholder after it", async () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("holds the lease while the command runs and keeps the placeholder after it", async () => {
     const running = run("sleep 0.5; echo ran");
     await vi.waitFor(() => expect(existsSync(placeholder)).toBe(true), { timeout: 5_000 });
-    // 命令还在跑：别的进程这时删不了占位文件。
-    expect(sweepMountPoints(lockDir)).toBe(false);
+    expect(plcSandboxesRunning(lockDir)).toBe(true);
     expect(await running).toEqual({ exitCode: 0, output: "ran" });
-    expect(existsSync(placeholder)).toBe(false);
-    expect(fake.cleanups).toBe(1);
-  });
-
-  it("leaves the placeholder to another process that still runs a sandbox", async () => {
-    const other = await acquireMountPointLease(lockDir);
-    expect(await run("echo ran")).toEqual({ exitCode: 0, output: "ran" });
+    // plc 不删占位文件：Claude Code 沙箱可能正绑在上面（决定 #82）。
     expect(existsSync(placeholder)).toBe(true);
-    other.release([]);
-    expect(existsSync(placeholder)).toBe(false);
+    expect(readFileSync(placeholder, "utf8")).toBe("");
+    expect(registeredPlaceholders(lockDir)).toContain(placeholder);
+    expect(fake.cleanups).toBe(1);
+    // 第二条命令看到占位文件已经在，sandbox-runtime 不再记下它，也就不会有谁去删。
+    expect(await run("echo again")).toEqual({ exitCode: 0, output: "again" });
+    expect(fake.tracked).toEqual([]);
+    expect(existsSync(placeholder)).toBe(true);
   });
 
   it("reports a deny that did not hold instead of returning the result", async () => {
     const error = await run(`echo leaked > '${placeholder}'; echo ran`).then(() => null, (failure: Error) => failure);
     expect(error?.message).toMatch(/禁写规则在命令运行期间没守住/);
     expect(error?.message).toContain(`${placeholder}（被写进了内容）`);
-    // 写进了内容的文件不当占位文件删。
     expect(readFileSync(placeholder, "utf8")).toBe("leaked\n");
   });
 
-  // 别的程序（不拿这把锁）在命令运行时删掉了占位文件：绑定脱落，命令写进了禁写的路径。
-  it("reports a write that got through after the placeholder was removed", async () => {
-    const error = await run(`rm '${placeholder}'; echo leaked > '${placeholder}'; echo ran`).then(() => null, (failure: Error) => failure);
+  // 模拟另一个进程（例如 Claude Code 执行者自带的 sandbox-runtime）：plc 的命令还在跑时，它删掉了留下来的占位文件，
+  // plc 沙箱里的绑定跟着脱落，命令接着写进了禁写的路径。不能悄悄放过。
+  it("reports a write that got through after another process removed a kept placeholder mid-command", async () => {
+    expect(await run("echo first")).toEqual({ exitCode: 0, output: "first" });
+    expect(existsSync(placeholder)).toBe(true);
+    const running = run(`sleep 0.5; echo leaked > '${placeholder}'; echo ran`).then(() => null, (failure: Error) => failure);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    rmSync(placeholder);
+    const error = await running;
     expect(error?.message).toMatch(/禁写规则在命令运行期间没守住/);
     expect(error?.message).toContain(`${placeholder}（被写进了内容）`);
   });
@@ -115,20 +124,23 @@ describe("sandboxed bash with the mount point lease (Linux)", () => {
     expect(await run(`rm '${placeholder}'; echo ran`)).toEqual({ exitCode: 0, output: "ran" });
   });
 
-  // 不拿这把锁的程序（Claude Code 执行者自带的 sandbox-runtime）删掉占位文件时，沙箱没建成，重跑兜底（#816）。
-  // 两次包装接手的占位文件都交给锁去删。
-  it("wraps again after a setup race and hands every taken placeholder to the lock", async () => {
+  // 别的程序在 plc 的占位出现之前自己建了一个、又删掉时，沙箱没建成，重跑兜底（#816），日志写明是哪个路径。
+  it("wraps again after a setup race and logs which path another process removed", async () => {
     fake.failures = [SETUP_FAILURE];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { bwrapSetupRetryCount } = await import("../src/sandbox/bash.js");
     const before = bwrapSetupRetryCount();
     expect(await run("echo ran")).toEqual({ exitCode: 0, output: "ran" });
     expect(fake.wraps).toBe(2);
     expect(fake.cleanups).toBe(2);
     expect(bwrapSetupRetryCount()).toBe(before + 1);
-    expect(existsSync(placeholder)).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toContain("/home/alice/.local/share/keyrings 被别的进程删掉了");
+    expect(existsSync(placeholder)).toBe(true);
   });
 
   it("gives the bwrap error to the caller when every attempt hits it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const { BWRAP_SETUP_ATTEMPTS } = await import("../src/sandbox/bash.js");
     fake.failures = Array.from({ length: BWRAP_SETUP_ATTEMPTS }, () => SETUP_FAILURE);
     expect(await run("echo ran")).toEqual({ exitCode: 1, output: SETUP_FAILURE });

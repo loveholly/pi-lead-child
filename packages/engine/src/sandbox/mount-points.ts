@@ -1,39 +1,41 @@
-// Linux：bubblewrap 给不存在的禁写路径在主机上建的占位文件，什么时候能删（工单 #817）。
+// Linux：bubblewrap 给不存在的禁写路径在主机上建的占位文件（工单 #817）。
 //
 // 竞争的机制：禁写的路径不存在时（例如 ~/.local/share/keyrings、工作目录里的 .gitconfig），sandbox-runtime 让 bubblewrap
-// 在主机上建一个空文件（或空目录）当挂载点，把 /dev/null（或空目录）只读地绑上去，命令结束后由 cleanupAfterCommand 删掉。
-// 删之前它只等本进程里别的沙箱（linux-sandbox-utils.js 的 activeSandboxCount），看不到别的进程。Lead（daemon）、
-// pi 执行者和并发跑的测试文件共用同一个 home，常常还共用工作目录，用的是同一批占位文件。一个进程删掉占位文件时，
-// Linux 会摘掉别的挂载命名空间里挂在它上面的绑定：
+// 在主机上建一个空文件（或空目录）当挂载点，把 /dev/null（或空目录）只读地绑上去，命令结束后删掉
+// （node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js 的 cleanupBwrapMountPoints，919–960 行）。
+// 删之前它只等本进程里别的沙箱（同一文件 879 行的 activeSandboxCount），看不到别的进程；它只记下包装时还不存在的路径
+// （2325–2331 行），别的进程建的占位文件它当成已有的文件去绑，不会去删。Lead（daemon）、pi 执行者、Claude Code 执行者
+// （runtime 的 claude.ts 把同一份 denyWrite 交给 Claude Code 自带的 sandbox-runtime）和并发跑的测试文件共用同一个 home，
+// 常常还共用工作目录，用的是同一批占位文件。一个进程删掉占位文件时，Linux 会摘掉别的挂载命名空间里挂在它上面的绑定：
 //   - 别的进程的 bubblewrap 正在建沙箱：报「Can't find source」「Unable to remount destination ... No such file or
-//     directory」「Unable to find ... in mount table」，命令没有运行（#156、#816 认出这几种报错后重跑）。
+//     directory」「Unable to find ... in mount table」，命令没有运行（2026-12-21 PR #161、#162 的 CI）。
 //   - 别的进程的命令已经在跑：绑定没了，这条禁写规则在命令剩下的时间里不再生效，命令能建这个文件，没有任何报错。
+// 占位文件的路径就是禁写路径本身，不能按每次调用各建一份：bubblewrap 只能挂在主机上这个名字上。
 //
-// 这里的做法：所有进程共用一把读写锁（SQLite 的文件锁，内核持有，进程退出时也会放掉，见 supervisor 的 instance-lock.ts）。
-//   - 每条沙箱命令从包装之前到命令结束都拿着共享锁。
-//   - sandbox-runtime 记下的占位文件由我们接手（补丁里的 takeBwrapMountPoints），命令结束后写进待删清单，
-//     sandbox-runtime 自己不再删它们（进程退出时也不删）。
-//   - 删占位文件要拿独占锁，拿不到（别的进程还有沙箱在跑）就不删，留给最后一个结束的进程删。
-// 所以任何进程的沙箱在建立或运行时，没有占位文件会被删掉；包装时看到的占位文件，到命令结束都还在。
+// 这里的做法（2026-12-21 用户定，决定 #82）：plc 不删任何占位文件。禁写路径不存在时，bubblewrap 建的空占位一直留着，
+// 命令结束、进程退出都不清理（补丁里的 takeBwrapMountPoints 把它们从 sandbox-runtime 手里拿走，它就不再删）。
+// 原因：plc 删掉占位文件，会摘掉 Claude Code 沙箱正绑着的那个文件，Claude Code 执行者的禁写规则就悄悄脱落了；
+// plc 管不到 Claude Code 自带的 sandbox-runtime，只能自己不删。占位文件一直在以后，别的 sandbox-runtime 包装时看到的是
+// 已有的路径，也就不会建、不会删它。
 //
-// 锁目录在 core 的 sandboxMountPointDir，沙箱里的命令不能写它（sandboxPolicy 的 denyWrite）。
-// 只协调用这份代码的进程。别的程序自己的 sandbox-runtime（例如 Claude Code 执行者）不拿这把锁；它删掉我们的占位文件时，
-// 命令写进了禁写的路径时，命令结束后的检查（brokenMountPoints）会报出来，不会悄悄放过。
+// 还剩的情况：别的程序在 plc 的占位文件出现之前自己建了一个，命令结束时删掉（第一次碰到这个路径时）。那时 plc 的沙箱
+// 可能建不起来，bash.ts 的重跑兜底，并在日志里写明是哪个路径；也可能命令已经在跑，绑定脱落，命令结束后的检查
+// （watchedPlaceholders、brokenMountPoints）在受保护的路径被写进内容时报错，不悄悄放过。
+//
+// 共享锁：每条 plc 沙箱命令从包装之前到命令结束都拿着（SQLite 的文件锁，内核持有，进程退出时也会放掉，
+// 见 supervisor 的 instance-lock.ts）。现在没有谁删占位文件，锁留着给以后要删它们的操作用：删之前先拿独占锁
+// （plcSandboxesRunning 拿不到时说明有 plc 沙箱在跑）。锁目录在 core 的 sandboxMountPointDir，沙箱里的命令不能写它。
 import Database from "better-sqlite3";
-import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, sep } from "node:path";
 
 const LOCK_FILE = "lock.sqlite";
-const PENDING_DIR = "pending";
-// 写了一半的待删清单（进程在写的时候退出）。拿着独占锁时不会有人在写，看到的都是留下来的，可以删。
-const PARTIAL_PREFIX = ".partial-";
+// plc 建过的占位文件，一个路径一个文件（文件名是路径的哈希，内容是路径）。只是记录，不按它删任何东西。
+const REGISTRY_DIR = "placeholders";
 
 export interface MountPointLease {
-  /**
-   * 命令结束后调一次：把这条命令接手的占位挂载点记进待删清单，放掉共享锁，再试着删掉所有待删的占位文件
-   * （没有别的沙箱在跑时才删）。
-   */
+  /** 命令结束后调一次：把这条命令的 bubblewrap 建的占位文件记下来，放掉共享锁。占位文件留着，不删。 */
   release(taken: readonly string[]): void;
 }
 
@@ -46,10 +48,9 @@ const isBusy = (error: unknown): boolean => {
 };
 
 function ensureDir(dir: string): void {
-  mkdirSync(join(dir, PENDING_DIR), { recursive: true, mode: 0o700 });
-  for (const path of [dir, join(dir, PENDING_DIR)]) {
-    const stat = lstatSync(path);
-    if (!stat.isDirectory()) throw new Error(`${path} 不是目录`);
+  mkdirSync(join(dir, REGISTRY_DIR), { recursive: true, mode: 0o700 });
+  for (const path of [dir, join(dir, REGISTRY_DIR)]) {
+    if (!lstatSync(path).isDirectory()) throw new Error(`${path} 不是目录`);
   }
 }
 
@@ -58,7 +59,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * 拿共享锁。别的进程正在删占位文件（拿着独占锁，只要几毫秒）时等一会儿；等了 waitMs 还拿不到就报错，命令不跑。
+ * 拿共享锁。别的操作拿着独占锁时等一会儿；等了 waitMs 还拿不到就报错，命令不跑。
  */
 export async function acquireMountPointLease(
   dir: string,
@@ -83,7 +84,7 @@ export async function acquireMountPointLease(
         db.close();
         throw new Error(
           `沙箱起不来：等了 ${Math.round(waitMs / 1000)} 秒，还拿不到占位挂载点的锁（${join(dir, LOCK_FILE)}）。`
-          + "命令没有运行。多半是别的进程删占位文件时卡住了；一直这样时重启 daemon",
+          + "命令没有运行。多半是别的操作拿着独占锁卡住了；一直这样时重启 daemon",
         );
       }
       await sleep(pollMs);
@@ -96,88 +97,119 @@ export async function acquireMountPointLease(
       if (released) return;
       released = true;
       try {
-        // 拿着共享锁时写：删的一方要独占锁，这时不会在读清单。
-        if (taken.length) recordPending(dir, taken);
+        registerPlaceholders(dir, taken);
+      } catch {
+        // 记不下只会让以后的检查少看一个占位目录；不影响这条命令的结果。
       } finally {
         held.delete(db);
         db.close();
-      }
-      try {
-        sweepMountPoints(dir);
-      } catch {
-        // 删不了只会留下空的占位文件，下一个结束的命令再删；不影响这条命令的结果。
       }
     },
   };
 }
 
-function recordPending(dir: string, paths: readonly string[]): void {
-  const name = `${process.pid}-${randomUUID()}.json`;
-  const partial = join(dir, PENDING_DIR, `${PARTIAL_PREFIX}${name}`);
-  writeFileSync(partial, JSON.stringify(paths), { mode: 0o600 });
-  renameSync(partial, join(dir, PENDING_DIR, name));
-}
-
-/**
- * 没有任何进程的沙箱在跑时（拿得到独占锁），删掉待删清单里的占位文件。删了返回 true，别的进程还有沙箱在跑时返回 false。
- * 只删还是空文件、空目录的：命令或者别的程序往里写过东西的不删。
- */
-export function sweepMountPoints(dir: string): boolean {
+/** 有没有 plc 的沙箱命令正在跑（拿着共享锁）。只短暂试一下独占锁，不等。 */
+export function plcSandboxesRunning(dir: string): boolean {
+  ensureDir(dir);
   const db = new Database(join(dir, LOCK_FILE), { timeout: 0 });
   try {
-    try {
-      db.exec("BEGIN EXCLUSIVE");
-    } catch (error) {
-      if (isBusy(error)) return false;
-      throw error;
-    }
-    const pendingDir = join(dir, PENDING_DIR);
-    const entries = readdirSync(pendingDir);
-    const paths = new Set<string>();
-    for (const entry of entries) {
-      if (entry.startsWith(PARTIAL_PREFIX)) continue;
-      try {
-        const listed: unknown = JSON.parse(readFileSync(join(pendingDir, entry), "utf8"));
-        if (Array.isArray(listed)) for (const path of listed) if (typeof path === "string") paths.add(path);
-      } catch {
-        // 读不了的清单：里面的占位文件留着，清单删掉。
-      }
-    }
-    // 最深的先删：目录型的占位里面可能还有别的占位，目录空了才删得掉。
-    for (const path of [...paths].sort((a, b) => b.length - a.length)) removePlaceholder(path);
-    for (const entry of entries) {
-      try {
-        unlinkSync(join(pendingDir, entry));
-      } catch {
-        // 已经没了。
-      }
-    }
-    db.exec("COMMIT");
-    return true;
+    db.exec("BEGIN EXCLUSIVE");
+    db.exec("ROLLBACK");
+    return false;
+  } catch (error) {
+    if (isBusy(error)) return true;
+    throw error;
   } finally {
     db.close();
   }
 }
 
-function removePlaceholder(path: string): void {
+function registryEntry(dir: string, path: string): string {
+  return join(dir, REGISTRY_DIR, `${createHash("sha256").update(path).digest("hex").slice(0, 32)}.txt`);
+}
+
+function registerPlaceholders(dir: string, paths: readonly string[]): void {
+  for (const path of new Set(paths)) {
+    try {
+      writeFileSync(registryEntry(dir, path), path, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+}
+
+/** plc 建过、现在还在的占位文件。路径已经不在的记录顺手去掉（只去掉记录）。 */
+export function registeredPlaceholders(dir: string): string[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(join(dir, REGISTRY_DIR));
+  } catch {
+    return [];
+  }
+  const found: string[] = [];
+  for (const entry of entries) {
+    const file = join(dir, REGISTRY_DIR, entry);
+    let path: string;
+    try {
+      path = readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    try {
+      lstatSync(path);
+      found.push(path);
+    } catch {
+      try {
+        unlinkSync(file);
+      } catch {
+        // 已经没了。
+      }
+    }
+  }
+  return found;
+}
+
+function isEmptyPlaceholder(path: string): boolean {
   try {
     const stat = lstatSync(path);
-    if (stat.isFile() && stat.size === 0) unlinkSync(path);
-    else if (stat.isDirectory() && readdirSync(path).length === 0) rmdirSync(path);
+    if (stat.isFile()) return stat.size === 0;
+    if (stat.isDirectory()) return readdirSync(path).length === 0;
+    return false;
   } catch {
-    // 已经没了，或者删不了：留着。
+    return false;
   }
 }
 
 /**
- * 命令结束后，这条命令接手的占位挂载点里不对的：不再是空文件、空目录（有东西写进了禁写的路径，例如占位文件被别的程序删掉、
+ * 包装之前记下要盯的占位文件：这条命令的禁写路径里现在是空文件、空目录的（留着的占位，也可能是别的程序刚建的），
+ * 加上 plc 建过的、是某条禁写路径本身或它上级目录的空占位（禁写路径的上级不存在时，占位建在上级）。
+ * 命令结束后用 brokenMountPoints 看它们有没有被写进东西。
+ */
+export function watchedPlaceholders(denied: readonly string[], registered: readonly string[]): string[] {
+  const watched = new Set<string>();
+  for (const path of denied) if (isEmptyPlaceholder(path)) watched.add(path);
+  for (const path of registered) {
+    if (watched.has(path)) continue;
+    if (!placeholderFor(path, denied)) continue;
+    if (isEmptyPlaceholder(path)) watched.add(path);
+  }
+  return [...watched];
+}
+
+/** 这个路径是不是某条禁写路径本身或它的上级目录（占位文件就建在这些地方）。 */
+export function placeholderFor(path: string, denied: readonly string[]): boolean {
+  return denied.some((target) => target === path || target.startsWith(path + sep));
+}
+
+/**
+ * 命令结束后，盯着的占位文件里不对的：不再是空文件、空目录（有东西写进了禁写的路径，例如占位文件被别的程序删掉、
  * 绑定脱落以后命令建了这个文件）。都对时为空数组。
  * 不见了的不算：sandbox-runtime 记下了、但没有绑的占位（被禁读的 tmpfs 盖住时它不绑，bubblewrap 没建成沙箱时也还没建）
  * 本来就不会出现在主机上；路径空着，也就没有东西写进去。
  */
-export function brokenMountPoints(taken: readonly string[]): string[] {
+export function brokenMountPoints(paths: readonly string[]): string[] {
   const broken: string[] = [];
-  for (const path of taken) {
+  for (const path of new Set(paths)) {
     let problem: string | null = null;
     try {
       const stat = lstatSync(path);

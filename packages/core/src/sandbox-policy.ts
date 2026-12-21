@@ -176,7 +176,7 @@ function realPath(path: string): string {
 export const SANDBOX_MOUNT_POINT_DIR_ENV = "PLC_SANDBOX_MOUNT_POINT_DIR";
 
 /**
- * Linux：占位挂载点的锁和待删清单所在的目录（工单 #817，engine 的 sandbox/mount-points.ts）。
+ * Linux：占位挂载点的锁和 plc 建过的占位的记录所在的目录（工单 #817，engine 的 sandbox/mount-points.ts）。
  * daemon 里的 Lead、pi 执行者和并发跑的测试文件都要用同一个，所以按账号在系统里登记的 home 定，不跟 HOME 和 TMPDIR 走：
  * 测试会换 HOME，每次执行有自己的 TMPDIR（工单 #809）。
  */
@@ -192,8 +192,8 @@ export function sandboxMountPointDir(env: Record<string, string | undefined> = p
   return join(home, ".cache", "plc", "sandbox-mount-points");
 }
 
-// Linux：沙箱里的命令不能写占位挂载点的锁目录。能写的话，它可以换掉锁文件，让别的进程以为没有沙箱在跑，
-// 删掉它的占位文件，它的禁写规则就脱落了。先建好目录：不存在时 sandbox-runtime 会在它的位置建占位文件，
+// Linux：沙箱里的命令不能写占位挂载点的锁目录。能写的话，它可以换掉锁文件，让以后要删占位文件的操作以为没有沙箱在跑；
+// 也能删掉占位的记录，让命令结束后的检查少看一个占位目录。先建好目录：不存在时 sandbox-runtime 会在它的位置建占位文件，
 // 本进程之后就建不了这个目录。只在真的 Linux 上建（别的系统上测 Linux 的策略时不建）；建不了时照样挡住这个路径。
 function sandboxMountPointDenyWrite(): string[] {
   const dir = sandboxMountPointDir();

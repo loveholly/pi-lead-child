@@ -15,23 +15,29 @@
 // 起一次 /usr/bin/true 探真实原因，写进报错，并记一条故障（health.ts），get_runtime_health 读得到。
 //
 // Linux 上的占位挂载点（工单 #817）：几个进程同时起沙箱时，一个进程删掉占位文件，会让别的进程的 bubblewrap 建不成沙箱，
-// 或者让正在跑的命令的禁写规则悄悄脱落。现在占位文件只在没有任何进程的沙箱在跑时才删，机制见 mount-points.ts。
-// 不拿这把锁的程序（Claude Code 执行者自带的 sandbox-runtime 这类）仍可能删掉占位文件，所以 #816 的重跑留着兜底。
+// 或者让正在跑的命令的禁写规则悄悄脱落。现在 plc 不删任何占位文件，建了就一直留着，机制见 mount-points.ts。
+// 别的程序（Claude Code 执行者自带的 sandbox-runtime 这类）在 plc 的占位出现之前自己建、又自己删时，仍可能撞上，
+// 所以 #816 的重跑留着兜底，日志里写明是哪个路径。
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import {
   findOnPath, sandboxDependencyProblem, sandboxEnv, sandboxMountPointDir, sandboxRuntimeConfig, type SandboxPolicy,
 } from "@pi-lead-child/core";
 import { isSpawnFailureErrno, markSandboxSpawnHealthy, recordSandboxSpawnFailure } from "./health.js";
-import { acquireMountPointLease, brokenMountPoints } from "./mount-points.js";
+import {
+  acquireMountPointLease, brokenMountPoints, placeholderFor, registeredPlaceholders, watchedPlaceholders,
+} from "./mount-points.js";
 
 type SandboxManagerModule = typeof import("@anthropic-ai/sandbox-runtime");
 type LinuxSandboxUtils = typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js");
+type SandboxUtils = typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js");
 
 let manager: SandboxManagerModule["SandboxManager"] | null = null;
-// Linux：占位挂载点的锁目录，和从 sandbox-runtime 接手占位挂载点的函数（补丁加的 takeBwrapMountPoints）。别的系统上为 null。
-let mountPoints: { dir: string; take: () => string[] } | null = null;
+// Linux：占位挂载点的锁目录，从 sandbox-runtime 接手占位挂载点的函数（补丁加的 takeBwrapMountPoints），
+// 和 sandbox-runtime 在工作目录里一定挡的路径（.gitconfig、.bashrc 这类）。别的系统上为 null。
+let mountPoints: { dir: string; take: () => string[]; mandatory: (cwd: string) => string[] } | null = null;
 // 一个进程只初始化一次（SandboxManager 是单例，网络代理也只起一次）。结果是 null（可以用）或者不能用的原因。
 let ready: Promise<string | null> | null = null;
 
@@ -66,7 +72,11 @@ export function initSandbox(policy: SandboxPolicy): Promise<string | null> {
           return "沙箱起不来：sandbox-runtime 没打仓库 patches/ 里的补丁（缺 takeBwrapMountPoints），占位挂载点没法跨进程协调。"
             + "命令不会在沙箱外跑。在仓库根目录运行 npx patch-package 再重启";
         }
-        mountPoints = { dir: sandboxMountPointDir(), take: utils.takeBwrapMountPoints };
+        const shared = await import("@anthropic-ai/sandbox-runtime/dist/sandbox/sandbox-utils.js") as Partial<SandboxUtils>;
+        mountPoints = {
+          dir: sandboxMountPointDir(), take: utils.takeBwrapMountPoints,
+          mandatory: (cwd) => cwdMandatoryDenyPaths(cwd, shared),
+        };
       }
       await candidate.initialize(sandboxRuntimeConfig(policy) as Parameters<typeof candidate.initialize>[0], allowEveryHost);
       manager = candidate;
@@ -110,6 +120,23 @@ export function linuxSandboxBlockers(report: { errors: string[]; warnings: strin
   if (!blocking.length) return null;
   return `沙箱起不来：${blocking.join("；")}。命令不会在沙箱外跑。`
     + "seccomp 不可用时沙箱挡不住 Unix socket（包括 plc 自己的 plc.sock），所以不跑：运行包只支持 x64 和 arm64";
+}
+
+/**
+ * sandbox-runtime 在命令的工作目录里一定挡的路径（它的 linuxGetCwdMandatoryDenyPaths 用 process.cwd()，这里按命令的 cwd 算）：
+ * DANGEROUS_FILES、危险目录，和 .git 的 hooks、config（.git 是文件时挡它本身）。
+ */
+function cwdMandatoryDenyPaths(cwd: string, shared: Partial<SandboxUtils>): string[] {
+  const names = [...(shared.DANGEROUS_FILES ?? []), ...(shared.getDangerousDirectories?.() ?? [])];
+  const paths = names.map((name) => resolve(cwd, name));
+  const dotGit = join(cwd, ".git");
+  try {
+    if (lstatSync(dotGit).isDirectory()) paths.push(join(dotGit, "hooks"), join(dotGit, "config"));
+    else paths.push(dotGit);
+  } catch {
+    // 不是 git 仓库。
+  }
+  return paths;
 }
 
 /** 测试用：关掉沙箱（代理、临时 CA），下一条命令按新的 policy 重新初始化。 */
@@ -190,6 +217,9 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
       // Linux：从包装之前到命令结束都拿着占位挂载点的共享锁，这段时间里没有进程会删占位文件（见 mount-points.ts）。
       const lease = points ? await acquireMountPointLease(points.dir) : null;
       let taken: string[] = [];
+      // 这条命令的禁写路径，和包装之前就在的空占位（留下来的，或者别的程序建的）：命令结束后看它们有没有被写进东西。
+      const denied = points ? [...config.filesystem.denyWrite, ...points.mandatory(cwd)] : [];
+      const watched = points ? watchedPlaceholders(denied, registeredPlaceholders(points.dir)) : [];
       try {
         for (let attempt = 1; ; attempt += 1) {
           let wrapped: Awaited<ReturnType<typeof sandbox.wrapWithSandboxArgv>>;
@@ -200,8 +230,9 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
           } catch (error) {
             throw explainSpawnFailure(error) ?? error;
           } finally {
-            // 接手 sandbox-runtime 记下的占位挂载点，由锁决定什么时候删（包装失败时也接手）。本进程同时包装几条命令时，
-            // 可能接手别的命令的：那条命令也拿着锁，这些占位文件一样要等到没有沙箱在跑时才删。
+            // 接手 sandbox-runtime 记下的占位挂载点（包装失败时也接手）：它就不会在命令结束或进程退出时删掉它们。
+            // plc 也不删，占位文件一直留着（见 mount-points.ts 的文件头）。本进程同时包装几条命令时可能接手别的命令的，
+            // 检查时只看这条命令自己的禁写路径。
             if (points) taken = [...taken, ...points.take()];
           }
           // Linux 上先扣住以「bwrap: 」开头的输出：可能是下面说的启动竞争，那时命令没有运行，不该把报错交给调用方。
@@ -217,16 +248,20 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
             // macOS 上不调。
             if (linux) sandbox.cleanupAfterCommand?.();
           }
-          // plc 自己的进程之间已经不会删掉别人正用着的占位文件（锁）。不拿这把锁的程序（Claude Code 执行者自带的
-          // sandbox-runtime、用户自己开的 Claude Code）仍然可能删掉：那时沙箱没建成，命令没有运行，重新包一次再跑
+          // plc 不删占位文件。别的程序（Claude Code 执行者自带的 sandbox-runtime、用户自己开的 Claude Code）在 plc 的
+          // 占位出现之前自己建了一个、命令结束时删掉，仍可能撞上：那时沙箱没建成，命令没有运行，重新包一次再跑
           // （最多 BWRAP_SETUP_ATTEMPTS 次，#816）。别的失败照原样交出去。
           if (failure === null && gate && result!.exitCode !== 0 && gate.isSetupRace() && attempt < BWRAP_SETUP_ATTEMPTS) {
             recordBwrapSetupRetry();
+            console.warn(
+              `[sandbox] 占位挂载点 ${gate.racedPath() ?? "（报错里没有路径）"} 被别的进程删掉了，bubblewrap 没建成沙箱，`
+              + `命令没有运行。重新包装再跑（第 ${attempt + 1}/${BWRAP_SETUP_ATTEMPTS} 次）。`,
+            );
             await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
             continue;
           }
           gate?.flush();
-          const broken = brokenMountPoints(taken);
+          const broken = brokenMountPoints([...watched, ...taken.filter((path) => placeholderFor(path, denied))]);
           if (broken.length) {
             // 禁写规则没守住：不把命令的结果当成正常的交出去（工单 #817）。
             const cause = failure instanceof Error ? `命令本身也失败了：${failure.message}。` : "";
@@ -267,6 +302,18 @@ const BWRAP_SETUP_RACE = new RegExp(
 export const BWRAP_SETUP_ATTEMPTS = 3;
 
 /**
+ * bubblewrap 启动竞争报错里的占位文件路径（主机上的路径）。找不到源时报的是主机路径；绑定以后的报错写的是沙箱里的
+ * 路径，前面带 /newroot，去掉它就是主机上的路径。
+ */
+export function bwrapRacedPath(text: string): string | null {
+  const source = /^bwrap: Can't (?:get type of|find) source (.+?): No such file or directory/m.exec(text);
+  if (source) return source[1]!;
+  const bound = /^bwrap: Can't bind mount \S+ on (\/newroot)?(.+?): /m.exec(text);
+  if (bound) return bound[2]!;
+  return null;
+}
+
+/**
  * Linux：命令的输出先经过这里。第一段输出以「bwrap: 」开头时扣住全部输出，等命令结束再决定：是启动竞争就丢掉、重跑；
  * 不是就原样交出去。别的输出直接交出去。
  */
@@ -285,6 +332,11 @@ export class BwrapSetupGate {
 
   isSetupRace(): boolean {
     return this.held !== null && this.held.length > 0 && BWRAP_SETUP_RACE.test(Buffer.concat(this.held).toString("utf8"));
+  }
+
+  /** 启动竞争里被别的进程删掉的占位文件在主机上的路径。认不出时为 null。 */
+  racedPath(): string | null {
+    return this.held?.length ? bwrapRacedPath(Buffer.concat(this.held).toString("utf8")) : null;
   }
 
   flush(): void {
