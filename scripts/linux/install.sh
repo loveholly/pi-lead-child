@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Install, upgrade or uninstall Bytezard Lead (pi-lead-child) on Linux.
 #
-#   bash install.sh --archive bytezard-lead-runtime-<version>-linux-<arch>.tar.gz [--manifest manifest-linux-<arch>.json]
-#   bash install.sh --repository <owner>/<repo> [--version <x.y.z>]
+#   bash install.sh --archive bytezard-lead-runtime-<version>-linux-<arch>.tar.gz [--manifest manifest-linux-<arch>.json] [--install-deps]
+#   bash install.sh --repository <owner>/<repo> [--version <x.y.z>] [--install-deps]
 #   bash install.sh --uninstall
 #
 # What it does:
-#   1. Installs the system packages the sandbox needs (bubblewrap, socat, ripgrep) and git, curl and
-#      libsecret's secret-tool. It uses apt-get (Debian, Ubuntu), pacman (Arch, Omarchy) or dnf (Fedora).
-#      This is the only place where distributions differ.
+#   1. Checks the system packages the sandbox needs (bubblewrap, socat, ripgrep) and git and curl.
+#      If all are there, it does not call sudo. If some are missing, it prints the apt-get (Debian, Ubuntu),
+#      pacman (Arch, Omarchy) and dnf (Fedora) commands that install them, and stops. With --install-deps,
+#      it runs the package manager itself (with sudo). This is the only place where distributions differ.
+#      libsecret's secret-tool is optional: without it, the vault key is kept in a file with mode 0600.
 #   2. Checks that bubblewrap can create a user namespace, and prints the fix when it cannot.
 #   3. Verifies the runtime bundle against its SHA-256 (from the manifest), unpacks it to
 #      <data dir>/runtime/versions/<version>/ and runs its self-check.
@@ -40,11 +42,13 @@ Usage:
   install.sh --uninstall
 
 Options:
-  --no-deps      do not install system packages
-  --no-service   do not install the systemd user unit; start a background process instead
-  --no-linger    do not turn on systemd linger (the service then stops when you log out)
-  --yes          do not ask before running the package manager with sudo
-  -h, --help     show this help
+  --install-deps  install missing system packages with apt-get, pacman or dnf (uses sudo)
+  --no-service    do not install the systemd user unit; start a background process instead
+  --no-linger     do not turn on systemd linger (the service then stops when you log out)
+  -h, --help      show this help
+
+Without --install-deps, the script never calls sudo. If a package is missing, it prints the
+command that installs it and stops.
 EOF
 }
 
@@ -52,10 +56,9 @@ ARCHIVE=""
 MANIFEST=""
 REPOSITORY=""
 VERSION=""
-NO_DEPS=0
+INSTALL_DEPS=0
 NO_SERVICE=0
 NO_LINGER=0
-ASSUME_YES=0
 UNINSTALL=0
 
 while [ $# -gt 0 ]; do
@@ -64,10 +67,9 @@ while [ $# -gt 0 ]; do
     --manifest) MANIFEST="${2:-}"; shift 2 ;;
     --repository) REPOSITORY="${2:-}"; shift 2 ;;
     --version) VERSION="${2:-}"; shift 2 ;;
-    --no-deps) NO_DEPS=1; shift ;;
+    --install-deps) INSTALL_DEPS=1; shift ;;
     --no-service) NO_SERVICE=1; shift ;;
     --no-linger) NO_LINGER=1; shift ;;
-    --yes|-y) ASSUME_YES=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "unknown option: $1" ;;
@@ -110,56 +112,93 @@ if [ "$UNINSTALL" = "1" ]; then
 fi
 
 # ── 1. system packages ──
-SUDO=""
-if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+# Command -> package. The package names are the same in apt-get, pacman and dnf.
+REQUIRED="bwrap:bubblewrap socat:socat rg:ripgrep git:git curl:curl"
 
-missing_commands() {
+missing_packages() {
   local missing=""
-  for pair in bwrap:bubblewrap socat:socat rg:ripgrep git:git curl:curl; do
+  for pair in $REQUIRED; do
     command -v "${pair%%:*}" >/dev/null 2>&1 || missing="$missing ${pair#*:}"
   done
-  printf '%s' "$missing"
+  printf '%s' "${missing# }"
+}
+
+package_manager() {
+  local manager
+  for manager in apt-get pacman dnf; do
+    if command -v "$manager" >/dev/null 2>&1; then printf '%s' "$manager"; return 0; fi
+  done
+  return 1
+}
+
+# secret_package <manager>: the package that has secret-tool.
+secret_package() {
+  case "$1" in apt-get) printf 'libsecret-tools' ;; *) printf 'libsecret' ;; esac
+}
+
+# install_command <manager> <packages...>: the command line that installs the packages.
+install_command() {
+  local manager="$1"; shift
+  local prefix=""
+  [ "$(id -u)" -eq 0 ] || prefix="sudo "
+  case "$manager" in
+    apt-get) printf '%sapt-get update && %sapt-get install -y --no-install-recommends %s' "$prefix" "$prefix" "$*" ;;
+    pacman) printf '%spacman -S --needed %s' "$prefix" "$*" ;;
+    dnf) printf '%sdnf install -y %s' "$prefix" "$*" ;;
+  esac
 }
 
 install_packages() {
-  local packages
-  if command -v apt-get >/dev/null 2>&1; then
-    packages="bubblewrap socat ripgrep git curl ca-certificates libsecret-tools"
-    say "installing with apt-get: $packages"
-    [ "$ASSUME_YES" = "1" ] || [ -z "$SUDO" ] || say "sudo may ask for your password"
-    $SUDO apt-get update -q
-    # shellcheck disable=SC2086
-    DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -q --no-install-recommends $packages
-  elif command -v pacman >/dev/null 2>&1; then
-    packages="bubblewrap socat ripgrep git curl ca-certificates libsecret"
-    say "installing with pacman: $packages"
-    # shellcheck disable=SC2086
-    $SUDO pacman -S --needed --noconfirm $packages
-  elif command -v dnf >/dev/null 2>&1; then
-    packages="bubblewrap socat ripgrep git curl ca-certificates libsecret"
-    say "installing with dnf: $packages"
-    # shellcheck disable=SC2086
-    $SUDO dnf install -y $packages
-  else
-    die "no apt-get, pacman or dnf found. Install these yourself, then run again with --no-deps: bubblewrap socat ripgrep git curl (and libsecret's secret-tool)."
+  # install_packages <manager> <packages...>
+  local manager="$1"; shift
+  local sudo_cmd=()
+  if [ "$(id -u)" -ne 0 ]; then
+    command -v sudo >/dev/null 2>&1 || die "sudo is not installed. As root, run: $(install_command "$manager" "$@" | sed 's/sudo //g')"
+    sudo_cmd=(sudo)
+    say "sudo may ask for your password"
   fi
+  say "installing with $manager: $*"
+  case "$manager" in
+    apt-get)
+      ${sudo_cmd[@]+"${sudo_cmd[@]}"} apt-get update -q
+      ${sudo_cmd[@]+"${sudo_cmd[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$@" ;;
+    pacman) ${sudo_cmd[@]+"${sudo_cmd[@]}"} pacman -S --needed --noconfirm "$@" ;;
+    dnf) ${sudo_cmd[@]+"${sudo_cmd[@]}"} dnf install -y "$@" ;;
+  esac
 }
 
-if [ "$NO_DEPS" = "0" ]; then
-  missing="$(missing_commands)"
-  if [ -n "$missing" ] || ! command -v secret-tool >/dev/null 2>&1; then
-    if [ -n "$SUDO" ] && ! command -v sudo >/dev/null 2>&1; then
-      die "sudo is not installed. Install these packages as root, then run again with --no-deps:$missing"
-    fi
-    install_packages
+missing="$(missing_packages)"
+if [ -z "$missing" ]; then
+  say "system packages are already installed"
+else
+  MANAGER="$(package_manager || true)"
+  # shellcheck disable=SC2206
+  wanted=($missing ca-certificates)
+  if [ "$INSTALL_DEPS" = "1" ]; then
+    [ -n "$MANAGER" ] || die "no apt-get, pacman or dnf found. Install these packages yourself, then run this script again: $missing"
+    command -v secret-tool >/dev/null 2>&1 || wanted+=("$(secret_package "$MANAGER")")
+    install_packages "$MANAGER" "${wanted[@]}"
+    missing="$(missing_packages)"
+    [ -z "$missing" ] || die "still missing after $MANAGER: $missing. Install them, then run this script again."
   else
-    say "system packages are already installed"
+    printf '[install] error: these packages are missing: %s\n' "$missing" >&2
+    printf '[install] Install them with your package manager, then run this script again:\n' >&2
+    for manager in apt-get pacman dnf; do
+      mark=""
+      [ "$manager" != "$MANAGER" ] || mark="   <- this system"
+      printf '[install]   %-8s %s%s\n' "$manager:" "$(install_command "$manager" "${wanted[@]}")" "$mark" >&2
+    done
+    printf '[install] Or run this script again with --install-deps: it runs that command for you (with sudo).\n' >&2
+    exit 1
   fi
 fi
-missing="$(missing_commands)"
-case "$missing" in
-  *bubblewrap*|*socat*|*ripgrep*) warn "still missing:$missing. Commands that need the sandbox will fail with this reason until you install them." ;;
-esac
+
+if command -v secret-tool >/dev/null 2>&1; then
+  say "secret-tool is installed: the vault key goes to the Secret Service when a desktop session provides one"
+else
+  say "secret-tool is not installed: the vault key is kept in a file with mode 0600 in $DATA_DIR. That works."
+  say "  To use the Secret Service (GNOME Keyring, KWallet) instead, install libsecret-tools (apt-get) or libsecret (pacman, dnf)."
+fi
 
 # ── 2. can bubblewrap isolate? ──
 if command -v bwrap >/dev/null 2>&1; then

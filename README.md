@@ -280,11 +280,11 @@ The dmg is on the [Releases](../../releases/latest) page of this repository. To 
 
 On Linux you install the daemon and the `plc` command. There is no desktop app yet: you use the web page that the daemon serves, or your phone. Bundles exist for x86_64 (`x64`) and ARM64 (`arm64`). We test them on Ubuntu 24.04 and in an Arch Linux container. The install script also works on other distributions that use apt-get, pacman or dnf, for example Debian, Omarchy and Fedora.
 
-1. Download three files: `bytezard-lead-runtime-<version>-linux-x64.tar.gz`, `manifest-linux-x64.json` and `install-linux.sh`. On an ARM64 machine, use the `linux-arm64` files.
+1. Download three files: `bytezard-lead-runtime-<version>-linux-x64.tar.gz`, `manifest-linux-x64.json` and `install-linux.sh`. The download also has `verify-linux-host.sh`, a check script. On an ARM64 machine, use the `linux-arm64` files.
 2. Run the install script as your own user, not as root:
 
    ```sh
-   bash install-linux.sh --archive bytezard-lead-runtime-<version>-linux-x64.tar.gz --manifest manifest-linux-x64.json
+   bash install-linux.sh --install-deps --archive bytezard-lead-runtime-<version>-linux-x64.tar.gz --manifest manifest-linux-x64.json
    ```
 
 3. Run `plc daemon status`. Open the gateway address that it shows, and scan the code with your phone to pair it.
@@ -293,12 +293,13 @@ The files are on the [Releases](../../releases/latest) page when a release has L
 
 The install script does these steps:
 
-- It installs `bubblewrap`, `socat`, `ripgrep`, `git`, `curl` and libsecret's `secret-tool` with apt-get, pacman or dnf. It asks sudo for your password. Use `--no-deps` if you install them yourself.
+- It checks for `bubblewrap`, `socat`, `ripgrep`, `git` and `curl`. If all of them are installed, it does not use sudo. If some are missing, `--install-deps` installs them with apt-get, pacman or dnf, and sudo asks for your password. Without `--install-deps`, the script prints the install command for apt-get, pacman and dnf, and stops.
+- libsecret's `secret-tool` is optional. `--install-deps` installs it too when it is missing. Without it, the vault key is kept in a file with mode 0600.
 - It checks the bundle against the SHA-256 in the manifest, unpacks it to `~/.local/share/bytezard-lead/runtime/versions/<version>/` and runs its self-check.
 - It starts the systemd user service `bytezard-lead.service` and turns on linger, so the service runs after you log out and starts at boot.
 - It links `~/.local/bin/plc`.
 
-To upgrade, run the same command with the new bundle. Your data and settings in `~/.local/share/bytezard-lead/` stay. The script backs up the ledger first. If the new version does not start, the script restores the backup and starts the previous version again. To remove the service, run `bash install-linux.sh --uninstall`. Your data stays.
+To upgrade, run the same command with the new bundle. You can leave out `--install-deps`. Your data and settings in `~/.local/share/bytezard-lead/` stay. The script backs up the ledger first. If the new version does not start, the script restores the backup and starts the previous version again. To remove the service, run `bash install-linux.sh --uninstall`. Your data stays.
 
 ### If the sandbox does not start on Linux
 
@@ -312,7 +313,7 @@ Fairy and the executors run commands in a bubblewrap sandbox. Commands never run
   echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-bytezard-lead-userns.conf
   ```
 
-`plc doctor` shows the sandbox packages, the service and where your secrets are kept.
+`plc doctor` shows the sandbox packages, the service and where your secrets are kept. To report a problem, run `bash verify-linux-host.sh` (it is in the same download). It only reads, and it prints one report about the system, the sandbox, the service and the logs. It masks your home path, user name, host name, addresses and keys.
 
 ### Service, logs and secrets on Linux
 

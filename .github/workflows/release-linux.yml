@@ -1,6 +1,6 @@
 # Linux 的运行包、安装和最小任务（工单 #789）。三组 job：
 # - package：在 Linux 上打 x64 和 arm64 的运行包（scripts/desktop/pack-runtime.ts --platform linux），跑运行包的冒烟测试，
-#   把 tar.gz、manifest-linux-<架构>.json 和 scripts/linux/install.sh 存成 workflow 的产物。
+#   把 tar.gz、manifest-linux-<架构>.json、scripts/linux/install.sh 和 scripts/linux/e2e/verify-host.sh 存成 workflow 的产物。
 # - install-ubuntu：在 ubuntu-24.04 上按 README 的步骤装（install.sh 用 apt-get 装依赖），systemd 用户单元常驻，
 #   派一个最小任务（pi 执行者，模型是本机的假模型 scripts/linux/e2e/fake-model.mjs，不要密钥），
 #   再升级到下一个版本（数据要在），最后装一个起不来的版本，看它回滚到上一个版本。
@@ -92,6 +92,7 @@ jobs:
           mkdir -p dist-linux
           cp "out/bytezard-lead-runtime-${VERSION}-linux-${ARCH}.tar.gz" "out/manifest-linux-${ARCH}.json" dist-linux/
           cp scripts/linux/install.sh dist-linux/install-linux.sh
+          cp scripts/linux/e2e/verify-host.sh dist-linux/verify-linux-host.sh
           ls -l dist-linux
 
       - name: Keep the bundle
@@ -144,7 +145,7 @@ jobs:
 
       - name: Install as the README says (apt-get installs the packages)
         run: |
-          bash dist-linux/install-linux.sh --yes \
+          bash dist-linux/install-linux.sh --install-deps \
             --archive dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz \
             --manifest dist-linux/manifest-linux-x64.json 2>&1 | tee "$RUNNER_TEMP/evidence/install.log"
 
@@ -156,6 +157,12 @@ jobs:
           ~/.local/bin/plc daemon status | tee "$RUNNER_TEMP/evidence/daemon-status.txt"
           ~/.local/bin/plc doctor | tee "$RUNNER_TEMP/evidence/doctor.txt" || true
 
+      # 和用户在自己机器上跑的是同一份检查脚本；装好以后它不该报任何问题。
+      - name: Host report (verify-linux-host.sh)
+        run: |
+          bash dist-linux/verify-linux-host.sh | tee "$RUNNER_TEMP/evidence/verify-host.txt"
+          sed -n '/^## PROBLEMS$/,$p' "$RUNNER_TEMP/evidence/verify-host.txt" | grep -qx none
+
       - name: Dispatch a minimal task (pi executor, sandboxed bash)
         run: |
           ~/.local/share/bytezard-lead/runtime/current/bin/lead-agent scripts/linux/e2e/minimal-task.mjs --timeout 600 \
@@ -166,11 +173,13 @@ jobs:
           before="$(readlink ~/.local/share/bytezard-lead/runtime/current)"
           tickets_before="$(~/.local/bin/plc list -v all | wc -l)"
           bash scripts/linux/e2e/repack.sh dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz "$RUNNER_TEMP/upgrade" 0.0.2-ci.upgrade
-          bash dist-linux/install-linux.sh --yes --no-deps \
+          bash dist-linux/install-linux.sh \
             --archive "$RUNNER_TEMP/upgrade/bytezard-lead-runtime-0.0.2-ci.upgrade-linux-x64.tar.gz" 2>&1 | tee "$RUNNER_TEMP/evidence/upgrade.log"
           after="$(readlink ~/.local/share/bytezard-lead/runtime/current)"
           tickets_after="$(~/.local/bin/plc list -v all | wc -l)"
           echo "current: $before -> $after; ticket list lines: $tickets_before -> $tickets_after" | tee -a "$RUNNER_TEMP/evidence/upgrade.log"
+          # 依赖都在时，脚本不调 sudo、不跑包管理器。
+          grep -q "system packages are already installed" "$RUNNER_TEMP/evidence/upgrade.log"
           test "$after" = "versions/0.0.2-ci.upgrade"
           test "$tickets_after" -ge "$tickets_before"
           test "$tickets_after" -gt 0
@@ -179,7 +188,7 @@ jobs:
       - name: A version that does not start is rolled back
         run: |
           bash scripts/linux/e2e/repack.sh dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz "$RUNNER_TEMP/broken" 0.0.3-ci.broken --break
-          if bash dist-linux/install-linux.sh --yes --no-deps \
+          if bash dist-linux/install-linux.sh \
             --archive "$RUNNER_TEMP/broken/bytezard-lead-runtime-0.0.3-ci.broken-linux-x64.tar.gz" > "$RUNNER_TEMP/evidence/rollback.log" 2>&1; then
             cat "$RUNNER_TEMP/evidence/rollback.log"
             echo "the broken version was installed without a rollback" >&2
@@ -219,6 +228,7 @@ jobs:
           path: dist-linux
 
       # 容器里只有 root。install.sh 平常拒绝 root（它用 sudo 装包），这里明确允许；root 装包不用 sudo。
+      # --install-deps 让脚本自己用 pacman 装缺的包；不加时它只列出命令并停下。
       - name: Install with the script (pacman installs the packages)
         env:
           PLC_ALLOW_ROOT: "1"
@@ -226,7 +236,7 @@ jobs:
           mkdir -p evidence
           # 新容器的软件包数据库是空的：先同步并升级一次（Arch 不支持只同步不升级），install.sh 再装依赖。
           pacman -Syu --noconfirm 2>&1 | tail -n 3
-          bash dist-linux/install-linux.sh --yes \
+          bash dist-linux/install-linux.sh --install-deps \
             --archive dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz \
             --manifest dist-linux/manifest-linux-x64.json 2>&1 | tee evidence/install.log
 
@@ -235,6 +245,10 @@ jobs:
           for command in bwrap socat rg git secret-tool; do command -v "$command"; done | tee evidence/packages.txt
           ~/.local/bin/plc daemon status | tee evidence/daemon-status.txt
           ~/.local/bin/plc doctor | tee evidence/doctor.txt || true
+
+      # 容器默认不让建用户命名空间，报告里 bubblewrap 那两项可能失败：这里只存报告，不按它判成败。
+      - name: Host report (verify-linux-host.sh)
+        run: bash dist-linux/verify-linux-host.sh | tee evidence/verify-host.txt
 
       - name: Upload the evidence
         if: ${{ !cancelled() }}

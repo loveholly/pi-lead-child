@@ -280,11 +280,11 @@ dmg 在本仓库的 [Releases](../../releases/latest) 页面。要从源码构�
 
 Linux 上装的是 daemon 和 `plc` 命令行，还没有桌面 App：用 daemon 提供的网页，或者用手机。运行包有 x86_64（`x64`）和 ARM64（`arm64`）两种。我们在 Ubuntu 24.04 和 Arch Linux 容器里实测过。安装脚本也能用在别的用 apt-get、pacman 或 dnf 的发行版上，例如 Debian、Omarchy、Fedora。
 
-1. 下载三个文件：`bytezard-lead-runtime-<版本>-linux-x64.tar.gz`、`manifest-linux-x64.json` 和 `install-linux.sh`。ARM64 的机器用 `linux-arm64` 的文件。
+1. 下载三个文件：`bytezard-lead-runtime-<版本>-linux-x64.tar.gz`、`manifest-linux-x64.json` 和 `install-linux.sh`。下载里还有一个检查脚本 `verify-linux-host.sh`。ARM64 的机器用 `linux-arm64` 的文件。
 2. 用你自己的用户运行安装脚本，不要用 root：
 
    ```sh
-   bash install-linux.sh --archive bytezard-lead-runtime-<版本>-linux-x64.tar.gz --manifest manifest-linux-x64.json
+   bash install-linux.sh --install-deps --archive bytezard-lead-runtime-<版本>-linux-x64.tar.gz --manifest manifest-linux-x64.json
    ```
 
 3. 运行 `plc daemon status`，打开它显示的网关地址，用手机扫码配对。
@@ -293,12 +293,13 @@ release 带 Linux 文件时，文件在 [Releases](../../releases/latest) 页面
 
 安装脚本做这几件事：
 
-- 用 apt-get、pacman 或 dnf 装 `bubblewrap`、`socat`、`ripgrep`、`git`、`curl` 和 libsecret 的 `secret-tool`，sudo 会问你的密码。自己装好了的话加 `--no-deps`。
+- 检查 `bubblewrap`、`socat`、`ripgrep`、`git` 和 `curl`。都装好了时，脚本不用 sudo。缺了的话，加 `--install-deps` 时脚本用 apt-get、pacman 或 dnf 装上，sudo 会问你的密码；不加时，脚本列出 apt-get、pacman 和 dnf 的安装命令，然后停下。
+- libsecret 的 `secret-tool` 是可选的，缺的时候 `--install-deps` 也会装上。没有它时，保险库的密钥存在一个权限为 0600 的文件里。
 - 按 manifest 里的 SHA-256 核对运行包，解到 `~/.local/share/bytezard-lead/runtime/versions/<版本>/`，跑运行包的自检。
 - 启动 systemd 用户服务 `bytezard-lead.service`，并打开 linger：退出登录以后服务照常运行，开机时自动启动。
 - 建 `~/.local/bin/plc` 链接。
 
-升级：用新的运行包运行同一条命令。`~/.local/share/bytezard-lead/` 里的数据和设置都保留。脚本先备份账本；新版本起不来时，它恢复备份，再启动上一个版本。卸载服务：运行 `bash install-linux.sh --uninstall`，数据保留。
+升级：用新的运行包运行同一条命令，可以不加 `--install-deps`。`~/.local/share/bytezard-lead/` 里的数据和设置都保留。脚本先备份账本；新版本起不来时，它恢复备份，再启动上一个版本。卸载服务：运行 `bash install-linux.sh --uninstall`，数据保留。
 
 ### Linux 上沙箱起不来时
 
@@ -312,7 +313,7 @@ Fairy 和执行者的命令在 bubblewrap 沙箱里跑，不会在沙箱外跑�
   echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-bytezard-lead-userns.conf
   ```
 
-`plc doctor` 会显示沙箱依赖、服务和密钥存在哪里。
+`plc doctor` 会显示沙箱依赖、服务和密钥存在哪里。要报告问题时，运行 `bash verify-linux-host.sh`（在同一个下载里）。它只读不改，输出一份报告，包括系统、沙箱、服务和日志。报告里的 home 路径、用户名、主机名、地址和密钥都会被遮住。
 
 ### Linux 上的服务、日志和密钥
 
