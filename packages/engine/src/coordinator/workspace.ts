@@ -18,6 +18,7 @@ import {
   chooseWorktreeBase, chooseWorktreeBaseAsync, fetchOrigin, originDefaultBranchAsync, recordWorktreeBase, workspaceTarget, type WorktreeBase,
 } from "./workspace-remote.js";
 import { workspaceContentHash } from "./workspace-integrity.js";
+import { sweepRunTempDirs } from "./run-temp-sweep.js";
 import { readPullRequestStateWithGh, workspacePullRequestUrl, type PullRequestStateReader } from "./pull-request-state.js";
 import { startWorktreeDependencies } from "./worktree-dependencies.js";
 import { createCheckpointDomainService } from "./checkpoints.js";
@@ -1433,11 +1434,15 @@ export interface WorkspaceSweepResult {
   cleaned: number;
   // 有没合并的改动、在等合并决定的 worktree 和孤儿目录。
   awaitingDecision: number;
+  // 删掉的执行临时目录（run-temp-sweep.ts，工单 #809）。
+  runTempRemoved: number;
   /** Workspaces the sweep could not release. They keep their state; the next sweep tries again. */
   failed: Array<{ workspaceId: number; error: string }>;
 }
 
 export interface WorkspaceSweepOptions {
+  // 执行临时目录的上级（core 的 runTempRoot）。缺省按 dataDir() 算；daemon 传它自己的数据目录算出的那个。
+  runTempRoot?: string;
   // 隔离 worktree 闲置多久后清理（没改动的），以及等合并决定时多久再问一次。设计 D3：7 天。
   isolatedTtlMs?: number;
   // 共享工作区在工单结束后多久释放。设计 D3：14 天。
@@ -1784,7 +1789,7 @@ export async function sweepWorkspaces(db: Db, now = new Date(), options: Workspa
     // force：执行启动时那条「60 秒内不再取」不管这里。扫描一小时一次，每个仓库最多取一次；被它跳过时，问的又是旧的 origin。
     refreshRemote: oncePerRepository(options.refreshRemote ?? (async (repoRoot) => (await fetchOrigin(repoRoot, { force: true })).fetched)),
   };
-  const result: WorkspaceSweepResult = { checked: 0, released: 0, cleaned: 0, awaitingDecision: 0, failed: [] };
+  const result: WorkspaceSweepResult = { checked: 0, released: 0, cleaned: 0, awaitingDecision: 0, runTempRemoved: 0, failed: [] };
   const workspaces = listWorkspaces(db);
   result.checked = workspaces.length;
   for (const workspace of workspaces) {
@@ -1823,5 +1828,9 @@ export async function sweepWorkspaces(db: Db, now = new Date(), options: Workspa
   const orphans = await sweepOrphans(db, now, orphanTtlMs, result.failed);
   result.cleaned += orphans.cleaned;
   result.awaitingDecision += orphans.awaiting;
+  // 每次执行自己的 $TMPDIR（工单 #809）：执行结束满保留期后删掉，不在 /tmp 里越积越多。
+  const temps = await sweepRunTempDirs(db, now, options.runTempRoot ? { root: options.runTempRoot } : {});
+  result.runTempRemoved = temps.removed;
+  for (const failure of temps.failed) result.failed.push({ workspaceId: 0, error: `${failure.path}: ${failure.error}` });
   return result;
 }

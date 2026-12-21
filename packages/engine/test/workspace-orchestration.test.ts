@@ -202,7 +202,7 @@ describe("workspace TTL sweep", () => {
     const shared = provisionWorkspace(db, { itemId, mode: "shared" });
     const locked = lockedDirectory(repoDir);
     try {
-      expect(await sweepWorkspaces(db, afterRetention())).toEqual({ checked: 1, released: 1, cleaned: 0, awaitingDecision: 0, failed: [] });
+      expect(await sweepWorkspaces(db, afterRetention())).toEqual({ checked: 1, released: 1, cleaned: 0, awaitingDecision: 0, runTempRemoved: 0, failed: [] });
       expect(getWorkspace(db, shared.id)?.state).toBe("released");
       expect(await workspaceCleanupChecks(db, shared.id)).toMatchObject({ snapshotPersisted: true, contentMatchesSnapshot: true });
     } finally {
@@ -222,7 +222,7 @@ describe("workspace TTL sweep", () => {
     const itemId = item();
     const shared = provisionWorkspace(db, { itemId, mode: "shared" });
     rmSync(repoDir, { recursive: true, force: true });
-    expect(await sweepWorkspaces(db, afterRetention())).toEqual({ checked: 1, released: 1, cleaned: 0, awaitingDecision: 0, failed: [] });
+    expect(await sweepWorkspaces(db, afterRetention())).toEqual({ checked: 1, released: 1, cleaned: 0, awaitingDecision: 0, runTempRemoved: 0, failed: [] });
     expect(getWorkspace(db, shared.id)?.state).toBe("released");
   });
 

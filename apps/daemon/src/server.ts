@@ -241,7 +241,7 @@ import { MemoryController, type MemoryControllerHooks } from "./memory-controlle
 import { daemonKeySource } from "./vault-key.js";
 import { hindsightProgram, summaryModels } from "./memory-backend.js";
 import { markAutoPullRequestRollout, reconcileWorkspaces, sweepWorkspaces, syncAutoPullRequests } from "@pi-lead-child/engine";
-import { loadArtifactStorageConfig } from "@pi-lead-child/core";
+import { loadArtifactStorageConfig, runTempRoot } from "@pi-lead-child/core";
 import {
   TELEMETRY_DIR_NAME, TelemetryRecorder, activeTelemetry, createPiSpanBuilder, installTelemetry, isReleaseRuntime,
   setActiveLeadTurn, type TraceHandle,
@@ -5820,9 +5820,10 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
         if (lastWorkspaceSweepAt !== null && !idleLane.mayStartSweep(sweepNow - lastWorkspaceSweepAt >= 2 * workspaceSweepMs)) return;
         lastWorkspaceSweepAt = sweepNow;
         workspaceSweepRunning = true;
-        void sweepWorkspaces(db, new Date(sweepNow)).then((workspaceSweep) => {
+        void sweepWorkspaces(db, new Date(sweepNow), { runTempRoot: runTempRoot(opts.dataDir) }).then((workspaceSweep) => {
           if (workspaceSweep.released) log(`workspace TTL sweep released ${workspaceSweep.released} workspace(s)`);
           if (workspaceSweep.cleaned) log(`workspace sweep removed ${workspaceSweep.cleaned} worktree(s) or checkout(s)`);
+          if (workspaceSweep.runTempRemoved) log(`workspace sweep removed ${workspaceSweep.runTempRemoved} run temp dir(s)`);
           for (const failure of workspaceSweep.failed) {
             // 孤儿目录没有工作区编号（0）：按错误文字去重。
             const key = failure.workspaceId ? String(failure.workspaceId) : failure.error;

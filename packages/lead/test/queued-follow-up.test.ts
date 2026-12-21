@@ -3,7 +3,8 @@
 // steer 也不支持 followup 吗」）。现在指令记在账本上，这一轮结束以后系统续接它的会话发过去。
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { claudeSandboxTmpDir } from "@pi-lead-child/core";
+import { realpathSync } from "node:fs";
+import { claudeSandboxTmpDir, ensureRunTempDir, runTempDir, runTempRoot } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { automaticReviewRequest, createDispatcher, liveChildren } from "@pi-lead-child/engine";
 import type { AgentRuntime, RuntimeEvent, RuntimeHandle, RuntimeStartRequest } from "@pi-lead-child/runtime";
@@ -51,6 +52,8 @@ beforeEach(() => {
   const dir = tempDir("plc-queued-follow-up-");
   process.env.PLC_DATA_DIR = dir;
   process.env.PLC_CHILD_LINGER_MS = "0";
+  // 每条用例自己的执行临时目录（工单 #809）：每条用例的账本从 1 号执行开始，目录名会重复。
+  vi.stubEnv("PLC_RUN_TEMP_ROOT", join(dir, "run-temp"));
   db = openDb(join(dir, "plc.db"));
   runtime = new GatedRuntime();
   deps = { db, dbPath: join(dir, "plc.db"), dataDir: dir, runtimeRegistry: new RuntimeRegistry([runtime]) };
@@ -152,16 +155,44 @@ describe("a queued instruction that needs changes, when the turn delivers to rev
 });
 
 // 2026-10-29 用户截图：Lead「找不到执行者的临时目录（它的 $TMPDIR 和我的不同）……那『半个小时』是我估的」。
+// 工单 #809：每次执行有自己的临时目录（core 的 run-temp.ts），Claude Code 的 $TMPDIR 和后台输出在它下面的 claude-<uid> 里
+// （2026-12-21 用 Claude Code 2.1.340 实测），不再是所有执行共用的 /private/tmp/claude-<uid>。
 describe("where a Claude Code child keeps its temp files", () => {
   it("is in read_run_events, so Lead can read the child's logs instead of guessing", async () => {
-    const itemId = createItem(db, { title: "升级依赖", brief: "b", createdBy: "lead", workdir: "/Users/x/Work/admin.example.com" });
+    const workdir = tempDir("plc-admin-example-");
+    const itemId = createItem(db, { title: "升级依赖", brief: "b", createdBy: "lead", workdir });
     const runId = createRun(db, { itemId, runtime: "claude" });
     updateRun(db, runId, { state: "running", externalSessionId: "38f8692c-e2b2" });
+    const own = ensureRunTempDir({ itemId, runId }, runTempRoot(deps.dataDir))!;
     const text = (await tool("read_run_events").execute("t", { run_id: runId })).content[0].text as string;
-    // macOS 是 /private/tmp/claude-<uid>，Linux 是 /tmp/claude-<uid>。
-    const root = claudeSandboxTmpDir(process.getuid!());
+    const root = `${own}/claude-${process.getuid!()}`;
+    expect(text).toContain(`临时目录是 ${own}，只有它用`);
     expect(text).toContain(`$TMPDIR 是 ${root}`);
-    expect(text).toContain(`${root}/-Users-x-Work-admin-example-com/38f8692c-e2b2/tasks/`);
+    // Claude Code 用工作目录的真实路径（macOS 上 /var 是 /private/var）换算目录名。
+    expect(text).toContain(`${root}/${realpathSync(workdir).replace(/[^A-Za-z0-9]/g, "-")}/38f8692c-e2b2/tasks/`);
+    expect(text).not.toContain(`$TMPDIR 是 ${claudeSandboxTmpDir(process.getuid!())}（`);
+  });
+
+  it("differs between two runs", async () => {
+    const itemId = createItem(db, { title: "两次执行", brief: "b", createdBy: "lead" });
+    const texts: string[] = [];
+    for (const session of ["s-1", "s-2"]) {
+      const runId = createRun(db, { itemId, runtime: "claude" });
+      updateRun(db, runId, { state: "running", externalSessionId: session });
+      ensureRunTempDir({ itemId, runId }, runTempRoot(deps.dataDir));
+      texts.push((await tool("read_run_events").execute("t", { run_id: runId })).content[0].text as string);
+    }
+    const dirOf = (text: string) => /临时目录是 (\S+)，/.exec(text)?.[1];
+    expect(dirOf(texts[0]!)).toBeTruthy();
+    expect(dirOf(texts[0]!)).not.toBe(dirOf(texts[1]!));
+  });
+
+  it("says when the run's temp dir is gone", async () => {
+    const itemId = createItem(db, { title: "早就结束了", brief: "b", createdBy: "lead" });
+    const runId = createRun(db, { itemId, runtime: "claude" });
+    updateRun(db, runId, { state: "finished", endedAt: true, externalSessionId: "s-old" });
+    const text = (await tool("read_run_events").execute("t", { run_id: runId })).content[0].text as string;
+    expect(text).toContain(`这次执行的临时目录 ${runTempDir({ itemId, runId }, runTempRoot(deps.dataDir))} 不在了`);
   });
 });
 
