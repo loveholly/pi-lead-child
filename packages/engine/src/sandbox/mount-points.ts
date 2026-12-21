@@ -22,20 +22,30 @@
 // 可能建不起来，bash.ts 的重跑兜底，并在日志里写明是哪个路径；也可能命令已经在跑，绑定脱落，命令结束后的检查
 // （watchedPlaceholders、brokenMountPoints）在受保护的路径被写进内容时报错，不悄悄放过。
 //
+// 工作目录里的占位不进 git（2026-12-21 用户）：sandbox-runtime 在 plc 进程的工作目录（process.cwd()，执行者就是它的
+// worktree）里一定挡 .gitconfig、.mcp.json 这类路径，不存在时也建占位。这些空文件一直留着，会出现在 git status 里、
+// 混进提交、拦住交付。所以 plc 把工作目录里新建的空占位文件写进那个仓库的 info/exclude（excludeFromGit）。
+// 只管工作目录里的：home 下的占位照旧留着，也不写 exclude（home 可能就是用户的 dotfiles 仓库）。
+//
 // 共享锁：每条 plc 沙箱命令从包装之前到命令结束都拿着（SQLite 的文件锁，内核持有，进程退出时也会放掉，
 // 见 supervisor 的 instance-lock.ts）。现在没有谁删占位文件，锁留着给以后要删它们的操作用：删之前先拿独占锁
 // （plcSandboxesRunning 拿不到时说明有 plc 沙箱在跑）。锁目录在 core 的 sandboxMountPointDir，沙箱里的命令不能写它。
 import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import {
+  appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const LOCK_FILE = "lock.sqlite";
 // plc 建过的占位文件，一个路径一个文件（文件名是路径的哈希，内容是路径）。只是记录，不按它删任何东西。
 const REGISTRY_DIR = "placeholders";
 
 export interface MountPointLease {
-  /** 命令结束后调一次：把这条命令的 bubblewrap 建的占位文件记下来，放掉共享锁。占位文件留着，不删。 */
+  /**
+   * 命令结束后调一次：把这条命令的 bubblewrap 建的占位文件记下来，工作目录里的空占位文件写进仓库的 info/exclude，
+   * 放掉共享锁。占位文件留着，不删。
+   */
   release(taken: readonly string[]): void;
 }
 
@@ -100,6 +110,11 @@ export async function acquireMountPointLease(
         registerPlaceholders(dir, taken);
       } catch {
         // 记不下只会让以后的检查少看一个占位目录；不影响这条命令的结果。
+      }
+      try {
+        excludeFromGit(taken);
+      } catch {
+        // 写不进 exclude 时，占位文件会出现在 git status 里；不影响这条命令的结果。
       } finally {
         held.delete(db);
         db.close();
@@ -167,6 +182,93 @@ export function registeredPlaceholders(dir: string): string[] {
     }
   }
   return found;
+}
+
+/**
+ * 路径的真实位置：所在目录解开符号链接，再接上名字（名字本身是链接时不解开）。策略里的禁写路径和 process.cwd() 都是真实路径
+ * （macOS 上 /tmp 是 /private/tmp 的链接），sandbox-runtime 记下的占位不一定是，比较之前先换成同一种写法。
+ */
+export function realPathOf(path: string): string {
+  try {
+    return join(realpathSync(dirname(path)), basename(path));
+  } catch {
+    return path;
+  }
+}
+
+// 写进 info/exclude 的那一段的开头。
+const EXCLUDE_HEADER = "# plc: empty placeholders that bubblewrap made for absent deny paths (ticket #817)";
+
+/** path 所在的 git 工作树的根和它的 info/exclude（链接的 worktree 用主仓库的，git 只读那一份）。不在仓库里时为 null。 */
+export function gitExcludeFor(path: string): { root: string; exclude: string } | null {
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    const dotGit = join(dir, ".git");
+    if (existsSync(dotGit)) {
+      const stat = lstatSync(dotGit);
+      if (stat.isDirectory()) return { root: dir, exclude: join(dotGit, "info", "exclude") };
+      if (!stat.isFile()) return null;
+      // 链接的 worktree：.git 是一个写着「gitdir: <路径>」的文件，那个目录里的 commondir 指向主仓库的 .git。
+      const match = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, "utf8"));
+      if (!match) return null;
+      const gitDir = isAbsolute(match[1]!) ? match[1]! : resolve(dir, match[1]!);
+      const commonFile = join(gitDir, "commondir");
+      const common = existsSync(commonFile) ? resolve(gitDir, readFileSync(commonFile, "utf8").trim()) : gitDir;
+      return { root: dir, exclude: join(common, "info", "exclude") };
+    }
+    if (dirname(dir) === dir) return null;
+  }
+}
+
+// gitignore 的一行里有特殊含义的字符前面加反斜杠。
+function excludeLine(relativePath: string): string {
+  return `/${relativePath.split(sep).join("/").replace(/[\\*?[\]!#]/g, (char) => `\\${char}`)}`;
+}
+
+/**
+ * 工作目录（缺省是 process.cwd()）里的空占位文件写进它所在仓库的 info/exclude，git status 和 git add -A 就不会看到它们。
+ * 只写文件：git 不显示空目录。.git 里面的占位（例如 .git/hooks）不用写。已经写过的不重复写。
+ */
+export function excludeFromGit(paths: readonly string[], workdir: string = process.cwd()): void {
+  const byExclude = new Map<string, Set<string>>();
+  let base = workdir;
+  try {
+    base = realpathSync(workdir);
+  } catch {
+    // 工作目录不在了：照原样比较。
+  }
+  for (const path of new Set(paths.map(realPathOf))) {
+    const inside = relative(base, path);
+    if (!inside || inside.startsWith("..") || isAbsolute(inside)) continue;
+    let stat;
+    try {
+      stat = lstatSync(path);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size !== 0) continue;
+    const repo = gitExcludeFor(path);
+    if (!repo) continue;
+    const rel = relative(repo.root, path);
+    if (rel === ".git" || rel.startsWith(`.git${sep}`)) continue;
+    const lines = byExclude.get(repo.exclude) ?? new Set<string>();
+    lines.add(excludeLine(rel));
+    byExclude.set(repo.exclude, lines);
+  }
+  for (const [exclude, lines] of byExclude) {
+    let current = "";
+    try {
+      current = readFileSync(exclude, "utf8");
+    } catch {
+      mkdirSync(dirname(exclude), { recursive: true });
+    }
+    const present = new Set(current.split("\n"));
+    const missing = [...lines].filter((line) => !present.has(line));
+    if (!missing.length) continue;
+    const header = present.has(EXCLUDE_HEADER) ? [] : [EXCLUDE_HEADER];
+    const lead = current && !current.endsWith("\n") ? "\n" : "";
+    // 追加写（O_APPEND）：几个进程同时写时最多重复一行，不会丢掉别人的。
+    appendFileSync(exclude, `${lead}${[...header, ...missing].join("\n")}\n`);
+  }
 }
 
 function isEmptyPlaceholder(path: string): boolean {

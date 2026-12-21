@@ -27,7 +27,7 @@ import {
 } from "@pi-lead-child/core";
 import { isSpawnFailureErrno, markSandboxSpawnHealthy, recordSandboxSpawnFailure } from "./health.js";
 import {
-  acquireMountPointLease, brokenMountPoints, placeholderFor, registeredPlaceholders, watchedPlaceholders,
+  acquireMountPointLease, brokenMountPoints, placeholderFor, realPathOf, registeredPlaceholders, watchedPlaceholders,
 } from "./mount-points.js";
 
 type SandboxManagerModule = typeof import("@anthropic-ai/sandbox-runtime");
@@ -123,7 +123,7 @@ export function linuxSandboxBlockers(report: { errors: string[]; warnings: strin
 }
 
 /**
- * sandbox-runtime 在命令的工作目录里一定挡的路径（它的 linuxGetCwdMandatoryDenyPaths 用 process.cwd()，这里按命令的 cwd 算）：
+ * sandbox-runtime 在进程的工作目录里一定挡的路径（照它的 linuxGetCwdMandatoryDenyPaths，它用 process.cwd()）：
  * DANGEROUS_FILES、危险目录，和 .git 的 hooks、config（.git 是文件时挡它本身）。
  */
 function cwdMandatoryDenyPaths(cwd: string, shared: Partial<SandboxUtils>): string[] {
@@ -218,7 +218,8 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
       const lease = points ? await acquireMountPointLease(points.dir) : null;
       let taken: string[] = [];
       // 这条命令的禁写路径，和包装之前就在的空占位（留下来的，或者别的程序建的）：命令结束后看它们有没有被写进东西。
-      const denied = points ? [...config.filesystem.denyWrite, ...points.mandatory(cwd)] : [];
+      // sandbox-runtime 在 Linux 上按本进程的 process.cwd() 算工作目录里一定挡的路径（linuxGetMandatoryDenyPaths），不按命令的 cwd。
+      const denied = points ? [...config.filesystem.denyWrite, ...points.mandatory(process.cwd())] : [];
       const watched = points ? watchedPlaceholders(denied, registeredPlaceholders(points.dir)) : [];
       try {
         for (let attempt = 1; ; attempt += 1) {
@@ -233,7 +234,8 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
             // 接手 sandbox-runtime 记下的占位挂载点（包装失败时也接手）：它就不会在命令结束或进程退出时删掉它们。
             // plc 也不删，占位文件一直留着（见 mount-points.ts 的文件头）。本进程同时包装几条命令时可能接手别的命令的，
             // 检查时只看这条命令自己的禁写路径。
-            if (points) taken = [...taken, ...points.take()];
+            // 换成真实路径：和策略里的禁写路径、process.cwd() 比较时用同一种写法。
+            if (points) taken = [...taken, ...points.take().map(realPathOf)];
           }
           // Linux 上先扣住以「bwrap: 」开头的输出：可能是下面说的启动竞争，那时命令没有运行，不该把报错交给调用方。
           const gate = linux ? new BwrapSetupGate(onData) : null;

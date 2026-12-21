@@ -6,16 +6,22 @@
 //   1. 只有 plc 的进程时：每条命令都跑了，每次写都被挡住，没有一次靠重跑，跑完以后占位文件都还在。
 //   2. 另一个进程在 plc 的命令运行时删掉了占位文件：禁写不会悄悄脱落，要么写不进去，要么命令报错。
 //   3. 和不拿这把锁的 sandbox-runtime（例如 Claude Code 执行者自带的）同时跑、共用 home：plc 的命令都跑了，
-//      禁写都守住了；对方删的只是它自己建的占位，plc 留下的占位它不删。
+//      禁写都守住了；对方删的只是它自己建的占位，plc 留下的占位它不删。对方只起一个进程，它的命令一条接一条跑：
+//      两个这样的进程之间本身就有 #816 的竞争，又没有重跑，会让测试偶发失败。
+//   4. plc 在 git worktree 里跑完以后，工作目录里留下的占位不出现在 git status 里。
+// sandbox-runtime 按进程的 process.cwd() 建工作目录里的占位，所以每个子进程都在自己的工作目录里起。
 // 只在 Linux 上用真的 bubblewrap 跑（CI 的 ubuntu runner 装了它）；macOS 的沙箱不建占位文件。
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { SANDBOX_MOUNT_POINT_DIR_ENV, sandboxPolicy } from "@pi-lead-child/core";
 import { realSandboxAvailable, tempDir } from "@pi-lead-child/core/testing";
 
 const WORKER = resolve("packages/engine/testing/sandbox-mount-point-worker.ts");
+// 子进程在别的工作目录里起，--import=tsx 从那里找不到 tsx，所以给绝对路径。
+const TSX = pathToFileURL(resolve("node_modules/tsx/dist/loader.mjs")).href;
 const PROCESSES = 4;
 const COMMANDS = 8;
 const PARALLEL = 2;
@@ -25,10 +31,10 @@ const tryWrites = (dir: string) => `for p in ${DENIED.map((name) => `'${join(dir
 type Result = { exitCode?: number | null; output: string; error?: string };
 type Report = { results: Result[]; retries: number };
 
-function worker(args: string[], lockDir: string): Promise<Report> {
+function worker(args: string[], lockDir: string, cwd: string): Promise<Report> {
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, ["--import=tsx", WORKER, ...args], {
-      env: { ...process.env, [SANDBOX_MOUNT_POINT_DIR_ENV]: lockDir }, stdio: ["ignore", "pipe", "pipe"],
+    const child = spawn(process.execPath, [`--import=${TSX}`, WORKER, ...args], {
+      cwd, env: { ...process.env, [SANDBOX_MOUNT_POINT_DIR_ENV]: lockDir }, stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
@@ -61,7 +67,7 @@ describe.runIf(realSandboxAvailable && process.platform === "linux")("several pr
     const lockDir = tempDir("plc-sbx-concurrent-lock-");
     const command = `sleep 0.$((RANDOM % 4)); ${tryWrites(cwd)}; echo done`;
     const reports = await Promise.all(Array.from({ length: PROCESSES }, () =>
-      worker(["run", cwd, String(COMMANDS), String(PARALLEL), command], lockDir)));
+      worker(["run", cwd, String(COMMANDS), String(PARALLEL), command], lockDir, cwd)));
     const results = reports.flatMap((report) => report.results);
 
     expect(results).toHaveLength(PROCESSES * COMMANDS);
@@ -78,6 +84,9 @@ describe.runIf(realSandboxAvailable && process.platform === "linux")("several pr
     process.env[SANDBOX_MOUNT_POINT_DIR_ENV] = lockDir;
     const { resetSandboxForTests, sandboxedBashOperations } = await import("../src/sandbox/bash.js");
     await resetSandboxForTests();
+    // 占位建在进程的工作目录里：换到临时目录，不在仓库的检出里留东西。
+    const saved = process.cwd();
+    process.chdir(cwd);
     try {
       const ops = sandboxedBashOperations(() => sandboxPolicy({ role: "executor", writable: [cwd], env: {}, home: cwd, dataDir: join(cwd, ".plc-data") }));
       const run = async (command: string) => {
@@ -103,6 +112,7 @@ describe.runIf(realSandboxAvailable && process.platform === "linux")("several pr
       // 要么写不进去，要么明确报错；不能写进去了还当成正常结果交出去。
       expect(blocked || reported, JSON.stringify(outcome)).toBe(true);
     } finally {
+      process.chdir(saved);
       await resetSandboxForTests();
       delete process.env[SANDBOX_MOUNT_POINT_DIR_ENV];
     }
@@ -115,9 +125,11 @@ describe.runIf(realSandboxAvailable && process.platform === "linux")("several pr
     const lockDir = tempDir("plc-sbx-shared-lock-");
     const command = `sleep 0.$((RANDOM % 4)); ${tryWrites(home)}; echo done`;
     const plc = Array.from({ length: 2 }, () =>
-      worker(["run", plcCwd, String(COMMANDS), String(PARALLEL), command, home], lockDir));
-    const external = Array.from({ length: 2 }, () => worker(["external", externalCwd, home, String(COMMANDS), command], lockDir));
-    const [plcReports, externalReports] = await Promise.all([Promise.all(plc), Promise.all(external)]);
+      worker(["run", plcCwd, String(COMMANDS), String(PARALLEL), command, home], lockDir, plcCwd));
+    // 只起一个：它的命令一条接一条跑，自己不和自己抢；对方之间的竞争不是这里要测的。
+    const external = worker(["external", externalCwd, home, String(COMMANDS), command], lockDir, externalCwd);
+    const [plcReports, externalReport] = await Promise.all([Promise.all(plc), external]);
+    const externalReports = [externalReport];
 
     // plc 的命令都跑了，禁写都守住了。对方在 plc 的占位出现之前删掉自己的占位时，重跑兜底，所以这里不要求重跑次数为 0。
     expect(unexpected(plcReports.flatMap((report) => report.results))).toEqual([]);
@@ -129,4 +141,26 @@ describe.runIf(realSandboxAvailable && process.platform === "linux")("several pr
       if (existsSync(path)) expect(readFileSync(path, "utf8")).toBe("");
     }
   }, 240_000);
+
+  it("leaves git status clean in a worktree where plc ran", async () => {
+    const git = (dir: string, ...args: string[]) => execFileSync("git", args, {
+      cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    const repo = tempDir("plc-sbx-git-repo-");
+    git(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "README.md"), "hi\n");
+    git(repo, "add", "README.md");
+    git(repo, "-c", "user.name=Ethan", "-c", "user.email=ethan@example.com", "commit", "-q", "-m", "init");
+    const worktree = join(tempDir("plc-sbx-git-wt-"), "wt");
+    git(repo, "worktree", "add", "-q", worktree);
+    const lockDir = tempDir("plc-sbx-git-lock-");
+    const home = tempDir("plc-sbx-git-home-");
+    const report = await worker(["run", worktree, "3", "1", "echo done", home], lockDir, worktree);
+    expect(unexpected(report.results)).toEqual([]);
+    // sandbox-runtime 在工作目录里给 .gitconfig、.mcp.json 这类不存在的路径建的占位留着……
+    expect(existsSync(join(worktree, ".gitconfig"))).toBe(true);
+    expect(existsSync(join(worktree, ".mcp.json"))).toBe(true);
+    // ……但不出现在 git status 里，不会混进提交。
+    expect(git(worktree, "status", "--porcelain")).toBe("");
+  }, 120_000);
 });

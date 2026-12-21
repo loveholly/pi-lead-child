@@ -4,7 +4,8 @@
 // 也是在命令运行前建），再跑命令。
 // 只在 Linux 上做，这里把 process.platform 换成 linux。
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sandboxPolicy, SANDBOX_MOUNT_POINT_DIR_ENV } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
@@ -92,12 +93,39 @@ describe("sandboxed bash with the mount point lease (Linux)", () => {
     // plc 不删占位文件：Claude Code 沙箱可能正绑在上面（决定 #82）。
     expect(existsSync(placeholder)).toBe(true);
     expect(readFileSync(placeholder, "utf8")).toBe("");
-    expect(registeredPlaceholders(lockDir)).toContain(placeholder);
+    // 记的是真实路径（macOS 上 /tmp 是 /private/tmp 的链接）。
+    expect(registeredPlaceholders(lockDir)).toContain(realpathSync(placeholder));
     expect(fake.cleanups).toBe(1);
     // 第二条命令看到占位文件已经在，sandbox-runtime 不再记下它，也就不会有谁去删。
     expect(await run("echo again")).toEqual({ exitCode: 0, output: "again" });
     expect(fake.tracked).toEqual([]);
     expect(existsSync(placeholder)).toBe(true);
+  });
+
+  // pi 执行者的进程工作目录就是它的 worktree：sandbox-runtime 在那里建的占位留着，但不能出现在 git status 里（2026-12-21 用户）。
+  it("leaves git status clean after running in a git worktree", async () => {
+    const git = (dir: string, ...args: string[]) => execFileSync("git", args, {
+      cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    const repo = tempDir("plc-mp-wiring-repo-");
+    git(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "README.md"), "hi\n");
+    git(repo, "add", "README.md");
+    git(repo, "-c", "user.name=Ethan", "-c", "user.email=ethan@example.com", "commit", "-q", "-m", "init");
+    const worktree = join(tempDir("plc-mp-wiring-wt-"), "wt");
+    git(repo, "worktree", "add", "-q", worktree);
+    cwd = worktree;
+    const names = [".gitconfig", ".mcp.json", ".bashrc"];
+    fake.placeholders = names.map((name) => join(worktree, name));
+    const saved = process.cwd();
+    process.chdir(worktree);
+    try {
+      expect(await run("echo ran")).toEqual({ exitCode: 0, output: "ran" });
+    } finally {
+      process.chdir(saved);
+    }
+    for (const name of names) expect(existsSync(join(worktree, name))).toBe(true);
+    expect(git(worktree, "status", "--porcelain")).toBe("");
   });
 
   it("reports a deny that did not hold instead of returning the result", async () => {
