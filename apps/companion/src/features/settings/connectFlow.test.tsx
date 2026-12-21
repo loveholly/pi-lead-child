@@ -59,7 +59,7 @@ describe('the browser flow', () => {
     expect(consent.textContent).toContain('Opens the Notion authorization page');
     expect(consent.textContent).toContain('After you connect, Paimon can');
     expect(consent.textContent).toContain('Each write asks you first.');
-    expect(consent.textContent).toContain('The authorization stays on this Mac only. You can disconnect at any time in settings.');
+    expect(consent.textContent).toContain('The authorization stays on this computer only. You can disconnect at any time in settings.');
 
     fireEvent.click(screen.getByTestId('connect-continue'));
     // 请求还没回来，窗口已经开了：等完请求再开，浏览器会当作弹窗拦下。
@@ -196,8 +196,8 @@ describe('the GitHub device flow', () => {
   it('turns a needs_setup answer from the daemon into the token step', async () => {
     const { runtime } = connectionsRuntime([github], {
       startConnection: vi.fn(async () => {
-        throw new ControlPlaneClientError('这台 Mac 上没有登录过的 gh。请先运行 gh auth login，或者粘贴一个 GitHub 令牌', 'conflict', 409, {
-          error: { code: 'conflict', message: '这台 Mac 上没有登录过的 gh。请先运行 gh auth login，或者粘贴一个 GitHub 令牌', details: { reason: 'needs_setup' } },
+        throw new ControlPlaneClientError('这台电脑上没有登录过的 gh。请先运行 gh auth login，或者粘贴一个 GitHub 令牌', 'conflict', 409, {
+          error: { code: 'conflict', message: '这台电脑上没有登录过的 gh。请先运行 gh auth login，或者粘贴一个 GitHub 令牌', details: { reason: 'needs_setup' } },
         });
       }),
     });

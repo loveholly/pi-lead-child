@@ -6,7 +6,7 @@ import type { ConnectionGroupId } from './connectionModel';
 export const connectionsMessages = defineMessages({
   en: {
     description: (leadName: string) =>
-      `${leadName} uses these accounts to find information and do work for you. The authorization stays on this Mac only. It renews automatically before it expires.`,
+      `${leadName} uses these accounts to find information and do work for you. The authorization stays on this computer only. It renews automatically before it expires.`,
     groups: {
       connected: 'Connected',
       available: 'Available',
@@ -30,7 +30,7 @@ export const connectionsMessages = defineMessages({
     renewal: {
       auto: 'Automatic',
       autoLast: (when: string) => `Automatic · last renewed ${when}`,
-      ghCli: 'Uses the gh sign-in on this Mac',
+      ghCli: 'Uses the gh sign-in on this computer',
       device: 'Device code sign-in. The token does not expire.',
       pat: 'Personal access token',
     },
@@ -110,12 +110,12 @@ export const connectionsMessages = defineMessages({
     // 连接流程
     flowExpired: 'The authorization expired. Connect again.',
     flowIncomplete: 'The authorization did not complete.',
-    githubHow: 'Uses the gh sign-in on this Mac, or shows a device code',
+    githubHow: 'Uses the gh sign-in on this computer, or shows a device code',
     browserHow: (label: string) => `Opens the ${label} authorization page`,
     consentTitle: (reauth: boolean, label: string) => (reauth ? `Authorize ${label} again` : `Connect ${label}`),
     afterConnect: (leadName: string) => `After you connect, ${leadName} can`,
     writesAsk: 'Each write asks you first.',
-    storedHere: 'The authorization stays on this Mac only. You can disconnect at any time in settings.',
+    storedHere: 'The authorization stays on this computer only. You can disconnect at any time in settings.',
     continueTo: (label: string) => `Continue to ${label}`,
     connecting: (label: string) => `Connecting ${label}…`,
     browserOpened: 'Finish the authorization in the new window',
@@ -123,7 +123,7 @@ export const connectionsMessages = defineMessages({
     autoUpdate: 'This page updates when you finish',
     windowMissing: 'The window did not open?',
     phoneBrowser: (leadName: string) =>
-      `The authorization page can only return to the Mac that runs ${leadName}. Copy the link and open it in a browser on the Mac.`,
+      `The authorization page can only return to the computer that runs ${leadName}. Copy the link and open it in a browser on that computer.`,
     copyLink: 'Copy the authorization link',
     openPage: 'Open the authorization page',
     copied: 'Copied',
@@ -136,13 +136,13 @@ export const connectionsMessages = defineMessages({
     done: 'Done',
     pasteGithubToken: 'Paste a GitHub token',
     githubToken: 'GitHub token',
-    tokenStored: 'The token stays on this Mac only, encrypted.',
+    tokenStored: 'The token stays on this computer only, encrypted.',
     slackSetup: 'Slack connects through a Slack app in your workspace. First, put the client ID of this app in the daemon config.json '
       + '(connections.slack.clientId). Then restart the daemon.',
     needsDaemonSetup: (label: string) => `${label} must be set up on the daemon first.`,
   },
   zh: {
-    description: (leadName) => `${leadName} 用这些账号替你查资料、做事。授权只保存在这台 Mac 上，到期前自动续期。`,
+    description: (leadName) => `${leadName} 用这些账号替你查资料、做事。授权只保存在这台电脑上，到期前自动续期。`,
     groups: {
       connected: '已连接',
       available: '可以连接',
@@ -166,7 +166,7 @@ export const connectionsMessages = defineMessages({
     renewal: {
       auto: '自动',
       autoLast: (when) => `自动 · 上次 ${when}`,
-      ghCli: '用这台 Mac 上 gh 的登录',
+      ghCli: '用这台电脑上 gh 的登录',
       device: '设备码登录，令牌不过期',
       pat: '个人令牌',
     },
@@ -237,19 +237,19 @@ export const connectionsMessages = defineMessages({
     disconnectConfirm: '断开',
     flowExpired: '授权已过期，请重新连接。',
     flowIncomplete: '授权没有完成。',
-    githubHow: '会用这台 Mac 上 gh 的登录，或者显示一个设备码',
+    githubHow: '会用这台电脑上 gh 的登录，或者显示一个设备码',
     browserHow: (label) => `会打开 ${label} 的授权页`,
     consentTitle: (reauth, label) => `${reauth ? '重新授权' : '连接'} ${label}`,
     afterConnect: (leadName) => `连接以后，${leadName} 可以`,
     writesAsk: '会写入的操作每次先问你。',
-    storedHere: '授权只保存在这台 Mac 上。你随时可以在设置里断开。',
+    storedHere: '授权只保存在这台电脑上。你随时可以在设置里断开。',
     continueTo: (label) => `继续到 ${label}`,
     connecting: (label) => `正在连接 ${label}…`,
     browserOpened: '在新窗口里完成授权',
     browserBlocked: '浏览器没有打开新窗口',
     autoUpdate: '完成后这里会自动更新',
     windowMissing: '窗口没有打开？',
-    phoneBrowser: (leadName) => `授权页只能跳回运行 ${leadName} 的 Mac。复制链接，在 Mac 的浏览器里打开。`,
+    phoneBrowser: (leadName) => `授权页只能跳回运行 ${leadName} 的电脑。复制链接，在那台电脑的浏览器里打开。`,
     copyLink: '复制授权链接',
     openPage: '打开授权页',
     copied: '已复制',
@@ -262,7 +262,7 @@ export const connectionsMessages = defineMessages({
     done: '完成',
     pasteGithubToken: '粘贴一个 GitHub 令牌',
     githubToken: 'GitHub 令牌',
-    tokenStored: '令牌只保存在这台 Mac 上，加密存放。',
+    tokenStored: '令牌只保存在这台电脑上，加密存放。',
     slackSetup: 'Slack 要求用你们工作区里的一个 Slack app 连接。先在 daemon 的 config.json 里填上这个 app 的 client ID（connections.slack.clientId），再重启 daemon。',
     needsDaemonSetup: (label) => `${label} 需要先在 daemon 上配置。`,
   },

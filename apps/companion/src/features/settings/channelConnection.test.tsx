@@ -121,7 +121,7 @@ describe('the Slack connection on the settings page', () => {
       await act(async () => { fireEvent.click(screen.getByTestId('channel-slack-connection-sign-in')); });
       expect(client.performUiAction).toHaveBeenCalledWith('channel_connection', 'slack', 'sign_in', { input: { mode: 'session' } });
       const waiting = await screen.findByTestId('channel-slack-connection-waiting');
-      expect(waiting.textContent).toContain('A sign-in window is open on this Mac.');
+      expect(waiting.textContent).toContain('A sign-in window is open on this computer.');
       expect(waiting.textContent).toMatch(/Time left 4:5\d/);
       const button = screen.getByText('Waiting for you to sign in…').closest('[role="button"], button');
       expect(button?.getAttribute('aria-disabled') === 'true' || button?.hasAttribute('disabled')).toBe(true);

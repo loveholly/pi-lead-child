@@ -215,7 +215,7 @@ function hostCard(command: string, cwd = home, extra: Record<string, unknown> = 
       operation: { kind: "lead_tool", tool: "run_on_host", input: { command, cwd, timeout_seconds: 120, ...extra } },
       reason: "沙箱里做不了", why: "命令在沙箱外跑", externalContent: [],
     },
-    label: "在你的 Mac 上跑一条命令（沙箱外）", name: null, where: "你的终端", now: NOW,
+    label: "在你的电脑上跑一条命令（沙箱外）", name: null, where: "你的终端", now: NOW,
   }).id;
 }
 

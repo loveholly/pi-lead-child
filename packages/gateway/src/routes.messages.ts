@@ -64,7 +64,7 @@ export const routeMessages = defineMessages({
     // ── OAuth 回调页（浏览器里打开） ──
     htmlLang: "en",
     oauthNotHereTitle: "You cannot complete the authorization here",
-    oauthNotHereDetail: (lead: string) => `Authorization can only return to the Mac that runs ${lead}.`,
+    oauthNotHereDetail: (lead: string) => `Authorization can only return to the computer that runs ${lead}.`,
     oauthUnavailableDetail: (lead: string) => `Go back to ${lead} later and connect again.`,
     oauthConnectedTitle: (label: string) => `${label} is connected`,
     oauthConnectedDetail: (lead: string) => `You can close this page and go back to ${lead}.`,
@@ -122,7 +122,7 @@ export const routeMessages = defineMessages({
 
     htmlLang: "zh-CN",
     oauthNotHereTitle: "不能在这里完成授权",
-    oauthNotHereDetail: (lead) => `授权只能回到运行 ${lead} 的这台 Mac。`,
+    oauthNotHereDetail: (lead) => `授权只能回到运行 ${lead} 的这台电脑。`,
     oauthUnavailableDetail: (lead) => `请稍后回到 ${lead} 重新连接。`,
     oauthConnectedTitle: (label) => `${label} 已连接`,
     oauthConnectedDetail: (lead) => `可以关闭这个页面，回到 ${lead}。`,

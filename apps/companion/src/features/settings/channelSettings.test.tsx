@@ -173,7 +173,7 @@ describe('the channel settings view model', () => {
     expect(testSummary({ ok: true, checks: [], account: ACCOUNT, missingScopes: [] }, 'en'))
       .toBe('All checks passed. Uses the account of bin, workspace Acme. The secrets are not saved yet.');
     expect(channelErrorText(new ControlPlaneClientError('only the local web UI', 'forbidden', 403), 'Paimon', 'en'))
-      .toContain('You can enter the secrets only on the web page of this Mac. Open the web page on the Mac that runs Paimon');
+      .toContain('You can enter the secrets only on the web page of this computer. Open the web page on the computer that runs Paimon');
     expect(channelErrorText(new Error('this client cannot manage channel settings'), 'Paimon', 'en')).toBe('This version of the client cannot set up message channels.');
     expect(testSummary({ ok: true, checks: [], account: ACCOUNT, missingScopes: [] }, 'zh')).toBe('检查都通过了。用 bin 的账号，工作区 Acme。还没有保存。');
     expect(channelErrorText(new Error('this client cannot manage channel settings'), 'Paimon', 'zh')).toBe('这个版本的客户端不能设置消息通道。');
@@ -226,7 +226,7 @@ describe('the channel settings section', () => {
     render([saved(['vault', 'env'], { editable: false })]);
     expect(screen.getByTestId('channel-slack-status').textContent).toBe('Connected');
     expect(screen.getByTestId('channel-slack-read-only').textContent)
-      .toBe('You can enter the secrets only on the web page of this Mac. Open the web page on the Mac that runs Paimon, then go to Settings → Message channels.');
+      .toBe('You can enter the secrets only on the web page of this computer. Open the web page on the computer that runs Paimon, then go to Settings → Message channels.');
     expect(screen.getByTestId('channel-slack-secret-PLC_SLACK_USER_TOKEN').textContent).toContain('Saved · from an environment variable');
     for (const missing of [
       'channel-slack-input-PLC_SLACK_APP_TOKEN', 'channel-slack-test', 'channel-slack-save', 'channel-slack-disconnect-start', 'channel-slack-app',

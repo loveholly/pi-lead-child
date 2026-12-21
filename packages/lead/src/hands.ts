@@ -186,7 +186,7 @@ export function sandboxFallbackNote(why: string): string {
   return `（沙箱里：免沙箱开着，但这一次没有用——${why}）`;
 }
 
-const RUN_ON_HOST_NEXT_STEP = "真要在 Mac 上跑，用 run_on_host，系统会给用户发确认卡，用户确认后才跑";
+const RUN_ON_HOST_NEXT_STEP = "真要在这台电脑上跑，用 run_on_host，系统会给用户发确认卡，用户确认后才跑";
 
 /**
  * 筛查器说 floor 的 bash：不跑，也不退回沙箱。每条命中一行，写明下一步。只给模型看。

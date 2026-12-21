@@ -11,19 +11,19 @@ type OffText = { status: string; rerank: string; fallback: string };
 export const memoryMessages = defineMessages({
   en: {
     description: (leadName: string) =>
-      `${leadName} keeps its notes in the ledger on this Mac. Semantic search finds related notes by meaning, not only by the exact words.`,
+      `${leadName} keeps its notes in the ledger on this computer. Semantic search finds related notes by meaning, not only by the exact words.`,
     modelDescription: (leadName: string) =>
       `${leadName} uses two kinds of models. The brain model thinks and talks. The intuition model scores and sorts quickly. `
-      + 'Each kind has one main model. If it fails, the next backup in the list takes over. Keys stay only on this Mac.',
+      + 'Each kind has one main model. If it fails, the next backup in the list takes over. Keys stay only on this computer.',
     reloadNote: 'A change here restarts only the memory service. It does not stop conversations or tickets that run now.',
     offNote: 'There is no "Off" option here. To use only full-text search, set PLC_MEMORY_BACKEND=sqlite in the daemon environment, then restart the daemon.',
 
     // 记忆服务没在跑的原因：现状卡、重排的说明和回退卡各一句。
     off: {
       sqlite: {
-        status: 'Semantic search is off on this Mac (PLC_MEMORY_BACKEND=sqlite is set in the daemon environment). Memory uses only full-text search.',
-        rerank: 'Memory is off on this Mac (PLC_MEMORY_BACKEND=sqlite). No reranking occurs and no data goes out.',
-        fallback: 'Memory is off on this Mac (PLC_MEMORY_BACKEND=sqlite), so reranking is not used. To turn it on, remove this environment variable, then restart the daemon.',
+        status: 'Semantic search is off on this computer (PLC_MEMORY_BACKEND=sqlite is set in the daemon environment). Memory uses only full-text search.',
+        rerank: 'Memory is off on this computer (PLC_MEMORY_BACKEND=sqlite). No reranking occurs and no data goes out.',
+        fallback: 'Memory is off on this computer (PLC_MEMORY_BACKEND=sqlite), so reranking is not used. To turn it on, remove this environment variable, then restart the daemon.',
       },
       choose: {
         status: 'Memory uses only full-text search now: it finds a note only when the words match. Choose an embedding to search by meaning.',
@@ -63,7 +63,7 @@ export const memoryMessages = defineMessages({
     downloadReady: 'Downloaded',
     downloadFailed: (error: string | null) => `The download failed${error ? `: ${error}` : ''}`,
     knownSize: (size: string) => `About ${size} to download.`,
-    localHint: 'Notes do not leave this Mac.',
+    localHint: 'Notes do not leave this computer.',
 
     remotePrivacy: (host: string | null) =>
       `A remote embedding sends each note to ${host ?? 'this provider'} to make vectors. This includes notes that are written later.`,
@@ -180,7 +180,7 @@ export const memoryMessages = defineMessages({
     loading: 'Loading the memory settings…',
     confirmLabel: (summary: string) => `You need to confirm: ${summary}`,
     needsConfirm: 'Confirm',
-    dataLeaves: (hosts: string) => `Data leaves this Mac and goes to ${hosts}`,
+    dataLeaves: (hosts: string) => `Data leaves this computer and goes to ${hosts}`,
     hostsJoin: ', ',
     approveAndSwitch: 'Agree and switch',
     switch: 'Switch',
@@ -211,7 +211,7 @@ export const memoryMessages = defineMessages({
     tabLocal: 'Local',
     tabRemote: 'Remote',
     inUse: 'In use',
-    chosenOff: 'Chosen · Memory is off on this Mac',
+    chosenOff: 'Chosen · Memory is off on this computer',
     chosenWaits: 'Chosen · Waits for your confirmation',
     chosenFailed: 'Chosen · The download failed',
     chosenAfterDownload: 'Chosen · Switches after the download',
@@ -230,7 +230,7 @@ export const memoryMessages = defineMessages({
     model: 'Model',
     dimensions: 'Dimensions (optional)',
     dimensionsPlaceholder: 'Model default',
-    dataLeavesTitle: 'Data leaves this Mac',
+    dataLeavesTitle: 'Data leaves this computer',
     save: 'Save',
     testSaved: 'Test the saved settings',
     reranking: 'Reranking',
@@ -268,17 +268,17 @@ export const memoryMessages = defineMessages({
     restore: 'Restore',
   },
   zh: {
-    description: (leadName) => `${leadName} 的笔记存在这台 Mac 的账本里。语义检索让它按意思找到相关的笔记，不只按字面。`,
+    description: (leadName) => `${leadName} 的笔记存在这台电脑的账本里。语义检索让它按意思找到相关的笔记，不只按字面。`,
     modelDescription: (leadName) =>
-      `${leadName} 用两类模型：大脑负责思考和对话，直觉负责快速打分和排序。每类一个主用，出问题时按顺序换到备用。key 只保存在这台 Mac 上。`,
+      `${leadName} 用两类模型：大脑负责思考和对话，直觉负责快速打分和排序。每类一个主用，出问题时按顺序换到备用。key 只保存在这台电脑上。`,
     reloadNote: '改这里的设置只重启记忆服务，不打断对话和正在跑的工单。',
     offNote: '这里没有「关闭」。要只用全文检索，在 daemon 的环境里设 PLC_MEMORY_BACKEND=sqlite，再重启 daemon。',
 
     off: {
       sqlite: {
-        status: '这台 Mac 上关掉了语义检索（daemon 的环境里设了 PLC_MEMORY_BACKEND=sqlite），记忆只用全文检索。',
-        rerank: '这台 Mac 上关掉了记忆（PLC_MEMORY_BACKEND=sqlite），现在不重排，也不往外发。',
-        fallback: '这台 Mac 上关掉了记忆（PLC_MEMORY_BACKEND=sqlite），重排不用。要打开，去掉这个环境变量，再重启 daemon。',
+        status: '这台电脑上关掉了语义检索（daemon 的环境里设了 PLC_MEMORY_BACKEND=sqlite），记忆只用全文检索。',
+        rerank: '这台电脑上关掉了记忆（PLC_MEMORY_BACKEND=sqlite），现在不重排，也不往外发。',
+        fallback: '这台电脑上关掉了记忆（PLC_MEMORY_BACKEND=sqlite），重排不用。要打开，去掉这个环境变量，再重启 daemon。',
       },
       choose: {
         status: '现在记忆只用全文检索：要字面上对得上才找得到。选一个 embedding 就能按意思找。',
@@ -316,7 +316,7 @@ export const memoryMessages = defineMessages({
     downloadReady: '已下载',
     downloadFailed: (error) => `下载失败${error ? `：${error}` : ''}`,
     knownSize: (size) => `下载约 ${size}。`,
-    localHint: '笔记不离开这台 Mac。',
+    localHint: '笔记不离开这台电脑。',
 
     remotePrivacy: (host) => `远程 embedding 会把每一条笔记发给${host ? ` ${host} ` : '这个服务商'}生成向量，包括以后新写的笔记。`,
     rerankerLabels: { decision: '决策模型（Jev）', local: '本地', none: '不用' },
@@ -418,7 +418,7 @@ export const memoryMessages = defineMessages({
     loading: '正在读取记忆设置…',
     confirmLabel: (summary) => `要你确认：${summary}`,
     needsConfirm: '要你确认',
-    dataLeaves: (hosts) => `数据会离开这台 Mac，发给 ${hosts}`,
+    dataLeaves: (hosts) => `数据会离开这台电脑，发给 ${hosts}`,
     hostsJoin: '、',
     approveAndSwitch: '同意并切换',
     switch: '切换',
@@ -449,7 +449,7 @@ export const memoryMessages = defineMessages({
     tabLocal: '本地',
     tabRemote: '远程',
     inUse: '正在用',
-    chosenOff: '已选 · 这台 Mac 上关掉了记忆',
+    chosenOff: '已选 · 这台电脑上关掉了记忆',
     chosenWaits: '已选 · 等你确认切换',
     chosenFailed: '已选 · 下载失败',
     chosenAfterDownload: '已选 · 下载好后切换',
@@ -468,7 +468,7 @@ export const memoryMessages = defineMessages({
     model: '模型',
     dimensions: '维度（可选）',
     dimensionsPlaceholder: '按模型缺省',
-    dataLeavesTitle: '数据会离开这台 Mac',
+    dataLeavesTitle: '数据会离开这台电脑',
     save: '保存',
     testSaved: '测试已保存的配置',
     reranking: '重排',

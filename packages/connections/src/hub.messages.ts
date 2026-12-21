@@ -14,7 +14,7 @@ export const hubMessages = defineMessages({
 
     // ── 状态和设置说明 ──
     setupSlack: "First, configure the Slack app of your workspace on the daemon (client ID)",
-    setupGhCli: "Uses the gh login on this Mac",
+    setupGhCli: "Uses the gh login on this computer",
     setupGhDevice: "Shows a device code. Type it on GitHub",
     setupGhMissing: "First, install gh and log in, or paste a PAT",
     problemInvalidClient: (label: string) => `${label} does not accept this client any more. Authorize it again`,
@@ -56,7 +56,7 @@ export const hubMessages = defineMessages({
     // ── GitHub ──
     notGithubToken: "This does not look like a GitHub token",
     githubRejectedToken: "GitHub does not accept this token",
-    noGhLogin: "No one logged in to gh on this Mac. Run gh auth login first, or paste a GitHub token",
+    noGhLogin: "No one logged in to gh on this computer. Run gh auth login first, or paste a GitHub token",
 
     // ── 设置、测试、调用 ──
     vaultUnavailable: (detail: string) => `The vault is temporarily not available. The settings were not saved: ${detail}`,
@@ -74,7 +74,7 @@ export const hubMessages = defineMessages({
     needsReauth: (label) => `${label} 的授权失效了，需要重新授权`,
 
     setupSlack: "需要先在 daemon 上配置你们工作区的 Slack app（client ID）",
-    setupGhCli: "会使用这台 Mac 上 gh 的登录",
+    setupGhCli: "会使用这台电脑上 gh 的登录",
     setupGhDevice: "会显示一个设备码，在 GitHub 上输入即可",
     setupGhMissing: "需要先安装并登录 gh，或者粘贴一个 PAT",
     problemInvalidClient: (label) => `${label} 不再认这个客户端，需要重新授权`,
@@ -111,7 +111,7 @@ export const hubMessages = defineMessages({
 
     notGithubToken: "这不像一个 GitHub 令牌",
     githubRejectedToken: "GitHub 不接受这个令牌",
-    noGhLogin: "这台 Mac 上没有登录过的 gh。请先运行 gh auth login，或者粘贴一个 GitHub 令牌",
+    noGhLogin: "这台电脑上没有登录过的 gh。请先运行 gh auth login，或者粘贴一个 GitHub 令牌",
 
     vaultUnavailable: (detail) => `保险库暂时不可用，设置没有保存：${detail}`,
     testOk: (tools) => `能用，${tools} 个工具`,

@@ -145,7 +145,7 @@ describe('the memory rules', () => {
     expect(downloadLabel({ model: E5, state: 'downloading', bytes: 1_010_000_000, total: 2_470_000_000, error: null }, 'zh'))
       .toBe('已下载 963 MB / 2.3 GB · 断网后会接着下');
     expect(downloadLabel(idle('x/y'), 'zh')).toBeNull();
-    expect(localEmbeddingHint(E5, 'zh')).toBe('下载约 2.2 GB。笔记不离开这台 Mac。');
+    expect(localEmbeddingHint(E5, 'zh')).toBe('下载约 2.2 GB。笔记不离开这台电脑。');
     expect(remotePrivacyNote('https://api.openai.com/v1', 'zh')).toContain('api.openai.com');
   });
 
@@ -228,10 +228,10 @@ describe('the memory rules', () => {
       service: { ...memory().service, backend: 'sqlite' },
     });
     expect(memoryOffReason(turnedOff)).toBe('sqlite');
-    expect(memoryStatus(turnedOff, 'zh').detail).toBe('这台 Mac 上关掉了语义检索（daemon 的环境里设了 PLC_MEMORY_BACKEND=sqlite），记忆只用全文检索。');
-    expect(decisionRerankDescription(turnedOff, withKey, 'zh')).toBe('用决策模型给找到的记忆排序。这台 Mac 上关掉了记忆（PLC_MEMORY_BACKEND=sqlite），现在不重排，也不往外发。');
+    expect(memoryStatus(turnedOff, 'zh').detail).toBe('这台电脑上关掉了语义检索（daemon 的环境里设了 PLC_MEMORY_BACKEND=sqlite），记忆只用全文检索。');
+    expect(decisionRerankDescription(turnedOff, withKey, 'zh')).toBe('用决策模型给找到的记忆排序。这台电脑上关掉了记忆（PLC_MEMORY_BACKEND=sqlite），现在不重排，也不往外发。');
     expect(rerankerFallbackNote(turnedOff, withKey, 'zh')).toEqual({
-      text: '这台 Mac 上关掉了记忆（PLC_MEMORY_BACKEND=sqlite），重排不用。要打开，去掉这个环境变量，再重启 daemon。', setUpKey: false,
+      text: '这台电脑上关掉了记忆（PLC_MEMORY_BACKEND=sqlite），重排不用。要打开，去掉这个环境变量，再重启 daemon。', setUpKey: false,
     });
     for (const text of [memoryStatus(turnedOff, 'zh').detail, decisionRerankDescription(turnedOff, withKey, 'zh')]) {
       expect(text).not.toContain('先选');
@@ -331,7 +331,7 @@ describe('the memory rules in English', () => {
     });
     expect(downloadLabel({ model: E5, state: 'downloading', bytes: 1_010_000_000, total: 2_470_000_000, error: null }, 'en'))
       .toBe('963 MB / 2.3 GB downloaded · The download continues after a network break');
-    expect(localEmbeddingHint(E5, 'en')).toBe('About 2.2 GB to download. Notes do not leave this Mac.');
+    expect(localEmbeddingHint(E5, 'en')).toBe('About 2.2 GB to download. Notes do not leave this computer.');
     expect(decisionRerankDescription(memory(), withKey, 'en')).toBe(
       'Use the decision model to sort the memories that are found. Each recall sends the query and at most 50 memory snippets to api.typesafe.ai. '
       + 'To stop, change reranking to "Local" or "None".',
@@ -371,7 +371,7 @@ describe('the memory section', () => {
   it('asks for consent to send data on the switch card, naming the host from the daemon', async () => {
     const { runtime, client } = memoryRuntime(waitingForConsent());
     renderWithRuntime(<MemorySection />, runtime);
-    expect(screen.getByTestId('memory-switch-hosts').textContent).toBe('Data leaves this Mac and goes to api.typesafe.ai');
+    expect(screen.getByTestId('memory-switch-hosts').textContent).toBe('Data leaves this computer and goes to api.typesafe.ai');
     expect(screen.getByTestId('memory-switch-reason').textContent).toContain('最多 30 条记忆片段发给 api.typesafe.ai');
     expect(screen.getByTestId('memory-switch-approve').textContent).toBe('Agree and switch');
     await act(async () => { fireEvent.click(screen.getByTestId('memory-switch-reject')); });
@@ -432,7 +432,7 @@ describe('the memory section', () => {
     });
     const { runtime } = memoryRuntime(turnedOff);
     renderWithRuntime(<MemorySection />, runtime);
-    expect(screen.getByTestId('memory-chosen').textContent).toBe('Chosen · Memory is off on this Mac');
+    expect(screen.getByTestId('memory-chosen').textContent).toBe('Chosen · Memory is off on this computer');
     expect(screen.getByTestId('memory-embedding-local').textContent).not.toContain('downloads in the background');
     expect(screen.getByTestId('memory-status').textContent).toContain('PLC_MEMORY_BACKEND=sqlite');
     expect(screen.getByTestId('memory-reranker-fallback').textContent).toContain('remove this environment variable');
@@ -632,7 +632,7 @@ describe('the memory section', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('memory-reranker-decision')); });
     expect(client.updateMemorySettings).toHaveBeenCalledWith({ reranker: { mode: 'decision' } });
     expect(screen.getByTestId('memory-reranker-message').textContent).toBe('You need to confirm this switch. See above.');
-    expect(screen.getByTestId('memory-switch-hosts').textContent).toBe('Data leaves this Mac and goes to api.typesafe.ai');
+    expect(screen.getByTestId('memory-switch-hosts').textContent).toBe('Data leaves this computer and goes to api.typesafe.ai');
     expect(screen.getByTestId('memory-reranker-decision-description').textContent).toContain('It starts after you confirm');
     expect(client.confirmMemorySwitch).not.toHaveBeenCalled();
   });

@@ -3389,7 +3389,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
     defineTool({
       name: "list_processes",
       label: "List Processes",
-      description: "列出这台 Mac 上的进程（pid、ppid、已运行时间、内存、命令行），只读。沙箱里的 ps、top、pgrep 都跑不了，这个工具由 daemon "
+      description: "列出这台电脑上的进程（pid、ppid、已运行时间、内存、命令行），只读。沙箱里的 ps、top、pgrep 都跑不了，这个工具由 daemon "
         + "在沙箱外读。match 只留命令行里含这段文字的（不区分大小写，不是正则）。命令行里像密钥的值已经盖掉。全文写进你的临时目录，"
         + "结果里给前 limit 行和文件路径。要杀进程、改系统设置这类有副作用的事，用 run_on_host（用户确认以后才跑）。",
       parameters: Type.Object({
@@ -3417,7 +3417,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
     defineTool({
       name: "run_on_host",
       label: "Run On Host",
-      description: "兜底：在用户的 Mac 上、沙箱外跑一条命令，用户在确认卡上点了「确认这一次」以后才跑。用在你和子 agent 的沙箱都做不了、"
+      description: "兜底：在用户的电脑上、沙箱外跑一条命令，用户在确认卡上点了「确认这一次」以后才跑。用在你和子 agent 的沙箱都做不了、"
         + "又没有专门工具的事：杀进程、改 ~/Library/LaunchAgents、brew 升级、要钥匙串里的凭证的命令（gh、私有仓库、私有 npm 包）这类。"
         + hostOnlyWriteNote()
         + "能用沙箱、连接工具或专门的工具（list_processes、派子 agent）做的，不要用它。命令用用户的登录 shell（zsh -l）跑，"
@@ -3480,7 +3480,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
         }
         const card = authorizationCardResult(db, deps, {
           tool: "run_on_host", code: "needs_authorization", input,
-          label: "在你的 Mac 上跑一条命令（沙箱外）", where: "你的终端",
+          label: "在你的电脑上跑一条命令（沙箱外）", where: "你的终端",
           reason: params.reason,
           why: "命令在沙箱外跑，用你自己的权限和凭证：要你确认这一次。" + (route.why ? `免沙箱开着，但这一次没有直接跑：${route.why}。` : ""),
         });

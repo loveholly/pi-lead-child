@@ -11,7 +11,7 @@ import type { PrivacySettingsOpener } from '@/state/privacySettings';
 import { hostPermissionsMessages } from './hostPermissions.messages';
 import { memoryErrorText } from './memoryModel';
 
-// 设置 → 免沙箱的「这台 Mac 的权限」卡（工单 #541，主题 11.28）。
+// 设置 → 免沙箱的「这台电脑的权限」卡（工单 #541，主题 11.28）。
 // macOS 的「本地网络」「其他 App 的数据」两项保护拦住后台服务时，命令只报 No route to host、Operation not permitted。
 // 这张卡写出是哪一项被拦、拦住了什么、去系统设置的哪里打开。由系统画（P8.1），只读：打开权限只能在系统设置里做。
 // - 每项一行：状态点、名字、状态词（主题 11.25 的写法）。允许是「完成」类（C-13），被拦要你处理，是「等你」类（C-11），
@@ -19,6 +19,7 @@ import { memoryErrorText } from './memoryModel';
 // - 被拦时下面两行写拦住了什么、去哪里打开；在桌面 App 里多一个「打开系统设置」（次要按钮，P5.1）。
 // - 打开时读一次（GET /v1/host/permissions，daemon 缓存 5 分钟），「重新检查」让 daemon 重新试。不轮询。
 // - 旧 daemon 没有这条路由（404）时只写一行「后台服务太旧」。
+// - 后台服务不在 macOS 上（permissions.platform，工单 #815）：标题照常，下面只有一行 notMac，不提 macOS 的系统设置。
 type Load =
   | { state: 'loading' }
   | { state: 'unsupported' }
@@ -77,7 +78,7 @@ function PermissionsCard({ permissions, opener, checking, onRecheck }: {
     <Card testID="host-permissions-section" rounded="xl" p="page-card" gap="form-field">
       <Column gap="text-stack">
         <Text size="card-title" weight="extrabold">{m.title}</Text>
-        <Text size="note" tone="muted">{m.intro(leadName)}</Text>
+        {mac ? <Text size="note" tone="muted">{m.intro(leadName)}</Text> : null}
       </Column>
       {mac
         ? permissions.checks.map((check) => (
@@ -86,7 +87,7 @@ function PermissionsCard({ permissions, opener, checking, onRecheck }: {
         : <Text testID="host-permissions-not-mac" size="note" tone="muted">{m.notMac}</Text>}
       <Row items="center" gap="inline-item">
         <Text testID="host-permissions-footnote" flex={1} minW={0} size="meta" tone="muted">
-          {checking ? m.checking : m.footnote(shortTime(permissions.checkedAt))}
+          {checking ? m.checking : (mac ? m.footnote : m.footnoteNotMac)(shortTime(permissions.checkedAt))}
         </Text>
         <Button testID="host-permissions-recheck" label={m.recheck} variant="ghost" tone="neutral" size="sm" disabled={checking} onPress={onRecheck} />
       </Row>

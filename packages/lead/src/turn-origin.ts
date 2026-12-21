@@ -215,7 +215,7 @@ export function hostBypassActive(db: Db, deps: TurnOriginDeps, now: Date = new D
   if (!binding || binding.status !== "active" || !bindingScopes(binding).includes("tickets:create")) {
     return {
       active: false, code: "credential",
-      why: "这一轮来自的凭证不能在这台 Mac 上跑命令（凭证已经撤销，或者没有 tickets:create 这个权限）",
+      why: "这一轮来自的凭证不能在这台电脑上跑命令（凭证已经撤销，或者没有 tickets:create 这个权限）",
     };
   }
   let user: PairedUserTurn;

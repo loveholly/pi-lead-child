@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// 设置 → 免沙箱的「这台 Mac 的权限」卡（工单 #541）。macOS 的「本地网络」「其他 App 的数据」两项保护拦住后台服务时，
+// 设置 → 免沙箱的「这台电脑的权限」卡（工单 #541）。macOS 的「本地网络」「其他 App 的数据」两项保护拦住后台服务时，
 // 卡上写出是哪一项被拦、拦住了什么、去系统设置的哪里打开；桌面 App 里多一个「打开系统设置」。旧 daemon 没有这条路由时只写一行。
 // 客户端方法是假的。
 import { ControlPlaneClientError } from '@pi-lead-child/client';
@@ -35,7 +35,7 @@ function permissionsRuntime(read: () => Promise<HostPermissionsDto>) {
   return { runtime, client: fake };
 }
 
-describe('Permissions on this Mac', () => {
+describe('Permissions on this computer', () => {
   it('names the blocked permission, what it stops, and where to turn it on', async () => {
     const { runtime, client } = permissionsRuntime(async () => DENIED);
     const opener = vi.fn(async () => true);
@@ -70,9 +70,32 @@ describe('Permissions on this Mac', () => {
     expect(screen.queryByTestId('host-permission-app_data-fix')).toBeNull();
   });
 
+  // 工单 #815：Linux 上标题不写 Mac，也不提 macOS 的系统设置，只写一行为什么没有要查的。
+  it('on a background service that does not run on macOS, names this computer and mentions no Mac or System Settings', async () => {
+    const { runtime } = permissionsRuntime(async () => ({
+      ...DENIED,
+      platform: 'linux',
+      checks: DENIED.checks.map((check) => ({ ...check, state: 'unknown' as const, evidence: 'not macOS', blocked: [] })),
+    }));
+    await act(async () => { renderWithRuntime(<HostPermissionsSection opener={undefined} />, runtime); });
+    const card = screen.getByTestId('host-permissions-section').textContent ?? '';
+    expect(card).toContain('Permissions on this computer');
+    expect(card).not.toMatch(/\bMac\b/);
+    expect(card).not.toContain('System Settings');
+    expect(screen.getByTestId('host-permissions-not-mac').textContent).toContain('does not run on macOS');
+    expect(screen.getByTestId('host-permissions-footnote').textContent).toBe('Checked at 11-25 ' + localHourMinute(DENIED.checkedAt) + '.');
+    expect(screen.queryByTestId('host-permission-local_network')).toBeNull();
+  });
+
   it('says the background service is too old when the route is missing', async () => {
     const { runtime } = permissionsRuntime(async () => { throw new ControlPlaneClientError('not found', 'not_found', 404); });
     await act(async () => { renderWithRuntime(<HostPermissionsSection opener={undefined} />, runtime); });
     expect(screen.getByTestId('host-permissions-unsupported').textContent).toContain('too old');
   });
 });
+
+function localHourMinute(iso: string): string {
+  const date = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}

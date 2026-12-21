@@ -209,7 +209,7 @@ describe("the confirm card for a refused rule change", () => {
 describe("the authorization card for what Lead cannot do itself", () => {
   const card = (tool: string, input: unknown) => requestRuleChangeConfirmation(db, {
     confirm: { operation: { kind: "lead_tool", tool, input }, reason: "用户要清理残留进程", why: "沙箱里做不了", externalContent: [] },
-    label: tool === "run_on_host" ? "在你的 Mac 上跑一条命令（沙箱外）" : "确认开跑（工单 #1）", name: null, where: "会话里的确认卡",
+    label: tool === "run_on_host" ? "在你的电脑上跑一条命令（沙箱外）" : "确认开跑（工单 #1）", name: null, where: "会话里的确认卡",
   });
 
   it("runs the stored command outside the sandbox only after the user confirms, and keeps the output for Lead", async () => {
