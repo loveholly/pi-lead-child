@@ -1,4 +1,4 @@
-// A scripted OpenAI-compatible model for the Linux end-to-end check (.github/workflows/linux-e2e.yml).
+// A scripted OpenAI-compatible model for the Linux end-to-end check (.github/workflows/release-linux.yml, job install-ubuntu).
 // It needs no API key and no network: pi talks to it on 127.0.0.1.
 //
 //   node fake-model.mjs --port 18080 --log /tmp/fake-model.jsonl

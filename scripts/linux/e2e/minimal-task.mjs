@@ -1,4 +1,4 @@
-// The Linux end-to-end check's minimal task (.github/workflows/linux-e2e.yml). Run it with the installed bundle's Node
+// The Linux end-to-end check's minimal task (.github/workflows/release-linux.yml, job install-ubuntu). Run it with the installed bundle's Node
 // after scripts/linux/install.sh has started the service and pi points at fake-model.mjs:
 //
 //   ~/.local/share/bytezard-lead/runtime/current/bin/lead-agent scripts/linux/e2e/minimal-task.mjs [--timeout 600]

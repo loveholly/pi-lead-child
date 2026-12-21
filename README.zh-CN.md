@@ -278,7 +278,7 @@ dmg 在本仓库的 [Releases](../../releases/latest) 页面。要从源码构�
 
 ## 在 Linux 上安装
 
-Linux 上装的是 daemon 和 `plc` 命令行，还没有桌面 App：用 daemon 提供的网页，或者用手机。运行包有 x86_64（`x64`）和 ARM64（`arm64`）两种。我们在 Ubuntu 24.04 和 Arch Linux 容器里实测过。安装脚本也能用在别的用 apt-get、pacman 或 dnf 的发行版上，例如 Debian、Omarchy、Fedora。
+Linux 上装的是 daemon 和 `plc` 命令行，还没有桌面 App：用 daemon 提供的网页，或者用手机。运行包有 x86_64（`x64`）和 ARM64（`arm64`）两种。`release-linux` workflow 在 Ubuntu 24.04 和 Arch Linux 容器里安装它们。安装脚本按用 apt-get、pacman 或 dnf 的发行版写，例如 Debian、Omarchy、Fedora。Linux 支持是新加的：不好用时，运行 `verify-linux-host.sh`（见下文），把报告发给我们。
 
 1. 下载三个文件：`bytezard-lead-runtime-<版本>-linux-x64.tar.gz`、`manifest-linux-x64.json` 和 `install-linux.sh`。下载里还有一个检查脚本 `verify-linux-host.sh`。ARM64 的机器用 `linux-arm64` 的文件。
 2. 用你自己的用户运行安装脚本，不要用 root：
@@ -294,7 +294,7 @@ release 带 Linux 文件时，文件在 [Releases](../../releases/latest) 页面
 安装脚本做这几件事：
 
 - 检查 `bubblewrap`、`socat`、`ripgrep`、`git` 和 `curl`。都装好了时，脚本不用 sudo。缺了的话，加 `--install-deps` 时脚本用 apt-get、pacman 或 dnf 装上，sudo 会问你的密码；不加时，脚本列出 apt-get、pacman 和 dnf 的安装命令，然后停下。
-- libsecret 的 `secret-tool` 是可选的，缺的时候 `--install-deps` 也会装上。没有它时，保险库的密钥存在一个权限为 0600 的文件里。
+- libsecret 的 `secret-tool` 是可选的。缺它的时候，加了 `--install-deps` 也会装上（要 sudo）。没有它时，保险库的密钥存在一个权限为 0600 的文件里。
 - 按 manifest 里的 SHA-256 核对运行包，解到 `~/.local/share/bytezard-lead/runtime/versions/<版本>/`，跑运行包的自检。
 - 启动 systemd 用户服务 `bytezard-lead.service`，并打开 linger：退出登录以后服务照常运行，开机时自动启动。
 - 建 `~/.local/bin/plc` 链接。

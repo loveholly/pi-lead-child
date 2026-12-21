@@ -220,10 +220,11 @@ jobs:
           done
           echo "/opt/placeholder-cli" >> "$GITHUB_PATH"
 
+      # github-actions 报告器把失败的用例写成注释（annotation）。注释不用登录也能经 API 读到，作业日志要登录才能看。
       - name: Test the root project (one shard, files in parallel)
         env:
           SHARD: ${{ matrix.shard }}
-        run: npm test -- --reporter=default --reporter=blob --shard="$SHARD/4"
+        run: npm test -- --reporter=default --reporter=blob --reporter=github-actions --shard="$SHARD/4"
 
       - name: Keep the shard's report
         if: ${{ !cancelled() }}

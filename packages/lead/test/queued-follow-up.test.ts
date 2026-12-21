@@ -3,6 +3,7 @@
 // steer 也不支持 followup 吗」）。现在指令记在账本上，这一轮结束以后系统续接它的会话发过去。
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { claudeSandboxTmpDir } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { automaticReviewRequest, createDispatcher, liveChildren } from "@pi-lead-child/engine";
 import type { AgentRuntime, RuntimeEvent, RuntimeHandle, RuntimeStartRequest } from "@pi-lead-child/runtime";
@@ -157,7 +158,8 @@ describe("where a Claude Code child keeps its temp files", () => {
     const runId = createRun(db, { itemId, runtime: "claude" });
     updateRun(db, runId, { state: "running", externalSessionId: "38f8692c-e2b2" });
     const text = (await tool("read_run_events").execute("t", { run_id: runId })).content[0].text as string;
-    const root = `/private/tmp/claude-${process.getuid!()}`;
+    // macOS 是 /private/tmp/claude-<uid>，Linux 是 /tmp/claude-<uid>。
+    const root = claudeSandboxTmpDir(process.getuid!());
     expect(text).toContain(`$TMPDIR 是 ${root}`);
     expect(text).toContain(`${root}/-Users-x-Work-admin-example-com/38f8692c-e2b2/tasks/`);
   });

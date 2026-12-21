@@ -2,7 +2,7 @@
 // P0-8 改数据目录时只改了一处，这里就会失败。
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { dataDir, installRoot } from "@pi-lead-child/core";
+import { dataDir, defaultDataDir, installRoot } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { APP_SERVICE_LABEL as SUPERVISOR_APP_SERVICE_LABEL, LAUNCHD_LABEL } from "@pi-lead-child/supervisor";
 import { APP_SERVICE_LABEL, shellPaths, SUPERVISOR_LABEL } from "../src/paths.js";
@@ -25,10 +25,12 @@ describe("shellPaths", () => {
     expect(paths.current).toBe(join(installRoot(), "current"));
   });
 
-  it("uses the same default data folder as core", () => {
+  // 桌面版只在 macOS 上：和 core 的 macOS 缺省目录比。CI 在 Linux 上跑，core 的缺省那里是 XDG 目录。
+  it("uses the same default data folder as core on macOS", () => {
     delete process.env.PLC_DATA_DIR;
     process.env.HOME = tempDir("plc-desktop-home-");
-    expect(shellPaths(process.env, process.env.HOME).dataDir).toBe(dataDir());
+    expect(shellPaths(process.env, process.env.HOME).dataDir).toBe(defaultDataDir(process.env.HOME, "darwin"));
+    if (process.platform === "darwin") expect(shellPaths(process.env, process.env.HOME).dataDir).toBe(dataDir());
   });
 
   it("looks at the same launchd plist as the supervisor", () => {

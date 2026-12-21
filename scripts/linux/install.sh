@@ -168,29 +168,34 @@ install_packages() {
 }
 
 missing="$(missing_packages)"
-if [ -z "$missing" ]; then
+HAVE_SECRET_TOOL=0
+command -v secret-tool >/dev/null 2>&1 && HAVE_SECRET_TOOL=1
+if [ -z "$missing" ] && { [ "$HAVE_SECRET_TOOL" = "1" ] || [ "$INSTALL_DEPS" = "0" ]; }; then
   say "system packages are already installed"
+elif [ "$INSTALL_DEPS" = "1" ]; then
+  # With --install-deps: the missing required packages, and libsecret's secret-tool when it is missing.
+  MANAGER="$(package_manager || true)"
+  [ -n "$MANAGER" ] || die "no apt-get, pacman or dnf found. Install these packages yourself, then run this script again: ${missing:-$(secret_package apt-get) (or libsecret)}"
+  # shellcheck disable=SC2206
+  wanted=($missing)
+  [ -z "$missing" ] || wanted+=(ca-certificates)
+  [ "$HAVE_SECRET_TOOL" = "1" ] || wanted+=("$(secret_package "$MANAGER")")
+  install_packages "$MANAGER" "${wanted[@]}"
+  missing="$(missing_packages)"
+  [ -z "$missing" ] || die "still missing after $MANAGER: $missing. Install them, then run this script again."
 else
   MANAGER="$(package_manager || true)"
   # shellcheck disable=SC2206
   wanted=($missing ca-certificates)
-  if [ "$INSTALL_DEPS" = "1" ]; then
-    [ -n "$MANAGER" ] || die "no apt-get, pacman or dnf found. Install these packages yourself, then run this script again: $missing"
-    command -v secret-tool >/dev/null 2>&1 || wanted+=("$(secret_package "$MANAGER")")
-    install_packages "$MANAGER" "${wanted[@]}"
-    missing="$(missing_packages)"
-    [ -z "$missing" ] || die "still missing after $MANAGER: $missing. Install them, then run this script again."
-  else
-    printf '[install] error: these packages are missing: %s\n' "$missing" >&2
-    printf '[install] Install them with your package manager, then run this script again:\n' >&2
-    for manager in apt-get pacman dnf; do
-      mark=""
-      [ "$manager" != "$MANAGER" ] || mark="   <- this system"
-      printf '[install]   %-8s %s%s\n' "$manager:" "$(install_command "$manager" "${wanted[@]}")" "$mark" >&2
-    done
-    printf '[install] Or run this script again with --install-deps: it runs that command for you (with sudo).\n' >&2
-    exit 1
-  fi
+  printf '[install] error: these packages are missing: %s\n' "$missing" >&2
+  printf '[install] Install them with your package manager, then run this script again:\n' >&2
+  for manager in apt-get pacman dnf; do
+    mark=""
+    [ "$manager" != "$MANAGER" ] || mark="   <- this system"
+    printf '[install]   %-8s %s%s\n' "$manager:" "$(install_command "$manager" "${wanted[@]}")" "$mark" >&2
+  done
+  printf '[install] Or run this script again with --install-deps: it runs that command for you (with sudo).\n' >&2
+  exit 1
 fi
 
 if command -v secret-tool >/dev/null 2>&1; then
