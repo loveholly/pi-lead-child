@@ -115,7 +115,7 @@ describe("an edit that turns a no-reply placeholder into the real text", () => {
 
   it.each([
     [":fairy-zz: Fairy (Assistant) is reviewing…"],
-    ["Paimon (Assistant) is working on this…"],
+    ["Juniper (Assistant) is working on this…"],
     ["Review bot (Assistant) is checking..."],
   ])("recognises %j as an assistant placeholder, not only one fixed sentence", async (placeholder) => {
     const { hub } = setup((first) => (isPlaceholderText(first) ? 0.05 : 0.9));
@@ -315,7 +315,7 @@ describe("an edit that reopens a skipped message follows the normal delivery and
 describe("how a placeholder is told from a text (inbound.ts, the decision boundary)", () => {
   it.each([
     [":fairy-zz: Fairy (Assistant) is reviewing…", true],
-    ["Paimon (Assistant) is working on this…", true],
+    ["Juniper (Assistant) is working on this…", true],
     ["Review bot (Assistant) is checking...", true],
     ["这个我再确认一下…", false],
     ["Thinking...", false],

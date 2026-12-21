@@ -3,7 +3,7 @@
 // 权限要从 x-oauth-scopes 头里读（WebClient 放进 response_metadata.scopes）。Slack 一律是假的。
 import { describe, expect, it } from "vitest";
 import { Value } from "typebox/value";
-import { ChannelSecretsTestResultSchema, ChannelSecretSettingSchema } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, ChannelSecretsTestResultSchema, ChannelSecretSettingSchema } from "@pi-lead-child/protocol";
 import {
   builtinChannelAdapters, ChannelRegistry, createSlackChannelAdapter, createSlackWebApi, SLACK_USER_SCOPES, slackAppManifest,
   validateChannelAdapter, type ChannelAdapter,
@@ -51,8 +51,8 @@ describe("the Slack settings", () => {
       expect(Value.Check(ChannelSecretSettingSchema, { ...secret, present: false, origin: null })).toBe(true);
     }
     expect(settings.setupUrl).toBe("https://api.slack.com/apps");
-    // 应用名是助手名（Slack 在代发的消息下面写「Sent using @Paimon」），说明里写主人名。
-    expect(settings.manifest).toContain('name: "Paimon"');
+    // 应用名是助手名（Slack 在代发的消息下面写「Sent using @<Lead 名>」），说明里写主人名。
+    expect(settings.manifest).toContain(`name: "${DEFAULT_LEAD_NAME}"`);
     expect(settings.manifest).toContain('description: "替 Leo 查资料'); 
     expect(settings.manifest).toContain("socket_mode_enabled: true");
     for (const scope of SLACK_USER_SCOPES) expect(settings.manifest).toContain(`      - ${scope}\n`);
@@ -62,7 +62,7 @@ describe("the Slack settings", () => {
     // 用户写的名字弄不坏清单：控制字符去掉，引号转义。
     expect(slackAppManifest("Leo", 'a"b\nc')).toContain('name: "a\\"bc"');
     expect(slackAppManifest('a"b\nc')).toContain('description: "替 a\\"bc 查资料');
-    expect(slackAppManifest(null)).toContain('name: "Paimon"');
+    expect(slackAppManifest(null)).toContain(`name: "${DEFAULT_LEAD_NAME}"`);
     expect(slackAppManifest(null, "Nova")).toContain('name: "Nova"');
     expect(validateChannelAdapter(adapter)).toEqual([]);
   });

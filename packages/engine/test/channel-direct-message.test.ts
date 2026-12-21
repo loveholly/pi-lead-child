@@ -8,6 +8,7 @@ import { tempDir } from "@pi-lead-child/core/testing";
 import { getOpenChannelCard, listEvents, openDb, type Db } from "@pi-lead-child/store";
 import { ChannelHub, ChannelRegistry, createSlackChannelAdapter } from "../src/index.js";
 import { FakeSlack } from "../testing/index.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let db: Db;
 let slack: FakeSlack;
@@ -69,7 +70,7 @@ describe("sending a message without a card", () => {
   it("puts the confirmed-by byline on words Lead wrote, and masks emails in them", async () => {
     await hub.sendMessage("slack:@U0OLIVER", { text: "demo 的地址发你邮箱了：leo@example.com", words: "assistant", forUser: true, by });
     const [message] = slack.sent("D0OLIVER");
-    expect(message!.text.split("\n")[0]).toBe(":robot_face: Paimon (Assistant) · confirmed by 我");
+    expect(message!.text.split("\n")[0]).toBe(`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · confirmed by 我`);
     expect(message!.text).not.toContain("leo@example.com");
   });
 

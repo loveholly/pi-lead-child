@@ -5,7 +5,7 @@
 //   · 橙色的「Lead 的模型服务暂时连不上，这次没能处理新的 blocker … 共 2 次 · 最近 20:06」。
 // 两张说的是同一件事：19:11–20:07 断网。现在是一张系统卡片，开头一句说清什么时候、为什么、积压几件、恢复了没有，
 // 展开才看到积压的事和 Lead 那几次没完成的处理。积压的事写给用户看，不出现工具名。
-import { PROTOCOL_VERSION, type ConversationTurn, type LeadStatus, type Overview } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, PROTOCOL_VERSION, type ConversationTurn, type LeadStatus, type Overview } from '@pi-lead-child/protocol';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -78,7 +78,7 @@ describe('one outage, one card', () => {
     const cards = screen.getAllByTestId('incident-card');
     expect(cards).toHaveLength(1);
     expect(screen.queryAllByTestId('failure-card')).toEqual([]);
-    expect(cards[0]!.textContent).toContain('Paimon offline 19:19–20:07 (network down) · 1 item waited · recovered at 20:07');
+    expect(cards[0]!.textContent).toContain(`${DEFAULT_LEAD_NAME} offline 19:19–20:07 (network down) · 1 item waited · recovered at 20:07`);
     expect(cards[0]!.textContent).toContain('System notice');
     // 和会话里别的警告一样是一行可以展开的条目：没有「技术详情」按钮。
     expect(cards[0]!.textContent).not.toContain('Technical details');
@@ -86,8 +86,8 @@ describe('one outage, one card', () => {
     expect(screen.getByTestId('lead-conversation').textContent).not.toMatch(/notify_user|record_disposition|batchable|跟进：看/);
 
     act(() => fireEvent.click(within(cards[0]!).getByRole('button', { name: /show details/ })));
-    expect(cards[0]!.textContent).toContain('A follow-up that Paimon set is due');
-    expect(cards[0]!.textContent).toContain('During this time, 2 automatic tasks of Paimon did not finish (The network is not available)');
+    expect(cards[0]!.textContent).toContain(`A follow-up that ${DEFAULT_LEAD_NAME} set is due`);
+    expect(cards[0]!.textContent).toContain(`During this time, 2 automatic tasks of ${DEFAULT_LEAD_NAME} did not finish (The network is not available)`);
     expect(screen.getByTestId('lead-conversation').textContent).not.toMatch(/notify_user|record_disposition|batchable/);
   });
 

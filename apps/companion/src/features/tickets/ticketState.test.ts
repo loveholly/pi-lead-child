@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildTicketActionPresentation, ticketSummaryToTicket } from '../workspace/model';
 import { deliveryNumbersOf } from './deliveryNumbers';
 import { ticketStatePresentation } from './ticketState';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 type ReviewState = NonNullable<TicketSummary['reviewState']>;
 
@@ -132,7 +133,7 @@ describe('ticket state presentation', () => {
     expect(state.options).toEqual([
       { id: 'request_review', label: 'Request independent review', consequence: 'An independent reviewer checks delivery 2.', tone: 'primary', recommended: true },
       { id: 'complete', label: 'Accept anyway', consequence: 'Close the ticket without a review verdict.', tone: 'danger', recommended: false },
-      { id: 'rework', label: 'Rework manually', consequence: 'Continue the rework from delivery 2. You started this rework, so it does not use the rework budget of Paimon.', tone: 'neutral', recommended: false },
+      { id: 'rework', label: 'Rework manually', consequence: `Continue the rework from delivery 2. You started this rework, so it does not use the rework budget of ${DEFAULT_LEAD_NAME}.`, tone: 'neutral', recommended: false },
       { id: 'cancel', label: 'Cancel ticket', consequence: 'Discard this delivery and close the ticket.', tone: 'danger', recommended: false },
     ]);
   });
@@ -356,7 +357,7 @@ describe('ticket state presentation', () => {
     expect(state.options.map((option) => option.consequence)).toEqual([
       '派一个独立核查员核查第 2 次交付。',
       '没有核查结论就结单。',
-      '从第 2 次交付继续返工；这是你发起的返工，不占用 Paimon 的返工额度。',
+      `从第 2 次交付继续返工；这是你发起的返工，不占用 ${DEFAULT_LEAD_NAME} 的返工额度。`,
       '放弃这次交付，工单结束。',
     ]);
   });
@@ -373,7 +374,7 @@ describe('ticket state presentation', () => {
     expect(unnumbered.facts.map((fact) => fact.label)).not.toContain('Latest delivery');
     expect(unnumbered.facts).toContainEqual({ label: 'Previous review', value: 'Failed (FAIL) · Superseded by a later delivery' });
     expect(unnumbered.options.find((option) => option.id === 'rework')?.consequence)
-      .toBe('Continue the rework from the latest delivery. You started this rework, so it does not use the rework budget of Paimon.');
+      .toBe(`Continue the rework from the latest delivery. You started this rework, so it does not use the rework budget of ${DEFAULT_LEAD_NAME}.`);
   });
 
   it('offers to start again, not to continue from a delivery, when nothing was delivered', () => {

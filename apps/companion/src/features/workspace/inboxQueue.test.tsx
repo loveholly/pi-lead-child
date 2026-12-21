@@ -10,6 +10,7 @@ import { renderUI } from '../../../test/render';
 import { CompanionRuntimeProvider } from '../../state/CompanionStateProvider';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import Workbench from './Workbench.web';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -120,7 +121,7 @@ describe('the inbox as an action queue', () => {
     const { client } = render();
 
     const handled = screen.getByTestId('lead-handled');
-    expect(within(handled).getByText('Handled by Paimon')).toBeTruthy();
+    expect(within(handled).getByText(`Handled by ${DEFAULT_LEAD_NAME}`)).toBeTruthy();
     fireEvent.click(within(handled).getByTestId('lead-handled-inbox:120'));
     expect(within(handled).getByText('Run #64 崩溃：等网络时超时')).toBeTruthy();
     expect(within(handled).getByText('网络中断')).toBeTruthy();

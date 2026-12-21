@@ -11,6 +11,7 @@ import { renderWithRuntime } from '../../../test/connections';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { HostBypassSection } from './HostBypassSection';
 import { hostBypassMessages } from './hostBypass.messages';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/settings/host-bypass', Slot: () => null, Stack: () => null }));
@@ -66,9 +67,9 @@ describe('the sandbox bypass settings', () => {
     expect(screen.getByTestId('host-bypass-on').getAttribute('role')).toBe('radio');
     expect(selected('off')).toBe('true');
     expect(selected('on')).toBe('false');
-    expect(screen.getByTestId('host-bypass-on').textContent).toContain('This stays on until you or Paimon turn it off.');
+    expect(screen.getByTestId('host-bypass-on').textContent).toContain(`This stays on until you or ${DEFAULT_LEAD_NAME} turn it off.`);
     expect(screen.getByTestId('host-bypass-footnote').textContent)
-      .toBe('Saves right away and applies on all your devices. Only you can turn this on. Paimon can turn it off.');
+      .toBe(`Saves right away and applies on all your devices. Only you can turn this on. ${DEFAULT_LEAD_NAME} can turn it off.`);
     // 没有时长，也没有倒计时。
     expect(screen.queryByTestId('host-bypass-minutes')).toBeNull();
     expect(screen.getByTestId('host-bypass-section').textContent).not.toMatch(/minute|min\b|until \d/);

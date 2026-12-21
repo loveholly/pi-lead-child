@@ -2,7 +2,7 @@
 // 会话的输入框（2026-10-25，参考 Kimi）：一张卡片，上面是待发的图片，中间是多行文字，下面是「+」、模型名和发送按钮。
 // Enter 发送，Shift+Enter 换行，输入法组字时的 Enter 不发送；点「+」选图片，或者粘贴剪贴板里的图片；
 // 每张图片是一个 64×64 的小图，可以删掉单张；文字和图片一起发给 Lead。daemon 不收图片时没有「+」。
-import { CHAT_FILES_CAPABILITY, CHAT_IMAGES_CAPABILITY, type ConversationTurn, type LeadStatus, type Overview } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, CHAT_FILES_CAPABILITY, CHAT_IMAGES_CAPABILITY, type ConversationTurn, type LeadStatus, type Overview } from '@pi-lead-child/protocol';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -103,7 +103,7 @@ describe('the message composer', () => {
   it('sends on Enter, puts a newline on Shift+Enter, and leaves the Enter that confirms a candidate alone', () => {
     const { sendChat } = setup();
     expect(input().tagName).toBe('TEXTAREA');
-    expect(input().placeholder).toBe('Message Paimon');
+    expect(input().placeholder).toBe(`Message ${DEFAULT_LEAD_NAME}`);
     type('第一行');
     enter({ shiftKey: true });
     enter({ isComposing: true });

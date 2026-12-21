@@ -1,13 +1,14 @@
-// 安装页的窗口标题：上次记下的 Lead 名字，第一次安装时是产品名 Bytezard Lead（设计第 4.1 节，工单 #810）。
+// 安装页的窗口标题：上次记下的 Lead 名字，第一次安装时是缺省名 DEFAULT_LEAD_NAME（设计第 4.1 节）。
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { DEFAULT_LEAD_NAME, LEAD_NAME_MAX_LENGTH, readLeadName, rememberLeadName, validLeadName } from "../src/lead-name.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
+import { LEAD_NAME_MAX_LENGTH, readLeadName, rememberLeadName, validLeadName } from "../src/lead-name.js";
 
 describe("Lead name", () => {
-  it("is the product name before any name was remembered", () => {
-    expect(readLeadName(join(tempDir("plc-desktop-name-"), "shell", "lead-name.json"))).toBe("Bytezard Lead");
+  it("is the default name from protocol before any name was remembered", () => {
+    expect(readLeadName(join(tempDir("plc-desktop-name-"), "shell", "lead-name.json"))).toBe(DEFAULT_LEAD_NAME);
   });
 
   it("returns the remembered name on the next start", () => {

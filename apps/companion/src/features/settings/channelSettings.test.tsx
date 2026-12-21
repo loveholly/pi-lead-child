@@ -3,7 +3,7 @@
 // 不回显的输入框、「测试」「保存」（没过时逐项显示检查）、只对设置页存的密钥给「断开」、可展开可复制的应用清单。
 // 不是这台 Mac 的网页（editable=false）只显示状态。契约在 packages/protocol/src/channel-settings.ts；后端是 S1，这里用假的 client。
 import { ChannelSecretsRejectedError, ControlPlaneClientError } from '@pi-lead-child/client';
-import { CHANNEL_SECRET_MAX_LENGTH, type ChannelSecretsTestResult, type ChannelSourceSettingsDto } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, CHANNEL_SECRET_MAX_LENGTH, type ChannelSecretsTestResult, type ChannelSourceSettingsDto } from '@pi-lead-child/protocol';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -164,7 +164,7 @@ describe('the channel settings view model', () => {
       .toEqual({ problem: `A secret is too long. Each secret can have at most ${CHANNEL_SECRET_MAX_LENGTH} characters.` });
     expect(secretRequest(session, { PLC_SLACK_SESSION_COOKIE: `${longest}a` }, 'zh'))
       .toEqual({ problem: `密钥太长：每个最多 ${CHANNEL_SECRET_MAX_LENGTH} 个字符。` });
-    expect(channelErrorText(new Error('channel secrets are invalid'), 'Paimon', 'en'))
+    expect(channelErrorText(new Error('channel secrets are invalid'), DEFAULT_LEAD_NAME, 'en'))
       .toBe(`The secret format is not correct. Each secret can have at most ${CHANNEL_SECRET_MAX_LENGTH} characters.`);
   });
 
@@ -172,11 +172,11 @@ describe('the channel settings view model', () => {
     expect(testSummary(FAILED, 'en')).toBe('Some checks did not pass. See below. The secrets are not saved.');
     expect(testSummary({ ok: true, checks: [], account: ACCOUNT, missingScopes: [] }, 'en'))
       .toBe('All checks passed. Uses the account of bin, workspace Acme. The secrets are not saved yet.');
-    expect(channelErrorText(new ControlPlaneClientError('only the local web UI', 'forbidden', 403), 'Paimon', 'en'))
-      .toContain('You can enter the secrets only on the web page of this computer. Open the web page on the computer that runs Paimon');
-    expect(channelErrorText(new Error('this client cannot manage channel settings'), 'Paimon', 'en')).toBe('This version of the client cannot set up message channels.');
+    expect(channelErrorText(new ControlPlaneClientError('only the local web UI', 'forbidden', 403), DEFAULT_LEAD_NAME, 'en'))
+      .toContain(`You can enter the secrets only on the web page of this computer. Open the web page on the computer that runs ${DEFAULT_LEAD_NAME}`);
+    expect(channelErrorText(new Error('this client cannot manage channel settings'), DEFAULT_LEAD_NAME, 'en')).toBe('This version of the client cannot set up message channels.');
     expect(testSummary({ ok: true, checks: [], account: ACCOUNT, missingScopes: [] }, 'zh')).toBe('检查都通过了。用 bin 的账号，工作区 Acme。还没有保存。');
-    expect(channelErrorText(new Error('this client cannot manage channel settings'), 'Paimon', 'zh')).toBe('这个版本的客户端不能设置消息通道。');
+    expect(channelErrorText(new Error('this client cannot manage channel settings'), DEFAULT_LEAD_NAME, 'zh')).toBe('这个版本的客户端不能设置消息通道。');
   });
 });
 
@@ -226,7 +226,7 @@ describe('the channel settings section', () => {
     render([saved(['vault', 'env'], { editable: false })]);
     expect(screen.getByTestId('channel-slack-status').textContent).toBe('Connected');
     expect(screen.getByTestId('channel-slack-read-only').textContent)
-      .toBe('You can enter the secrets only on the web page of this computer. Open the web page on the computer that runs Paimon, then go to Settings → Message channels.');
+      .toBe(`You can enter the secrets only on the web page of this computer. Open the web page on the computer that runs ${DEFAULT_LEAD_NAME}, then go to Settings → Message channels.`);
     expect(screen.getByTestId('channel-slack-secret-PLC_SLACK_USER_TOKEN').textContent).toContain('Saved · from an environment variable');
     for (const missing of [
       'channel-slack-input-PLC_SLACK_APP_TOKEN', 'channel-slack-test', 'channel-slack-save', 'channel-slack-disconnect-start', 'channel-slack-app',

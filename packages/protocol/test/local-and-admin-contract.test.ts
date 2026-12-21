@@ -113,7 +113,7 @@ describe("plc.sock: local bootstrap and ops only", () => {
     expect(Value.Check(LocalSocketCommandSchema, { type: "subscribe_desktop_notifications" })).toBe(false);
     expect(Value.Check(LocalSocketCommandSchema, { type: "desktop_notification_failed", body: "#12 需要你重新登录" })).toBe(true);
     expect(Value.Check(LocalSocketCommandSchema, { type: "desktop_notification_failed", body: "x".repeat(DESKTOP_NOTIFICATION_BODY_MAX + 1) })).toBe(false);
-    expect(Value.Check(DesktopNotificationEventSchema, { type: "desktop_notification", title: "Paimon", body: "#12 需要你重新登录" })).toBe(true);
+    expect(Value.Check(DesktopNotificationEventSchema, { type: "desktop_notification", title: "Juniper", body: "#12 需要你重新登录" })).toBe(true);
     expect(Value.Check(DesktopNotificationEventSchema, { type: "desktop_notification", title: "", body: "x" })).toBe(false);
   });
 

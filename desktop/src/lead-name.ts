@@ -1,13 +1,14 @@
 // 窗口标题用用户配置的 Lead 名字（设计第 4.1 节、第 9 节决定 6）。
 //   - Companion 网页把 document.title 设成 Lead 名字，壳从 page-title-updated 记下它（<shell>/lead-name.json）。
-//   - 安装页还没有网页可读，用上次记下的名字；第一次打开、还没记下名字时用产品名 Bytezard Lead（工单 #810，
-//     用户 2026-12-21：窗口标题不该出现别的助手的名字）。
-// 名字的整理和长度上限照 packages/protocol/src/lead-profile.ts 写：去掉控制字符和不可见的方向字符，空白合成一个，最多 24 个字。
+//   - 安装页还没有网页可读，用上次记下的名字；第一次安装时用缺省名，也就是 protocol 的 DEFAULT_LEAD_NAME。
+// 缺省名和长度上限直接 import protocol 的常量（工单 #813：缺省名只在 lead-profile.ts 一处定义，别处不写这个字符串）。
+// esbuild 把它打进 main.cjs，壳运行时不依赖后端的包。
+// 名字的整理照 packages/protocol/src/lead-profile.ts 写：去掉控制字符和不可见的方向字符，空白合成一个。
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { DEFAULT_LEAD_NAME, LEAD_NAME_MAX_LENGTH } from "../../packages/protocol/src/lead-profile.ts";
 
-export const DEFAULT_LEAD_NAME = "Bytezard Lead";
-export const LEAD_NAME_MAX_LENGTH = 24;
+export { LEAD_NAME_MAX_LENGTH };
 
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f​-‏‪-‮⁠-⁤﻿]/gu;
 

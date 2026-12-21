@@ -1,4 +1,4 @@
-// Lead 的名字（设置 → 身份与风格，2026-10-22）。界面上凡是称呼 Lead 的地方都用它，不写死 Lead 或 Paimon。
+// Lead 的名字（设置 → 身份与风格，2026-10-22）。界面上凡是称呼 Lead 的地方都用它，不写死 Lead 或缺省名。
 //   - 组件用 useLeadName()：名字改了会重新渲染。
 //   - 离组件很远的纯函数（拼提示文字的）用 leadNameNow()：它读最近一次取到的名字，下一次渲染时生效。
 // 名字记在本机（网页的 localStorage），下次打开在连上 daemon 之前就用对的名字；读写不了时只用内存里的。
@@ -30,7 +30,7 @@ function readStored(): string | null {
 
 let current: string = readStored() ?? DEFAULT_LEAD_NAME;
 
-/** 最近一次取到的名字。没取到过时是本机记下的，再没有就是缺省的 Paimon。 */
+/** 最近一次取到的名字。没取到过时是本机记下的，再没有就是缺省名 DEFAULT_LEAD_NAME。 */
 export function leadNameNow(): string {
   return current;
 }

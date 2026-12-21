@@ -93,14 +93,14 @@ describe('FairyEye motion spec', () => {
 
 describe('FairyEye', () => {
   it('names itself and says when it is thinking', () => {
-    renderUI(<FairyEye name="Paimon" state="thinking" testID="fairy" />);
-    expect(screen.getByTestId('fairy').getAttribute('aria-label')).toBe('Paimon is thinking');
-    expect(screen.getByRole('img', { name: 'Paimon is thinking' })).toBeTruthy();
+    renderUI(<FairyEye name="Juniper" state="thinking" testID="fairy" />);
+    expect(screen.getByTestId('fairy').getAttribute('aria-label')).toBe('Juniper is thinking');
+    expect(screen.getByRole('img', { name: 'Juniper is thinking' })).toBeTruthy();
   });
 
   it('never claims to think in a still tone', () => {
-    renderUI(<FairyEye name="Paimon" state="thinking" tone="muted" testID="fairy" />);
-    expect(screen.getByTestId('fairy').getAttribute('aria-label')).toBe('Paimon');
+    renderUI(<FairyEye name="Juniper" state="thinking" tone="muted" testID="fairy" />);
+    expect(screen.getByTestId('fairy').getAttribute('aria-label')).toBe('Juniper');
   });
 
   it('takes the size it is given', () => {

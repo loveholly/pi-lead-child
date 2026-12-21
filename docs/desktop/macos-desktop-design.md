@@ -194,7 +194,7 @@ App 第一次打开时只显示一个安装进度页，没有选项。普通用�
 
 ```
 ┌──────────────────────────────────────────┐
-│  Bytezard Lead                           │  ← 窗口标题：Lead 名字（这时还读不到配置，用产品名）
+│  <Lead 名>                               │  ← 窗口标题：Lead 名字（这时还读不到配置，用缺省名）
 │                                          │
 │  正在准备 Bytezard Lead…                  │
 │  ✓ 复制程序文件                           │
@@ -209,7 +209,7 @@ App 第一次打开时只显示一个安装进度页，没有选项。普通用�
 窗口标题用用户配置的 Lead 名字（第 9 节决定 6）：
 
 - Companion 网页把 `document.title` 设成 Lead 名字。Electron 的窗口标题缺省跟随网页标题，壳不另外处理。
-- 安装页还没有网页可读。壳用上次记下的名字；第一次安装时用产品名 `Bytezard Lead`（`desktop/src/lead-name.ts`；工单 #810 改，以前是 protocol 的缺省 Lead 名）。
+- 安装页还没有网页可读。壳用上次记下的名字；第一次安装时用缺省名，也就是 `packages/protocol/src/lead-profile.ts` 的 `DEFAULT_LEAD_NAME`。
 - Dock、菜单栏和「关于」里的 App 名是 Info.plist 里的 `Bytezard Lead`，不跟着 Lead 名字变。
 
 ### 4.2 步骤
@@ -637,7 +637,7 @@ README 另加一节「打不开怎么办」，给高级用户：如果提示「�
 | 安装根 | `<数据目录>/runtime/` | 本文，见第 2.2 节 |
 | 发布附件 | `bytezard-lead-<版本>-arm64.dmg`、`bytezard-lead-runtime-<版本>-arm64.tar.gz`、`manifest.json` | 本文 |
 | 通知来源 | 固定的 App 名 `Bytezard Lead` | 用户，决定 6 |
-| 通知标题、窗口标题 | 用户配置的 Lead 名字，缺省 `Paimon` | 用户，决定 6、8 |
+| 通知标题、窗口标题 | 用户配置的 Lead 名字，缺省是 `DEFAULT_LEAD_NAME` | 用户，决定 6、8 |
 
 App 名写在 Info.plist 里。装好以后再改 Info.plist 会让签名失效，所以 App 名固定，不跟着用户的配置变。用户能改的名字只出现在通知标题和窗口标题里。
 
@@ -800,11 +800,11 @@ App 名写在 Info.plist 里。装好以后再改 Info.plist 会让签名失效�
    - launchd label：`com.bytezard.plc.supervisor`。daemon 由 supervisor 拉起，不单独注册。
    - 后台进程名：把 Node 二进制复制一份，改名为 `lead-agent`。
    - 数据目录：`~/Library/Application Support/Bytezard Lead/`。
-   - 通知：来源显示固定的 App 名；每条通知的标题用用户配置的 Lead 名字（缺省 `Paimon`），窗口标题也一样。App 名写在 Info.plist 里，装好后改了会破坏签名，所以不跟着用户配置变。
+   - 通知：来源显示固定的 App 名；每条通知的标题用用户配置的 Lead 名字（缺省是 `DEFAULT_LEAD_NAME`），窗口标题也一样。App 名写在 Info.plist 里，装好后改了会破坏签名，所以不跟着用户配置变。
 
    全文已按这些名字改。名字一览见第 8.5 节，通知见第 8.6 节。
 7. **改名一起解决「登录项显示 node」的问题。** 用户在开发机的「登录项」里看到的是 `node`。运行包里的 Node 改名为 `lead-agent`；开发机在迁移时也换成 Node 的改名副本（P0-8）。未签名的 LaunchAgent 在「登录项与扩展」里显示什么名字，要实测（P0-7）。
-8. **默认 Lead 名保留 `Paimon`。** `DEFAULT_LEAD_NAME` 不改。
+8. **缺省 Lead 名由 `DEFAULT_LEAD_NAME` 一处定义，其他地方不硬写。** 常量在 `packages/protocol/src/lead-profile.ts`。产品代码（包括桌面壳的 `desktop/src/lead-name.ts`）引用这个常量；测试和文档用编造的名字，或者写成指向常量的说明。`packages/protocol/test/default-lead-name-single-source.test.ts` 在根测试里检查：常量的值在仓库别处出现时失败（工单 #813，2026-12-21）。
 9. **`plc` 进 PATH 放到 P2。** 在设置里给一个开关，打开后建 `~/.local/bin/plc` 软链接（P2-3）。
 10. **新增风险：未签名的 App 可能发不出通知。** Electron 文档原文和备选方案见第 8.6 节。ad-hoc 签名算不算已签名，在 P0 实测（P0-7）。不行就改成由 daemon 用系统方式发通知。
 11. **新增 P0 迁移单，排在 P0 最后。** 开发机从 `~/.pi-lead-child`、`com.pi-lead-child.supervisor` 迁到新名字。迁移前在线备份数据库，旧的 plist 先 bootout，失败要能回滚（P0-8）。
@@ -890,7 +890,7 @@ P2-*                       ← 对应的 P1
   - 去 quarantine 用 `execFile("xattr", ["-dr", "com.apple.quarantine", dir])`，不经 shell。
   - 安装进度页按 `desktop-install` 的 JSON 进度显示；失败时有「重试」「查看日志」「复制诊断信息」。
   - 窗口只加载 `status.gatewayUrl`；同源以外的 `https:` 链接交给系统浏览器，其他协议拒绝；`nodeIntegration` 关、`contextIsolation` 开、`sandbox` 开。
-  - 窗口标题是用户配置的 Lead 名字：用户在设置里改了名字，标题跟着变；安装页用上次记下的名字，第一次安装时用产品名 `Bytezard Lead`。
+  - 窗口标题是用户配置的 Lead 名字：用户在设置里改了名字，标题跟着变；安装页用上次记下的名字，第一次安装时用缺省名（`DEFAULT_LEAD_NAME`）。
   - 再次打开 App（服务已装好）时，直接打开窗口，不重新安装；运行包版本比已装的新时才解包。
   - 界面文字都在 `*.messages.ts`，有 `en` 和 `zh`，缺省英文；对外文案只用 `Bytezard Lead` 和 Lead 名字。
 - 依赖：P0-3。

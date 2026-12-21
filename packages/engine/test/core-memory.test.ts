@@ -4,7 +4,7 @@
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { CORE_MEMORY_CHANGED_KIND, UI_ACTION_PERFORMED_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, CORE_MEMORY_CHANGED_KIND, UI_ACTION_PERFORMED_KIND } from "@pi-lead-child/protocol";
 import {
   coreNotes, createLoopbackBinding, createTurn, getNote, listEvents, openDb, renderCoreMemory, saveNote, type Db,
 } from "@pi-lead-child/store";
@@ -43,7 +43,7 @@ describe("changing core memory", () => {
       triage: { hardRules: ["core_memory_change_reported"] },
     });
     expect(event!.payload.summary).toBe(
-      "Paimon 改了常驻偏好「沟通偏好」：原来「先给结论，再给细节」，现在「只给结论，最多三句」。依据：用户 10-28 说「别写那么长」。",
+      `${DEFAULT_LEAD_NAME} 改了常驻偏好「沟通偏好」：原来「先给结论，再给细节」，现在「只给结论，最多三句」。依据：用户 10-28 说「别写那么长」。`,
     );
     expect(leadActivityCardAction(db, event!)).toEqual({
       target: { type: "core_memory_change", id: String(outcome.change!.id) }, action: "undo", label: "撤销",
@@ -74,7 +74,7 @@ describe("changing core memory", () => {
     const [first, second] = coreEvents();
     expect(second).toMatchObject({
       source: "system", entityKey: `core_memory:${id}`, level: "digest", disposition: null,
-      payload: { actor: "user", undoOf: change!.id, summary: "你撤销了 Paimon 对常驻偏好「沟通偏好」的修改：恢复成「先给结论，再给细节」。" },
+      payload: { actor: "user", undoOf: change!.id, summary: `你撤销了 ${DEFAULT_LEAD_NAME} 对常驻偏好「沟通偏好」的修改：恢复成「先给结论，再给细节」。` },
     });
     expect(leadActivityCardAction(db, first!)).toBeNull();
     expect(leadActivityCardAction(db, second!)).toBeNull();
@@ -99,7 +99,7 @@ describe("changing core memory", () => {
   it("refuses to undo when the note changed outside the record", () => {
     const id = preference();
     const { change } = updateNoteRecorded(db, notes, id, { kind: "fact" }, { actor: "lead", reason: "过时了", now: NOW });
-    expect(coreEvents().at(-1)!.payload.summary).toBe("Paimon 把「沟通偏好」从常驻偏好里拿掉了（原来「先给结论，再给细节」）。依据：过时了。");
+    expect(coreEvents().at(-1)!.payload.summary).toBe(`${DEFAULT_LEAD_NAME} 把「沟通偏好」从常驻偏好里拿掉了（原来「先给结论，再给细节」）。依据：过时了。`);
     expect(renderCoreMemory(db)).toBeNull();
     // 拿出常驻以后再改它：两边都不是常驻偏好，不记。撤销按现在的样子核对。
     updateNoteRecorded(db, notes, id, { content: "已经不用了" }, { actor: "lead", reason: "", now: NOW });
@@ -117,20 +117,20 @@ describe("changing core memory", () => {
     const deleted = deleteCoreMemory(db, notes, id, { actor: "lead", reason: "用户说不再需要", now: NOW });
     expect(getNote(db, id)).toBeNull();
     expect(notes.pendingForget()).toContain(`note-${id}`);
-    expect(coreEvents().at(-1)!.payload.summary).toBe("Paimon 删掉了常驻偏好「沟通偏好」（原来「先给结论，再给细节」）。依据：用户说不再需要。");
+    expect(coreEvents().at(-1)!.payload.summary).toBe(`${DEFAULT_LEAD_NAME} 删掉了常驻偏好「沟通偏好」（原来「先给结论，再给细节」）。依据：用户说不再需要。`);
     const rebuilt = undoCoreMemoryChange(db, notes, deleted.change!.id, { actor: "user", reason: "撤销", now: NOW });
     expect(rebuilt.id).not.toBe(id);
     expect(getNote(db, rebuilt.id)).toMatchObject({ title: "沟通偏好", content: "先给结论，再给细节", kind: "preference", tags: JSON.stringify(["沟通"]) });
     // 事件仍然记在原来那一条上：卡原地更新。
-    expect(coreEvents().at(-1)).toMatchObject({ entityKey: `core_memory:${id}`, payload: { summary: "你撤销了 Paimon 对常驻偏好「沟通偏好」的删除：已经按原样恢复。" } });
+    expect(coreEvents().at(-1)).toMatchObject({ entityKey: `core_memory:${id}`, payload: { summary: `你撤销了 ${DEFAULT_LEAD_NAME} 对常驻偏好「沟通偏好」的删除：已经按原样恢复。` } });
 
     const created = saveNoteRecorded(db, notes, { title: "称呼", content: "叫我 Bo", tags: [], kind: "profile" }, { actor: "lead", reason: "用户自我介绍", now: NOW });
-    expect(coreEvents().at(-1)!.payload.summary).toBe("Paimon 新加了常驻偏好「称呼」：「叫我 Bo」。依据：用户自我介绍。");
+    expect(coreEvents().at(-1)!.payload.summary).toBe(`${DEFAULT_LEAD_NAME} 新加了常驻偏好「称呼」：「叫我 Bo」。依据：用户自我介绍。`);
     undoCoreMemoryChange(db, notes, created.change!.id, { actor: "lead", reason: "用户说记错了", now: NOW });
     expect(getNote(db, created.id)).toBeNull();
     expect(coreEvents().at(-1)).toMatchObject({
       source: "lead", disposition: "seen",
-      payload: { summary: "Paimon 撤销了自己对常驻偏好「称呼」的新加：这条已经删掉。依据：用户说记错了。" },
+      payload: { summary: `${DEFAULT_LEAD_NAME} 撤销了自己对常驻偏好「称呼」的新加：这条已经删掉。依据：用户说记错了。` },
     });
   });
 

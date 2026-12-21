@@ -29,6 +29,7 @@ import { grantDelegationPolicy } from "@pi-lead-child/store";
 import { createWorkspace } from "@pi-lead-child/store";
 import { recordDeliverySnapshot } from "@pi-lead-child/store";
 import { LEAD_SYSTEM_PROMPT } from "../src/prompt.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let db: Db;
 let dir: string;
@@ -876,9 +877,9 @@ describe("lead tools", () => {
       expect(request).toMatchObject({
         runId, role: "executor", purpose: "execution", model: "gpt-5.5-paused", resumeSessionId: `session-${runId}`,
       });
-      // child 的提示词里带用户给 Lead 起的名字（缺省 Paimon，2026-10-22）。
-      expect(request.prompt).toContain(buildChildPrompt(getItem(db, itemId)!, { leadName: "Paimon" }));
-      expect(request.prompt).toContain("用户把 Lead 叫做 Paimon");
+      // child 的提示词里带用户给 Lead 起的名字（缺省是 DEFAULT_LEAD_NAME，2026-10-22）。
+      expect(request.prompt).toContain(buildChildPrompt(getItem(db, itemId)!, { leadName: DEFAULT_LEAD_NAME }));
+      expect(request.prompt).toContain(`用户把 Lead 叫做 ${DEFAULT_LEAD_NAME}`);
       expect(request.prompt).toContain(`ticket conversation run #${chatRunId} ran in the same workspace`);
       expect(getRun(db, runId)).toMatchObject({ state: "finished", purpose: "execution" });
     });

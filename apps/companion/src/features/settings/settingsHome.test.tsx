@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// 手机上的设置首页：最上面是 Lead 的名字（缺省 Paimon），下面是分组，Lead 分组排第一（2026-10-22）；
+// 手机上的设置首页：最上面是 Lead 的名字（缺省是 DEFAULT_LEAD_NAME），下面是分组，Lead 分组排第一（2026-10-22）；
 // 每一行推进一个分组的页面；分组页左上角是「‹ 设置」。
 import type { LeadStatus, Overview } from '@pi-lead-child/protocol';
 import { act, fireEvent, screen, within } from '@testing-library/react';
@@ -83,7 +83,7 @@ describe('the phone settings home', () => {
   it('uses the name the user gave Lead as the group title and the profile summary', () => {
     renderWith(<SettingsHome />, 'ready', 'jarvis');
     expect(within(screen.getByTestId('settings-group-lead')).getAllByText('jarvis').length).toBeGreaterThan(0);
-    expect(screen.getByTestId('settings-home').textContent).not.toContain('Paimon');
+    expect(screen.getByTestId('settings-home').textContent).not.toContain('Juniper');
   });
 
   it('opens the pairing page from This device when the device is not paired', () => {

@@ -10,6 +10,7 @@ import { addInbox, createItem, createPairing, listEvents, openDb, redeemPairing,
 import { tempDir } from "@pi-lead-child/core/testing";
 import { compactionEndOutcome, createLeadHealthTracker } from "../src/lead-health.js";
 import { startDaemon } from "../src/server.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let dir: string;
 let dbPath: string;
@@ -164,7 +165,7 @@ describe("a failed compaction", () => {
 
     await chat("看一下 #77");
     await vi.waitFor(async () => expect((await overview()).lead).toMatchObject({
-      state: "degraded", reason: "The context compaction of Paimon failed",
+      state: "degraded", reason: `The context compaction of ${DEFAULT_LEAD_NAME} failed`,
     }));
     expect((await overview()).lead!.detail).toContain("Auto-compaction failed: 503 upstream connect error");
     expect(logs.some((line) => line.includes("compaction failed") && line.includes("Auto-compaction failed"))).toBe(true);
@@ -229,7 +230,7 @@ describe("a failed compaction", () => {
     await chat("看一下 #77");
     await vi.waitFor(() => expect(lead.aborts).toHaveLength(1), { timeout: 2_000 });
     await vi.waitFor(async () => expect((await overview()).lead).toMatchObject({
-      state: "degraded", reason: "The context compaction of Paimon failed",
+      state: "degraded", reason: `The context compaction of ${DEFAULT_LEAD_NAME} failed`,
     }));
     expect((await overview()).lead!.detail).toContain("超时");
     expect(logs.some((line) => line.includes("compaction failed"))).toBe(true);
@@ -338,15 +339,15 @@ describe("the Lead health tracker", () => {
     // 压缩失败不算模型调用的失败（failures 不变）：停摆兜底只看模型调用的失败。
     health.compactionFailed("上下文压缩失败：Auto-compaction failed: 503");
     expect(health.status()).toMatchObject({
-      state: "degraded", failures: 0, reason: "Paimon 的上下文压缩失败", detail: "上下文压缩失败：Auto-compaction failed: 503",
+      state: "degraded", failures: 0, reason: `${DEFAULT_LEAD_NAME} 的上下文压缩失败`, detail: "上下文压缩失败：Auto-compaction failed: 503",
     });
     expect(health.status().since).not.toBeNull();
     // 之后的模型调用失败：顶栏写最近的那一种。
     health.failed("503 Service Unavailable");
-    expect(health.status()).toMatchObject({ failures: 1, reason: "Paimon 的模型服务暂时连不上", detail: "503 Service Unavailable" });
+    expect(health.status()).toMatchObject({ failures: 1, reason: `${DEFAULT_LEAD_NAME} 的模型服务暂时连不上`, detail: "503 Service Unavailable" });
     // 溢出以后压缩又失败（2026-10-16 那一次）：写压缩失败，模型调用的失败次数照记。
     health.compactionFailed("上下文压缩超时：10 分钟没有完成，daemon 中止了它。");
-    expect(health.status()).toMatchObject({ failures: 1, reason: "Paimon 的上下文压缩失败" });
+    expect(health.status()).toMatchObject({ failures: 1, reason: `${DEFAULT_LEAD_NAME} 的上下文压缩失败` });
     health.succeeded();
     expect(health.status()).toMatchObject({ state: "online", reason: null, detail: null });
     expect(changes).toEqual(["degraded", "degraded", "degraded", "online"]);

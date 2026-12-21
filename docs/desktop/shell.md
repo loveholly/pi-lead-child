@@ -33,7 +33,7 @@ PLC 执行器的沙箱里，`hdiutil create` 报 `Device not configured`，所�
 ## 启动时做什么
 
 1. 在 `ready` 和单实例锁之前，把 Electron 的 `userData` 设到 `<数据目录>/shell`。
-2. 打开窗口，先显示安装页。窗口标题是上次记下的 Lead 名字，第一次是产品名 `Bytezard Lead`。
+2. 打开窗口，先显示安装页。窗口标题是上次记下的 Lead 名字，第一次是缺省名（`DEFAULT_LEAD_NAME`）。
 3. App 打包后不在「应用程序」里时，安装页只给一个按钮「移动并重新打开」，它调用 `app.moveToApplicationsFolder()`。
 4. 运行包不比已装的新，launchd 的 plist 指向这份 App 的 `<安装根>/current`，并且 `plc.sock` 回答 `status` 时，直接打开网关，不重新安装。同时在后台运行一次 `ops.mjs login-shell-path`。
 5. 否则先解包（只在 App 带的运行包比已装的新时），再运行 `ops.mjs desktop-install`，按它每行一个 JSON 的进度更新安装页。遇到存量安装时，安装页多一行「接手已有的数据和设置」（设计文档第 12.7 节）。

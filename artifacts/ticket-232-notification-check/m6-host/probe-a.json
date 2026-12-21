@@ -2,7 +2,7 @@
   "appName": "Bytezard Lead",
   "appVersion": "0.0.0",
   "supported": true,
-  "title": "Paimon",
+  "title": "Juniper",
   "events": [
     {
       "event": "called show()",

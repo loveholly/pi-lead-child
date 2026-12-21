@@ -8,6 +8,7 @@ import { addInbox, addLeadFollowUp, createItem, openDb, type Db } from "@pi-lead
 import { tempDir } from "@pi-lead-child/core/testing";
 import { updateDesignPreferences } from "@pi-lead-child/engine";
 import { startDaemon } from "../src/server.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let dir: string;
 let dbPath: string;
@@ -60,19 +61,19 @@ const outageTurns = () => db.prepare(
 // 停摆卡片按写的时候用户选的语言写（2026-11-01）。积压的事的原文（收件箱的说明）不翻译。
 const EXPECTED = {
   en: {
-    open: /^Paimon offline since \d\d:\d\d \(network down\) · 2 items waited$/,
-    followUp: (id: number) => `Ticket #${id} "E2E 终验": A follow-up that Paimon set is due — Handled when Paimon recovers`,
+    open: new RegExp(String.raw`^${DEFAULT_LEAD_NAME} offline since \d\d:\d\d \(network down\) · 2 items waited$`),
+    followUp: (id: number) => `Ticket #${id} "E2E 终验": A follow-up that ${DEFAULT_LEAD_NAME} set is due — Handled when ${DEFAULT_LEAD_NAME} recovers`,
     blocker: (id: number) => `Ticket #${id} "迁移脚本": 执行重试已耗尽（执行失败 2/2）`,
     three: /3 items waited/,
-    closed: /^Paimon offline \d\d:\d\d(?:–\d\d:\d\d|, less than a minute) \(network down\) · 3 items waited · (?:recovered at \d\d:\d\d|recovered), waiting work handled$/,
+    closed: new RegExp(String.raw`^${DEFAULT_LEAD_NAME} offline \d\d:\d\d(?:–\d\d:\d\d|, less than a minute) \(network down\) · 3 items waited · (?:recovered at \d\d:\d\d|recovered), waiting work handled$`),
   },
   zh: {
-    open: /^Paimon 离线 \d\d:\d\d 起（网络中断）· 期间积压 2 件$/,
-    followUp: (id: number) => `工单 #${id}「E2E 终验」：Paimon 设的一次跟进到点了 —— 等 Paimon 恢复后处理`,
+    open: new RegExp(String.raw`^${DEFAULT_LEAD_NAME} 离线 \d\d:\d\d 起（网络中断）· 期间积压 2 件$`),
+    followUp: (id: number) => `工单 #${id}「E2E 终验」：${DEFAULT_LEAD_NAME} 设的一次跟进到点了 —— 等 ${DEFAULT_LEAD_NAME} 恢复后处理`,
     blocker: (id: number) => `工单 #${id}「迁移脚本」：执行重试已耗尽（执行失败 2/2）`,
     three: /期间积压 3 件/,
     // 测试里的停摆通常不到一分钟：同一分钟里开始又恢复时写「不到一分钟」，不写「19:11–19:11」。
-    closed: /^Paimon 离线 \d\d:\d\d(?:–\d\d:\d\d|，不到一分钟)（网络中断）· 期间积压 3 件 · (?:\d\d:\d\d )?已恢复并补处理$/,
+    closed: new RegExp(String.raw`^${DEFAULT_LEAD_NAME} 离线 \d\d:\d\d(?:–\d\d:\d\d|，不到一分钟)（网络中断）· 期间积压 3 件 · (?:\d\d:\d\d )?已恢复并补处理$`),
   },
 } as const;
 

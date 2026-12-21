@@ -11,6 +11,7 @@ import { renderUI } from '../../../test/render';
 import { CompanionRuntimeProvider } from '../../state/CompanionStateProvider';
 import { createCompanionStateRuntime, type CompanionTransport } from '../../state/runtime';
 import { TicketChatDock, type TicketChatDockProps } from './TicketChatDock';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('../../components/StatusBadge', () => ({ StatusBadge: () => null }));
 vi.mock('expo-crypto', () => ({}));
@@ -311,6 +312,6 @@ describe('the ticket chat composer', () => {
   // 2026-10-19 以前，工单对话里的一些消息由 Lead 回答（工单 08 的第一版）。这些旧轮次照样写 Lead。
   it('labels an older reply from Lead in the ticket conversation', () => {
     renderDock({}, [turn({ originKind: 'paired:companion', assistantText: '#77 现在是 done。' })]);
-    expect(within(screen.getByTestId('ticket-chat-preview')).getByText('Paimon')).toBeTruthy();
+    expect(within(screen.getByTestId('ticket-chat-preview')).getByText(DEFAULT_LEAD_NAME)).toBeTruthy();
   });
 });

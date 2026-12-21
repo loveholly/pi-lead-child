@@ -31,7 +31,7 @@ export const leadOutageMessages = defineMessages({
       config: "模型配置有误",
       context: "上下文满了，压缩没有成功",
       unknown: "模型调用失败",
-      // 标题的开头已经是 Lead 的名字（「Paimon 离线 …（没有响应）」），这里不再写一遍。
+      // 标题的开头已经是 Lead 的名字（「<Lead 名> 离线 …（没有响应）」），这里不再写一遍。
       silent: "没有响应",
     },
     rangeOpen: (start) => `${start} 起`,

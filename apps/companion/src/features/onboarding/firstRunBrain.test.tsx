@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 // 首次启动页（2026-10-30，.scratch/onboarding/spec.md，画布 A1）走一遍：大脑不能用时整页挡住会话；
-// 第一步按预设接入服务商（save_provider），读到目录后第二步出现，推荐的模型排第一；点「让 Paimon 上线」发 set_brain_chain，
+// 第一步按预设接入服务商（save_provider），读到目录后第二步出现，推荐的模型排第一；点「让 <Lead 名> 上线」发 set_brain_chain，
 // 设置状态说大脑能用了，这一页换成会话。「先进去看看」这次打开 App 时不再挡。
 import type { BrainModel, ModelProvider, ModelSettingsDto, SetupStatus } from '@pi-lead-child/protocol';
-import { SETUP_ITEM_KEYS } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, SETUP_ITEM_KEYS } from '@pi-lead-child/protocol';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -80,7 +80,7 @@ describe('the first-run page', { timeout: 30_000 }, () => {
   it('connects a provider, recommends a model, and gives way to the app once the brain works', async () => {
     const { runtime, perform } = firstRunRuntime();
     renderWithRuntime(<RootTabs />, runtime);
-    expect(screen.getByTestId('first-run-title').textContent).toBe('Connect a model to Paimon');
+    expect(screen.getByTestId('first-run-title').textContent).toBe(`Connect a model to ${DEFAULT_LEAD_NAME}`);
     expect(screen.queryByTestId('app-slot')).toBeNull();
     expect(screen.queryByTestId('first-run-models')).toBeNull();
 

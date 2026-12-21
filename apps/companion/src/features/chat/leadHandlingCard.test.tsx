@@ -10,6 +10,7 @@ import { renderUI } from '../../../test/render';
 import { CompanionRuntimeProvider } from '../../state/CompanionStateProvider';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { LeadConversation } from './LeadConversation';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -55,7 +56,7 @@ function render(current: TicketSummary) {
 describe('a run failure in the Lead conversation', () => {
   it('is one quiet line while Lead handles it', () => {
     const card = render(ticket({ pendingApprovalCount: 0, blockerCount: 0, leadHandling: true }));
-    expect(card.textContent).toContain('Paimon is handling it');
+    expect(card.textContent).toContain(`${DEFAULT_LEAD_NAME} is handling it`);
     expect(within(card).queryByRole('button', { name: /Open ticket/ })).toBeNull();
   });
 

@@ -11,6 +11,7 @@ import { startDaemon } from "../src/server.js";
 import { openDb, type Db } from "@pi-lead-child/store";
 import { addNotification, getNotification, writeLeadProfile } from "@pi-lead-child/store";
 import { OSASCRIPT_NOTIFY_ARGS } from "../src/desktop-notifier.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 // 这个文件里的 osascript 调用只记录，不执行，所以红的时候也不会弹通知。其他命令照常执行。
 const osascript = vi.hoisted(() => ({ calls: [] as string[][] }));
@@ -99,11 +100,11 @@ describe("desktop notifier", () => {
       notifyDesktop: (text, title) => { shown.push([text, title]); },
     });
     try {
-      await vi.waitFor(() => expect(shown).toEqual([[summary, "Paimon"]]));
+      await vi.waitFor(() => expect(shown).toEqual([[summary, DEFAULT_LEAD_NAME]]));
       // 用户改名以后，下一条通知用新名字。
       renameLead("Nina");
       const next = seedLeadNotice("#14 的评审写完了");
-      await vi.waitFor(() => expect(shown).toEqual([[summary, "Paimon"], [next, "Nina"]]));
+      await vi.waitFor(() => expect(shown).toEqual([[summary, DEFAULT_LEAD_NAME], [next, "Nina"]]));
       expect(osascript.calls).toEqual([]);
     } finally {
       await daemon.close();
@@ -169,7 +170,7 @@ describe("desktop app subscription", () => {
       await vi.waitFor(() => expect(app.lines).toEqual([{ type: "response", id: "s", success: true }]));
 
       const first = seedLeadNotice();
-      await vi.waitFor(() => expect(app.lines.slice(1)).toEqual([{ type: "desktop_notification", title: "Paimon", body: first }]));
+      await vi.waitFor(() => expect(app.lines.slice(1)).toEqual([{ type: "desktop_notification", title: DEFAULT_LEAD_NAME, body: first }]));
       await vi.waitFor(() => expect(getNotification(db, noticeId)?.state).toBe("delivered"));
       expect(osascript.calls).toEqual([]);
 
@@ -177,7 +178,7 @@ describe("desktop app subscription", () => {
       await new Promise<void>((resolve) => { app.sock.once("close", () => resolve()); app.sock.destroy(); });
       await new Promise((resolve) => setTimeout(resolve, 50));
       const second = seedLeadNotice("#15 卡住了，需要你决定");
-      await vi.waitFor(() => expect(osascript.calls).toEqual([[...OSASCRIPT_NOTIFY_ARGS, second, "Paimon"]]));
+      await vi.waitFor(() => expect(osascript.calls).toEqual([[...OSASCRIPT_NOTIFY_ARGS, second, DEFAULT_LEAD_NAME]]));
       expect(app.lines).toHaveLength(2);
     } finally {
       await daemon.close();
@@ -194,7 +195,7 @@ describe("desktop app subscription", () => {
       await vi.waitFor(() => expect(other.lines[1]).toMatchObject({ id: "f", success: false, code: "unauthorized" }));
 
       const summary = seedLeadNotice();
-      await vi.waitFor(() => expect(osascript.calls).toEqual([[...OSASCRIPT_NOTIFY_ARGS, summary, "Paimon"]]));
+      await vi.waitFor(() => expect(osascript.calls).toEqual([[...OSASCRIPT_NOTIFY_ARGS, summary, DEFAULT_LEAD_NAME]]));
       expect(other.lines).toHaveLength(2);
       other.sock.destroy();
     } finally {
@@ -211,7 +212,7 @@ describe("desktop app subscription", () => {
       const summary = seedLeadNotice();
       await vi.waitFor(() => expect(app.lines).toHaveLength(2));
       send(app.sock, { type: "desktop_notification_failed", id: "f", body: summary });
-      await vi.waitFor(() => expect(osascript.calls).toEqual([[...OSASCRIPT_NOTIFY_ARGS, summary, "Paimon"]]));
+      await vi.waitFor(() => expect(osascript.calls).toEqual([[...OSASCRIPT_NOTIFY_ARGS, summary, DEFAULT_LEAD_NAME]]));
       app.sock.destroy();
     } finally {
       await daemon.close();

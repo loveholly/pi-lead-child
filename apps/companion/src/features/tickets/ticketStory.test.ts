@@ -16,7 +16,7 @@ function story66(overrides: Partial<TicketStoryInput> = {}) {
     facts,
     // #66 交付了两次：Run #42 和 Run #49。
     deliveryNumbers: deliveryNumbersOf([{ attemptId: 42, sequence: 1 }, { attemptId: 49, sequence: 2 }]),
-    leadName: 'Paimon',
+    leadName: 'Juniper',
     ...overrides,
   });
 }
@@ -27,7 +27,7 @@ describe('the story of ticket #66', () => {
       ['You created the ticket', null],
       ['Delivery 1', null],
       ['Review failed', expect.stringMatching(/^1\) npm test 全量根测试 exit 1，154 files passed、1 failed；/)],
-      ['You delegated the ticket to Paimon and requested rework', null],
+      ['You delegated the ticket to Juniper and requested rework', null],
       ['5 executions did not deliver', 'Model at capacity, You switched to Claude Code, Authentication failed ×2, Handoff failed'],
       ['Delivery 2', null],
       ['You requested an independent review', null],
@@ -73,7 +73,7 @@ describe('the story of ticket #66', () => {
 });
 
 describe('the story of a ticket', () => {
-  const base = { created: null, facts: new Map(), leadName: 'Paimon' } as const;
+  const base = { created: null, facts: new Map(), leadName: 'Juniper' } as const;
 
   it('breaks a group of failures when something else happens between them', () => {
     const attempts = TICKET_66_ATTEMPTS.filter((attempt) => attempt.id === 44 || attempt.id === 46);
@@ -106,7 +106,7 @@ describe('the story of a ticket', () => {
     }];
     const created = { at: '2026-10-15T00:21:00.000Z', by: 'lead' as const };
     expect(buildTicketStory({ ...base, created, attempts: [], activities }).map((entry) => entry.title)).toEqual([
-      'Paimon created the ticket',
+      'Juniper created the ticket',
       'You requested an independent review',
     ]);
     expect(buildTicketStory({ ...base, leadName: 'Jarvis', created, attempts: [], activities })[0]?.title).toBe('Jarvis created the ticket');
@@ -127,6 +127,6 @@ describe('the story of a ticket', () => {
     }];
     const created = { at: '2026-08-21T00:00:00.000Z', by: 'lead' as const };
     expect(buildTicketStory({ ...base, locale: 'zh', created, attempts: [], activities }).map((entry) => entry.title))
-      .toEqual(['Paimon 创建了工单', '你验收通过']);
+      .toEqual(['Juniper 创建了工单', '你验收通过']);
   });
 });

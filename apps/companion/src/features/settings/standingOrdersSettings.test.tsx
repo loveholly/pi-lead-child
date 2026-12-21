@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // 设置 → Lead 的名字 → 常设指令（工单 10）：清单、等你批准的提议、每条的版本历史和最近的执行记录、回滚。
-// 系统写的标题、说明和 findings 里的「Lead」显示成 Lead 的名字（缺省 Paimon）；Lead 或用户写的原因原样显示。
+// 系统写的标题、说明和 findings 里的「Lead」显示成 Lead 的名字（缺省是 DEFAULT_LEAD_NAME）；Lead 或用户写的原因原样显示。
 // 契约在 packages/protocol/src/standing-orders-wire.ts；客户端方法是假的，断言的是界面发出的请求。
 import { ControlPlaneClientError } from '@pi-lead-child/client';
 import type {
@@ -15,6 +15,7 @@ import { StandingOrdersSection } from './StandingOrdersSection';
 import {
   executionSubtitle, orderSubtitle, proposalOutcome, proposalTitle, standingOrderErrorText, withLeadName,
 } from './standingOrderModel';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -63,10 +64,10 @@ describe('the standing orders page', () => {
     });
     await act(async () => { renderWithRuntime(<StandingOrdersSection />, runtime); });
     expect(screen.getByTestId('standing-orders-section').textContent).toContain('All orders (3)');
-    expect(screen.getByTestId('standing-order-row-inbox.wake_lead').textContent).toContain('要叫醒 Paimon 的事告诉 Paimon');
+    expect(screen.getByTestId('standing-order-row-inbox.wake_lead').textContent).toContain(`要叫醒 ${DEFAULT_LEAD_NAME} 的事告诉 ${DEFAULT_LEAD_NAME}`);
     expect(screen.getByTestId('standing-order-row-inbox.wake_lead').textContent).toContain('inbox.wake_lead · v1 · Written by the system · Level: Tell separately');
     expect(screen.getByTestId('standing-order-row-notification.batchable').textContent).toContain('Changed by you');
-    expect(screen.getByTestId('standing-order-row-run.failed_tell').textContent).toContain('Added by Paimon');
+    expect(screen.getByTestId('standing-order-row-run.failed_tell').textContent).toContain(`Added by ${DEFAULT_LEAD_NAME}`);
     expect(screen.getByTestId('standing-order-proposal-42').textContent).toContain('Needs your approval');
   });
 
@@ -78,7 +79,7 @@ describe('the standing orders page', () => {
     expect(getStandingOrder).toHaveBeenCalledWith('inbox.wake_lead', expect.any(AbortSignal));
     const section = screen.getByTestId('standing-order-detail-inbox.wake_lead');
     expect(section.textContent).toContain('blocker 太多，先进摘要');
-    expect(screen.getByTestId('standing-order-version-inbox.wake_lead-2').textContent).toContain('Written by Paimon · Approved by user via test-web');
+    expect(screen.getByTestId('standing-order-version-inbox.wake_lead-2').textContent).toContain(`Written by ${DEFAULT_LEAD_NAME} · Approved by user via test-web`);
     expect(screen.getByTestId('standing-order-version-inbox.wake_lead-2').textContent).toContain('Current');
     expect(screen.getByTestId('standing-order-execution-7').textContent).toContain('工单 #77 的 Run 失败');
     expect(screen.getByTestId('standing-order-execution-7').textContent).toContain('Tell separately');
@@ -150,7 +151,7 @@ describe('the standing orders page', () => {
     expect(section.textContent).toContain('搬自 inbox.ts：blocker 总是叫醒 Jarvis');
     expect(screen.getByTestId('standing-order-version-inbox.wake_lead-2').textContent).toContain('Written by Jarvis');
     expect(section.textContent).toContain('Your rollback takes effect at once. Jarvis learns about it in the next turn.');
-    expect(section.textContent).not.toContain('Paimon');
+    expect(section.textContent).not.toContain(DEFAULT_LEAD_NAME);
   });
 
   it('says so when it cannot read the orders', async () => {
@@ -164,8 +165,8 @@ describe('the standing orders page', () => {
 
 describe('standing order wording', () => {
   it('describes orders, executions and proposal outcomes', () => {
-    expect(orderSubtitle(order({ level: null, rule: 'run.transient_retry', author: 'lead', version: 3 }), 'Paimon', 'en'))
-      .toBe('inbox.wake_lead · v3 · Written by Paimon · Rule run.transient_retry');
+    expect(orderSubtitle(order({ level: null, rule: 'run.transient_retry', author: 'lead', version: 3 }), DEFAULT_LEAD_NAME, 'en'))
+      .toBe(`inbox.wake_lead · v3 · Written by ${DEFAULT_LEAD_NAME} · Rule run.transient_retry`);
     expect(executionSubtitle(execution({ ticketId: null, subject: 'attempt:91', effect: 'merged_root_cause' })))
       .toMatch(/^\d{2}-\d{2} \d{2}:\d{2} · inbox\.blocker · attempt:91 · v1 · merged_root_cause$/);
     expect(proposalOutcome(proposal(), 'en')).toBeNull();
@@ -175,10 +176,10 @@ describe('standing order wording', () => {
   });
 
   it('keeps the Chinese wording when the interface language is Chinese', () => {
-    expect(orderSubtitle(order({ level: null, rule: 'run.transient_retry', author: 'lead', version: 3 }), 'Paimon', 'zh'))
-      .toBe('inbox.wake_lead · v3 · Paimon写的 · 规则 run.transient_retry');
-    expect(orderSubtitle(order(), 'Paimon', 'zh')).toBe('inbox.wake_lead · v1 · 系统写的 · 定为「单独告诉」');
-    expect(proposalTitle(proposal(), 'Paimon', 'zh')).toBe('Paimon 想修改「要叫醒 Paimon 的事告诉 Paimon」');
+    expect(orderSubtitle(order({ level: null, rule: 'run.transient_retry', author: 'lead', version: 3 }), DEFAULT_LEAD_NAME, 'zh'))
+      .toBe(`inbox.wake_lead · v3 · ${DEFAULT_LEAD_NAME}写的 · 规则 run.transient_retry`);
+    expect(orderSubtitle(order(), DEFAULT_LEAD_NAME, 'zh')).toBe('inbox.wake_lead · v1 · 系统写的 · 定为「单独告诉」');
+    expect(proposalTitle(proposal(), DEFAULT_LEAD_NAME, 'zh')).toBe(`${DEFAULT_LEAD_NAME} 想修改「要叫醒 ${DEFAULT_LEAD_NAME} 的事告诉 ${DEFAULT_LEAD_NAME}」`);
     expect(proposalOutcome(proposal({ state: 'expired', voidedReason: 'hard_rule' }), 'zh')?.label).toBe('碰到硬性安全规则，不能生效');
     expect(standingOrderErrorText(null, 'zh')).toBe('请求没有完成，请再试一次。');
     expect(standingOrderErrorText(null)).toBe('The request did not complete. Try again.');

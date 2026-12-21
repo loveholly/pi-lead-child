@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 import { createDispatcher, updateDesignPreferences } from "@pi-lead-child/engine";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { startDaemon } from "../src/server.js";
-import { openDb, type Db } from "@pi-lead-child/store";
+import { openDb, writeLeadProfile, type Db } from "@pi-lead-child/store";
 import { createPairing } from "@pi-lead-child/store";
 import { createItem, getItem, transition } from "@pi-lead-child/store";
 import { createRun, updateRun } from "@pi-lead-child/store";
@@ -66,6 +66,8 @@ describe("runtime acceptance: rework exhaustion reaches the user over the wire",
     const seed = openDb(dbPath);
     // 断言写的是核查状态的中文原文（2026-11-03 起按界面语言写，缺省英文）。
     updateDesignPreferences(seed, { request: { locale: "zh" }, caller: { kind: "user" } });
+    // 写进留档的通知会称呼 Lead。用编造的名字，不让缺省名进 artifacts/（工单 #813）。
+    writeLeadProfile(seed, { name: "Juniper", persona: "", interactionStyle: "" }, { by: "user", at: new Date() });
     const itemId = createItem(seed, {
       title: "[#72 runtime] rework exhaustion reaches the user",
       brief: "reproduce the #66 rework-exhaustion path end to end",

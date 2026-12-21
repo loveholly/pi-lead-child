@@ -4,7 +4,7 @@
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { MEMORY_FACT_CHANGED_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, MEMORY_FACT_CHANGED_KIND } from "@pi-lead-child/protocol";
 import { listEvents, openDb, type Db } from "@pi-lead-child/store";
 import { FakeHindsight } from "../testing/fake-hindsight.js";
 import {
@@ -53,7 +53,7 @@ describe("memory_fact.invalidate and restore", () => {
       source: "lead", level: "digest", entityKey: `memory_fact:${fact.id}`, disposition: "seen",
       payload: {
         memoryId: fact.id, action: "invalidated", actor: "lead", undoOf: null, noteId, noteTitle: "住址", external: false,
-        summary: "Paimon 让一条记忆失效：「住址 用户住在杭州」（来自「住址」）。以后召回不到它。依据：用户 10-29 说搬到上海了。",
+        summary: `${DEFAULT_LEAD_NAME} 让一条记忆失效：「住址 用户住在杭州」（来自「住址」）。以后召回不到它。依据：用户 10-29 说搬到上海了。`,
       },
       triage: { hardRules: ["memory_fact_change_reported"] },
     });
@@ -70,7 +70,7 @@ describe("memory_fact.invalidate and restore", () => {
     const second = factEvents()[1]!;
     expect(second).toMatchObject({
       source: "system", entityKey: `memory_fact:${fact.id}`, disposition: null,
-      payload: { action: "restored", actor: "user", undoOf: event!.payload.invalidationId, summary: "你恢复了 Paimon 让它失效的记忆：「住址 用户住在杭州」（来自「住址」）。" },
+      payload: { action: "restored", actor: "user", undoOf: event!.payload.invalidationId, summary: `你恢复了 ${DEFAULT_LEAD_NAME} 让它失效的记忆：「住址 用户住在杭州」（来自「住址」）。` },
     });
     expect(leadActivityCardAction(db, event!)).toBeNull();
     expect(leadActivityCardAction(db, second)).toBeNull();

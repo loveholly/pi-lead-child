@@ -472,7 +472,7 @@ describe('normalized Lead message parts', () => {
       rawPayload: { authorization: 'Bearer privileged-secret' },
     } as unknown as KernelIntervention;
 
-    const projection = buildInterventionCardViewModel(intervention, 'Paimon', 'en');
+    const projection = buildInterventionCardViewModel(intervention, 'Juniper', 'en');
     expect(projection).toMatchObject({
       title: '需要系统授权',
       detail: 'Operation not permitted: /Library/LaunchDaemons',
@@ -480,7 +480,7 @@ describe('normalized Lead message parts', () => {
       // 和收件箱、状态标签同一种说法（2026-10-16）。
       stateLabel: 'Needs approval',
     });
-    expect(buildInterventionCardViewModel({ ...intervention, kind: 'decision', options: [], allowCustom: false } as unknown as KernelIntervention, 'Paimon', 'en').stateLabel)
+    expect(buildInterventionCardViewModel({ ...intervention, kind: 'decision', options: [], allowCustom: false } as unknown as KernelIntervention, 'Juniper', 'en').stateLabel)
       .toBe('Needs your decision');
     expect(JSON.stringify(projection)).not.toContain('privileged-secret');
     expect(JSON.stringify(projection)).not.toContain('rawPayload');

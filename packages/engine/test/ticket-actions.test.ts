@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConnectionCapabilityProfiles } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
 import {
+  DEFAULT_LEAD_NAME,
   capabilityProfileFor, checkGrantCall, computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, TICKET_ACTION_IDS, type TicketActionId,
 } from "@pi-lead-child/protocol";
 import {
@@ -243,9 +244,9 @@ describe("Lead acting for the user", () => {
     const event = db.prepare("SELECT payload FROM events WHERE event_id=?").get(outcome.ownerActionEventId) as { payload: string };
     expect(JSON.parse(event.payload)).toMatchObject({
       action: "ticket.confirm",
-      // 称呼 Lead 用它的名字（设置 → 身份与风格，缺省 Paimon）。
+      // 称呼 Lead 用它的名字（设置 → 身份与风格，缺省是 DEFAULT_LEAD_NAME）。
       // 摘要按用户选的界面语言写（缺省英文）。
-      summary: expect.stringMatching(/^Paimon on your behalf: Confirmed Ticket #/),
+      summary: expect.stringMatching(new RegExp(String.raw`^${DEFAULT_LEAD_NAME} on your behalf: Confirmed Ticket #`)),
       credential: { bindingId: binding.id },
       source: { client: "lead" },
       delivery: "push",
@@ -459,7 +460,7 @@ describe("widening a sub-agent's grant", () => {
     });
     const performed = listEvents(db, { kind: "owner_action.performed" }).at(-1)!;
     expect(performed.payload).toMatchObject({
-      action: "run.grant", summary: "Paimon 代你放宽了 Run #" + runId + " 的权限：只在 Acme/x#101 上可以 APPROVE",
+      action: "run.grant", summary: `${DEFAULT_LEAD_NAME} 代你放宽了 Run #` + runId + " 的权限：只在 Acme/x#101 上可以 APPROVE",
       credential: { bindingId: binding.id }, undo: { kind: "run_grant", runId },
     });
   });

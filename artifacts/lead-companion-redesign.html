@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Paimon · Lead Companion concept</title>
+  <title>Lead · Lead Companion concept</title>
   <style>
     :root {
       --ink: #17202d;
@@ -215,7 +215,7 @@
 <body>
   <div class="app">
     <aside class="rail">
-      <div class="brand"><div class="mark">π</div><div><strong>Paimon Companion</strong><small>常驻 Lead 工作台</small></div></div>
+      <div class="brand"><div class="mark">π</div><div><strong>Lead Companion</strong><small>常驻 Lead 工作台</small></div></div>
       <nav class="nav" aria-label="主导航">
         <button class="active" data-view="lead-view">Lead 会话 <span class="count">1</span></button>
         <button data-view="queue-view">工单队列 <span class="count">6</span></button>
@@ -241,7 +241,7 @@
 
     <main class="main">
       <header class="topbar">
-        <div class="identity"><div class="avatar">P</div><div><strong>Paimon</strong><div class="presence"><i></i>在线 · standby</div></div></div>
+        <div class="identity"><div class="avatar">P</div><div><strong>Lead</strong><div class="presence"><i></i>在线 · standby</div></div></div>
         <div class="mode"><span>当前焦点</span><b id="focusLabel">Lead 主会话</b></div>
         <div class="top-actions"><button class="icon-button" title="查看通知">⌁</button><button class="icon-button" title="打开日程">◷</button></div>
       </header>
@@ -250,9 +250,9 @@
         <div class="context-strip"><span>Lead 主会话</span><span>/</span><span>所有任务的调度入口</span><button id="clearFocus">清除焦点</button></div>
         <div class="lead-intro">
           <div class="eyebrow">Lead is always here</div>
-          <h1 class="lead-view-title">Paimon 长驻前台</h1>
+          <h1 class="lead-view-title">Lead 长驻前台</h1>
           <p class="lead-view-copy">所有任务从这条会话进入，也从这条会话汇报。工单、日程和项目地图只在右侧展开，不会替换你的 Lead。</p>
-          <div class="composer"><textarea placeholder="告诉 Paimon 你现在想推进什么……"></textarea><button class="primary" id="sendBtn">发送给 Lead</button></div>
+          <div class="composer"><textarea placeholder="告诉 Lead 你现在想推进什么……"></textarea><button class="primary" id="sendBtn">发送给 Lead</button></div>
         </div>
         <div class="active-strip">
           <button class="active-card" data-ticket="42"><div class="line"><b>#42 协议审计</b><span class="pill red">需介入</span></div><p>child 等待 reviewer pre/post hash 对比</p></button>
@@ -260,11 +260,11 @@
           <button class="active-card" data-ticket="55"><div class="line"><b>#55 周报汇总</b><span class="pill green">运行中</span></div><p>后台执行 · 当前进度 28%</p></button>
         </div>
         <div class="message-list" style="margin-top:28px">
-          <article class="message"><div class="message-meta"><span>Paimon · 刚刚</span><span>进度汇报</span></div><div class="message-body">#42 已完成协议层审计，发现 3 个需要在验收前确认的边界。我把任务放入 <strong>review hold</strong>，不会自行合并。</div></article>
-          <article class="message"><div class="message-meta"><span>Paimon · 2 分钟前</span><span>需要你的决定</span></div><div class="message-body">child 在 #38 执行安装时遇到系统权限限制，需要你批准一次性授权。</div><div class="message-card approval"><h4>授权请求 · 安装 launchd 服务</h4><p>目标：工单 #38 · 执行环境：isolated workspace · 风险：修改系统 LaunchDaemon</p><div class="card-actions"><button class="primary-action" id="approveMessage">批准并继续</button><button class="danger-action">拒绝</button><button>查看工单</button></div></div></article>
+          <article class="message"><div class="message-meta"><span>Lead · 刚刚</span><span>进度汇报</span></div><div class="message-body">#42 已完成协议层审计，发现 3 个需要在验收前确认的边界。我把任务放入 <strong>review hold</strong>，不会自行合并。</div></article>
+          <article class="message"><div class="message-meta"><span>Lead · 2 分钟前</span><span>需要你的决定</span></div><div class="message-body">child 在 #38 执行安装时遇到系统权限限制，需要你批准一次性授权。</div><div class="message-card approval"><h4>授权请求 · 安装 launchd 服务</h4><p>目标：工单 #38 · 执行环境：isolated workspace · 风险：修改系统 LaunchDaemon</p><div class="card-actions"><button class="primary-action" id="approveMessage">批准并继续</button><button class="danger-action">拒绝</button><button>查看工单</button></div></div></article>
           <article class="message system"><div class="message-meta"><span>系统消息 · 1 分钟前</span><span>#38</span></div><div class="message-card approval" id="approvedMessage"><h4>授权已记录，等待执行状态确认</h4><p>你的授权已经写入本次操作，但工单仍处于阻塞。child / Lead 需要重新上报执行结果。</p><div class="status-line waiting"><i></i>当前状态：等待 child 恢复执行</div></div></article>
-          <article class="message"><div class="message-meta"><span>Paimon · 5 分钟前</span><span>执行失败</span></div><div class="message-body">#41 的验收脚本已执行，但真机连接在启动阶段失败。</div><div class="message-card failure"><h4>执行失败 · 不会自动伪装成已完成</h4><p><code>device handshake timeout</code> · 已保留失败证据、日志和 workspace，不会自动合并。</p><div class="status-line failed"><i></i>工单状态：失败 · 等待你决定重试或结束</div><div class="card-actions"><button class="primary-action">查看失败证据</button><button>重新执行</button><button>取消工单</button></div></div></article>
-          <article class="message"><div class="message-meta"><span>Paimon · 8 分钟前</span><span>阻塞</span></div><div class="message-card blocked"><h4>#45 被阻塞：run-start:78 冲突</h4><p>系统没有继续派发第二个 child。你可以跳入工单上下文检查冲突，也可以让 Lead 重新规划。</p><div class="status-line failed"><i></i>需要介入 · 工单仍未完成</div></div></article>
+          <article class="message"><div class="message-meta"><span>Lead · 5 分钟前</span><span>执行失败</span></div><div class="message-body">#41 的验收脚本已执行，但真机连接在启动阶段失败。</div><div class="message-card failure"><h4>执行失败 · 不会自动伪装成已完成</h4><p><code>device handshake timeout</code> · 已保留失败证据、日志和 workspace，不会自动合并。</p><div class="status-line failed"><i></i>工单状态：失败 · 等待你决定重试或结束</div><div class="card-actions"><button class="primary-action">查看失败证据</button><button>重新执行</button><button>取消工单</button></div></div></article>
+          <article class="message"><div class="message-meta"><span>Lead · 8 分钟前</span><span>阻塞</span></div><div class="message-card blocked"><h4>#45 被阻塞：run-start:78 冲突</h4><p>系统没有继续派发第二个 child。你可以跳入工单上下文检查冲突，也可以让 Lead 重新规划。</p><div class="status-line failed"><i></i>需要介入 · 工单仍未完成</div></div></article>
         </div>
         </div>
         <div class="view module-view" id="queue-view"><div class="view-title"><div><div class="eyebrow">Context panel</div><h1>工单队列</h1><p>Lead 仍留在左侧；这里仅提供可跳入的任务上下文。</p></div><div class="view-actions"><button class="ghost">筛选</button><button class="primary">新建工单</button></div></div><div class="queue"><button class="queue-row" data-ticket="38"><span class="pill red">需介入</span><span><b>#38 迁移 daemon 到常开机器</b><p>child 等待系统权限授权 · workspace 可恢复</p></span><span>›</span></button><button class="queue-row" data-ticket="42"><span class="pill red">review</span><span><b>#42 移动控制面协议缺口审计</b><p>2/3 子任务完成 · review hold</p></span><span>›</span></button><button class="queue-row" data-ticket="41"><span class="pill amber">待验收</span><span><b>#41 M9 launchd 真机验收</b><p>证据已就绪 · 等待用户确认</p></span><span>›</span></button><button class="queue-row" data-ticket="55"><span class="pill green">运行中</span><span><b>#55 周报自动化汇总</b><p>后台例行执行 · 28%</p></span><span>›</span></button></div></div>

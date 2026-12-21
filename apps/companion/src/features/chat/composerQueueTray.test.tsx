@@ -3,6 +3,7 @@
 // 展开时其余几条从这一行往上长出来。每条追问上有 Steer 和 ×；外部消息不给 Steer。
 // daemon 支持时，发送前不再选「插话/排队」，Lead 忙时发出的话一律先排队。
 import {
+  DEFAULT_LEAD_NAME,
   CHAT_FOLLOW_UP_ACTIONS_CAPABILITY, CHAT_PLACEMENT_CAPABILITY,
   type ConversationTurn, type LeadQueue, type LeadStatus, type Overview, type UiActionView,
 } from '@pi-lead-child/protocol';
@@ -181,7 +182,7 @@ describe('the queue tray above the composer', () => {
   // daemon 把取消了的一轮停在 steered（和「一起回答」同一个终态，不算失败）。助手一侧不能写成「已插话」。
   it('marks a cancelled follow-up under your message and gives it no answer', () => {
     setup([turn('turn-cancelled', { state: 'steered', placement: 'cancelled', userText: '不用了' })]);
-    expect(screen.getByTestId('placement-status').textContent).toBe('Cancelled · not sent to Paimon');
+    expect(screen.getByTestId('placement-status').textContent).toBe(`Cancelled · not sent to ${DEFAULT_LEAD_NAME}`);
     expect(screen.queryByText(/已插话/)).toBeNull();
     expect(screen.queryByTestId('message-fairy')).toBeNull();
   });
@@ -201,10 +202,10 @@ describe('regressions found in the preview', () => {
 
   it('gives a queued follow-up no Lead side, so the live reply keeps the moving Fairy', () => {
     setup([{ ...running, assistantText: '我先查一下' }, first]);
-    expect(screen.queryByText(/Paimon · 发送中/)).toBeNull();
+    expect(screen.queryByText(new RegExp(`${DEFAULT_LEAD_NAME} · 发送中`))).toBeNull();
     const marks = screen.getAllByTestId('message-fairy');
     expect(marks).toHaveLength(1);
-    expect(marks[0]!.getAttribute('aria-label')).toBe('Paimon is thinking');
+    expect(marks[0]!.getAttribute('aria-label')).toBe(`${DEFAULT_LEAD_NAME} is thinking`);
   });
 });
 

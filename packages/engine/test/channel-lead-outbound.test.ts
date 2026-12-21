@@ -10,7 +10,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import { getChannelCard, listEvents, openDb, type Db } from "@pi-lead-child/store";
 import { CHANNEL_REPLY_TARGET_PURPOSE, ChannelHub, ChannelRegistry, createSlackChannelAdapter, type ChannelHubOptions } from "../src/index.js";
 import { agentTaskResult, cardIdOf, FakeAgentTaskDispatcher, FakeSlack, scriptedSmartModel, type ScriptedSmartModel } from "../testing/index.js";
@@ -69,8 +69,8 @@ const messageEventOf = (cardId: number) => listEvents(db, { kind: MESSAGE_EVENT_
 const decisionsOf = (cardId: number) => listEvents(db, { kind: "channel.lead.decided" })
   .filter((event) => event.payload.cardId === cardId).map((event) => event.payload);
 const sentTexts = (channel: string) => slack.sent(channel).map((message) => message.text);
-const AUTO = ":robot_face: Paimon (Assistant) · auto-reply for ";
-const CONFIRMED = ":robot_face: Paimon (Assistant) · confirmed by ";
+const AUTO = `:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for `;
+const CONFIRMED = `:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · confirmed by `;
 
 describe("the external channel's outbound extension for Lead's replies", () => {
   it("sends Lead's reply from an event turn at once, with the auto-reply byline and a revoke window, without the reply check", async () => {
@@ -82,7 +82,7 @@ describe("the external channel's outbound extension for Lead's replies", () => {
       text: "已经分别发给 Nina 和 Lucas 了。", words: "assistant", by: "lead", forUser: false,
     });
     expect(sent).toMatchObject({ outcome: "auto_sent", card: { id: ivy.cardId, state: "auto_replied" } });
-    expect(sentTexts("D0IVYLIN")).toEqual([expect.stringMatching(/^:robot_face: Paimon \(Assistant\) · auto-reply for .+\n已经分别发给 Nina 和 Lucas 了。$/u)]);
+    expect(sentTexts("D0IVYLIN")).toEqual([expect.stringMatching(new RegExp(String.raw`^:robot_face: ${DEFAULT_LEAD_NAME} \(Assistant\) · auto-reply for .+\n已经分别发给 Nina 和 Lucas 了。$`, "u"))]);
     expect(getChannelCard(db, ivy.cardId)!.revokeUntil).not.toBeNull();
     // Lead 自己判断：不问请求 B，不打分。
     expect(model.count("channel_reply_check")).toBe(before);
@@ -111,7 +111,7 @@ describe("the external channel's outbound extension for Lead's replies", () => {
       text: "好的，我这就发。", words: "assistant", by: "lead for user via turn:t1", forUser: true,
     });
     expect(sent).toMatchObject({ outcome: "sent", card: { id: ivy.cardId, state: "replied" } });
-    expect(sentTexts("D0IVYLIN")).toEqual([expect.stringMatching(/^:robot_face: Paimon \(Assistant\) · confirmed by .+\n好的，我这就发。$/u)]);
+    expect(sentTexts("D0IVYLIN")).toEqual([expect.stringMatching(new RegExp(String.raw`^:robot_face: ${DEFAULT_LEAD_NAME} \(Assistant\) · confirmed by .+\n好的，我这就发。$`, "u"))]);
     expect(model.count("channel_reply_check")).toBe(before);
   });
 
@@ -120,7 +120,7 @@ describe("the external channel's outbound extension for Lead's replies", () => {
     const ivy = await receive(channels, slack.dm("U0IVYLIN", "按照下面映射关系，发相应的 slack 消息"));
     const card = await channels.act(ivy.cardId, "send_edited", { by: "lead", forUser: false, text: "发了。" });
     expect(card).toMatchObject({ state: "auto_replied" });
-    expect(sentTexts("D0IVYLIN")).toEqual([expect.stringMatching(/^:robot_face: Paimon \(Assistant\) · auto-reply for .+\n发了。$/u)]);
+    expect(sentTexts("D0IVYLIN")).toEqual([expect.stringMatching(new RegExp(String.raw`^:robot_face: ${DEFAULT_LEAD_NAME} \(Assistant\) · auto-reply for .+\n发了。$`, "u"))]);
   });
 
   it("signs what Lead sends to someone else in an event turn as an auto-reply, not as confirmed by the user", async () => {

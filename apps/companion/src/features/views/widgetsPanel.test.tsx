@@ -42,7 +42,7 @@ function setup(widgets: WidgetDto[]) {
   (runtime as unknown as { scopes: Set<string> }).scopes = new Set(['chat', 'tickets:view']);
   runtime.control.setState({
     phase: 'ready', connectionState: 'connected',
-    leadProfile: { name: 'Paimon', persona: '', interactionStyle: '', updatedAt: null, updatedBy: null },
+    leadProfile: { name: 'Juniper', persona: '', interactionStyle: '', updatedAt: null, updatedBy: null },
   } as never);
   return { runtime, client };
 }
@@ -59,14 +59,14 @@ describe('the views panel', () => {
     await screen.findByTestId('widget-5');
     expect(screen.getByTestId('widget-title-5').textContent).toBe('纳斯达克');
     expect(screen.getByTestId('surface-widget_5').textContent).toContain('18,532');
-    expect(screen.getByTestId('widget-meta-5').textContent).toBe(`Made by Paimon · updated ${widgetTimeText(AT)}`);
+    expect(screen.getByTestId('widget-meta-5').textContent).toBe(`Made by Juniper · updated ${widgetTimeText(AT)}`);
     expect(screen.getByTestId('widget-meta-3').textContent).toMatch(/^Made by you/);
     expect(screen.queryByTestId('views-tabs')).toBeNull();
   });
 
   it('tells the user how to get a widget when there is none', async () => {
     renderPanel([]);
-    expect((await screen.findByTestId('views-empty')).textContent).toContain('Tell Paimon what you want to watch all the time');
+    expect((await screen.findByTestId('views-empty')).textContent).toContain('Tell Juniper what you want to watch all the time');
     expect(screen.queryByTestId('views-tabs')).toBeNull();
   });
 
@@ -189,8 +189,8 @@ describe('the right-hand slot (P16.2)', () => {
 
 describe('the views text and order', () => {
   it('writes the short time, picks the shown view, and keeps other views in place when moving', () => {
-    expect(widgetMetaLine({ createdBy: 'user', updatedAt: AT }, 'Paimon', 'en')).toBe(`Made by you · updated ${widgetTimeText(AT)}`);
-    expect(widgetMetaLine({ createdBy: 'lead', updatedAt: AT }, 'Paimon', 'zh')).toBe(`Paimon 建的 · 更新于 ${widgetTimeText(AT)}`);
+    expect(widgetMetaLine({ createdBy: 'user', updatedAt: AT }, 'Juniper', 'en')).toBe(`Made by you · updated ${widgetTimeText(AT)}`);
+    expect(widgetMetaLine({ createdBy: 'lead', updatedAt: AT }, 'Juniper', 'zh')).toBe(`Juniper 建的 · 更新于 ${widgetTimeText(AT)}`);
     expect(widgetTimeText('nope')).toBe('');
     expect(currentView(['default', '投资'], '投资')).toBe('投资');
     expect(currentView(['default', '投资'], '没了')).toBe('default');

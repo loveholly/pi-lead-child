@@ -21,6 +21,7 @@ import {
 import { legacyTicketActions } from './legacyTicketActions';
 import type { TicketStoryEntry } from './ticketStory';
 import { resetRememberedSectionsForTesting } from './useRememberedSections';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -106,10 +107,10 @@ describe('the ticket detail skeleton', () => {
   it('labels where each block comes from', () => {
     const thread = renderThread(summary({ stage: 'active', status: 'active' }));
 
-    expect(within(thread).getByTestId('ticket-section-task').textContent).toContain('Written by Paimon');
+    expect(within(thread).getByTestId('ticket-section-task').textContent).toContain(`Written by ${DEFAULT_LEAD_NAME}`);
     // 折叠行展开时，出处写在标题行右边。
     fireEvent.click(within(thread).getByTestId('ticket-section-criteria-toggle'));
-    expect(within(thread).getByTestId('ticket-section-criteria-toggle').textContent).toContain('Written by Paimon');
+    expect(within(thread).getByTestId('ticket-section-criteria-toggle').textContent).toContain(`Written by ${DEFAULT_LEAD_NAME}`);
     openHistory(thread);
     expect(within(thread).getByTestId('ticket-section-info').textContent).toContain('System record');
     expect(within(thread).getByTestId('ticket-history-story').textContent).toContain('System record');
@@ -495,7 +496,7 @@ describe('the ticket detail in Chinese', () => {
 
     const task = within(thread).getByTestId('ticket-section-task').textContent;
     expect(task).toContain('任务说明');
-    expect(task).toContain('Paimon 写的');
+    expect(task).toContain(`${DEFAULT_LEAD_NAME} 写的`);
     expect(header('history')).toContain('经过与记录');
     expect(within(thread).getByTestId('ticket-section-relations').textContent).toContain('关联工单');
   });

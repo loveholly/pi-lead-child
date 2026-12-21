@@ -1709,7 +1709,7 @@ describe('agent logs', () => {
   });
 
   // Lead 的名字（设置 → 身份与风格，2026-10-22）：界面上处处要用，所以连上就取，不等设置页打开。
-  // 回归：第一版只把它放进了 core 的重取列表，首次连接走的是 hydrate，名字一直没取到，界面停在缺省的 Paimon。
+  // 回归：第一版只把它放进了 core 的重取列表，首次连接走的是 hydrate，名字一直没取到，界面停在缺省名 DEFAULT_LEAD_NAME。
   describe('the Lead profile', () => {
     const profile = (name: string) => ({ name, persona: '', interactionStyle: '', updatedAt: null, updatedBy: null });
 

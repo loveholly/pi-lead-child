@@ -8,7 +8,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Value } from "typebox/value";
-import { LEAD_INSTALL_CHANGED_KIND, LEAD_WAIT_SATISFIED_KIND, LeadActivityViewSchema } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, LEAD_INSTALL_CHANGED_KIND, LEAD_WAIT_SATISFIED_KIND, LeadActivityViewSchema } from "@pi-lead-child/protocol";
 import { FakeVendor, FAKE_STDIO_MCP } from "@pi-lead-child/connections/testing";
 import { fakeFetch, githubRepo, npmPackage, SKILL_MD } from "@pi-lead-child/engine/testing";
 import { createLoopbackBinding, listEvents, openDb, type Db } from "@pi-lead-child/store";
@@ -110,7 +110,7 @@ describe("Lead installs a remote MCP through the daemon", () => {
     // Lead 动态：Lead 加的，带「撤销」。
     const undo = { target: { type: "connection", id: "custom-1" }, action: "disconnect", label: "撤销" };
     await vi.waitFor(async () => expect((await card("connection:custom-1"))?.action).toEqual(undo));
-    expect((await card("connection:custom-1")).summary).toMatch(/^Paimon added the remote MCP .*It waits for you to authorize/);
+    expect((await card("connection:custom-1")).summary).toMatch(new RegExp(String.raw`^${DEFAULT_LEAD_NAME} added the remote MCP .*It waits for you to authorize`));
     const removed = await call("POST", "/v1/actions/connection/custom-1/disconnect", { input: {} });
     expect(removed.status).toBe(200);
     expect((await call("GET", "/v1/connections")).body.items.some((item: any) => item.key === "custom-1")).toBe(false);

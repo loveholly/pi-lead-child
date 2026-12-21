@@ -11,6 +11,7 @@ import { CompanionRuntimeProvider } from '../../state/CompanionStateProvider';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { buildTimelineView, parseMilestoneInput } from './timelineModel';
 import Workbench from './Workbench.web';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -60,7 +61,7 @@ describe('buildTimelineView', () => {
   it('lists today, tomorrow and each later day, with the kind of each date and who set it', () => {
     const view = buildTimelineView(timeline, now);
     expect(view.sections.map((section) => section.label)).toEqual(['Today · Thu 15', 'Tomorrow · Fri 16', 'Tue · 10/20']);
-    expect(view.sections[1]!.rows[0]).toMatchObject({ tag: { label: '提测' }, sub: 'Noted by Paimon' });
+    expect(view.sections[1]!.rows[0]).toMatchObject({ tag: { label: '提测' }, sub: `Noted by ${DEFAULT_LEAD_NAME}` });
   });
 
   it('writes the agenda in Chinese when the interface language is Chinese', () => {
@@ -72,7 +73,7 @@ describe('buildTimelineView', () => {
     ]);
     const handoff = view.sections[1]!.rows[0]!;
     expect(handoff).toMatchObject({
-      time: '18:00', tag: { label: '提测', tone: 'warning' }, title: '#72 review 状态投影', sub: 'Paimon 记下', risk: '工单还阻塞',
+      time: '18:00', tag: { label: '提测', tone: 'warning' }, title: '#72 review 状态投影', sub: `${DEFAULT_LEAD_NAME} 记下`, risk: '工单还阻塞',
     });
     // 提醒不显示内部编号；例行任务写触发的结果。
     expect(view.sections[0]!.rows.map((row) => [row.title, row.sub])).toEqual([

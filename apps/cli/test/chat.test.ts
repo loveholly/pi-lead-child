@@ -12,6 +12,7 @@ import type { GatewayEvent, HelloV2 } from "@pi-lead-child/protocol";
 import { chatOutboxPath } from "../src/chat-outbox-file.js";
 import { ChatInput, ChatRenderer, runChat } from "../src/chat.js";
 import { explainClientError } from "../src/gateway-client.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 // 代理返回 503 auth_unavailable，里面包着上游真正的认证失败（401）。
 // 上游的 403 "Request not allowed" 不算：那是到模型服务的路被拦了（2026-11-06），见 protocol 的 lead-failure。
@@ -87,7 +88,7 @@ describe("ChatRenderer", () => {
     r.chat.event(event("lead.message.delta", { delta: "工单 #12 卡住了，我先重试一次。" }, null));
     r.chat.event(event("lead.message.completed", { text: "工单 #12 卡住了，我先重试一次。" }, null));
     // 2026-10-15 用户决定（方案 A）：Lead 发起的一轮只标「Lead」，不写「Lead 主动」这类标签。
-    expect(r.text()).toContain("[Paimon]");
+    expect(r.text()).toContain(`[${DEFAULT_LEAD_NAME}]`);
     expect(r.text()).not.toContain("主动");
     expect(r.text()).toContain("工单 #12 卡住了，我先重试一次。");
     expect(r.prompts()).toBe(1);
@@ -106,7 +107,7 @@ describe("ChatRenderer", () => {
     const r = renderer();
     r.chat.event(event("lead.turn.started", { originKind: "system:heartbeat", mode: "started", commandId: null }, null));
     r.chat.event(event("notice.created", { severity: "error", message: LIVE_AUTH }, null));
-    expect(r.text()).toContain("[error] Paimon 的模型账号认证失败；系统没法自己恢复，请检查 Paimon 的模型账号。");
+    expect(r.text()).toContain(`[error] ${DEFAULT_LEAD_NAME} 的模型账号认证失败；系统没法自己恢复，请检查 ${DEFAULT_LEAD_NAME} 的模型账号。`);
     expect(r.text()).toContain("技术详情：503:");
     expect(r.text()).not.toMatch(/请重试|自动再试/);
   });
@@ -118,8 +119,8 @@ describe("ChatRenderer", () => {
     r.chat.event(event("notice.created", { severity: "error", message: "503 Service Unavailable" }, null, { turnId: "turn_sys" }));
     r.chat.event(event("lead.turn.started", { originKind: "paired:cli", mode: "started", commandId: "cmd-1" }, null, { turnId: "turn_user" }));
     r.chat.event(event("notice.created", { severity: "error", message: "503 Service Unavailable" }, null, { turnId: "turn_user" }));
-    expect(r.text()).toContain("[error] Paimon 的模型服务暂时连不上；系统会自动再试，你不需要操作。");
-    expect(r.text()).toContain("[error] Paimon 的模型服务暂时连不上，这条消息没有得到回答；系统不会自动重发，你可以再发一次。");
+    expect(r.text()).toContain(`[error] ${DEFAULT_LEAD_NAME} 的模型服务暂时连不上；系统会自动再试，你不需要操作。`);
+    expect(r.text()).toContain(`[error] ${DEFAULT_LEAD_NAME} 的模型服务暂时连不上，这条消息没有得到回答；系统不会自动重发，你可以再发一次。`);
   });
 
   it("says a turn is waiting for its one automatic retry, not that it failed", () => {
@@ -197,7 +198,7 @@ describe("ChatRenderer", () => {
     const r = renderer();
     // 旧版 daemon 写的那句也按认证失败说，不再叫你重试。
     r.chat.event(event("notice.created", { severity: "error", message: "Lead 模型连接认证失败，请重试。" }));
-    expect(r.text()).toContain("[error] Paimon 的模型账号认证失败，这条消息没有得到回答；请先检查 Paimon 的模型账号，再发一次。");
+    expect(r.text()).toContain(`[error] ${DEFAULT_LEAD_NAME} 的模型账号认证失败，这条消息没有得到回答；请先检查 ${DEFAULT_LEAD_NAME} 的模型账号，再发一次。`);
     expect(r.text()).not.toContain("请重试");
     expect(r.prompts()).toBe(1);
   });
@@ -209,7 +210,7 @@ describe("ChatRenderer", () => {
       binding: { id: 9, kind: "cli", name: "plc", scopes: ["chat"] },
       daemon: { model: "stub/model", sessionId: "s1", busy: true },
     }, "http://127.0.0.1:47130");
-    expect(r.text()).toContain("Paimon ready (model=stub/model, session=s1，正在处理其他请求)");
+    expect(r.text()).toContain(`${DEFAULT_LEAD_NAME} ready (model=stub/model, session=s1，正在处理其他请求)`);
     expect(r.text()).toContain("网关: http://127.0.0.1:47130");
   });
 });
@@ -371,7 +372,7 @@ describe("runChat", () => {
     fake.handlers().onStateChange?.("connected");
     fake.handlers().onHello?.(hello);
     await vi.waitFor(() => expect(fake.sent).toEqual(["断线时打的字"]));
-    expect(text()).toContain("Paimon ready");
+    expect(text()).toContain(`${DEFAULT_LEAD_NAME} ready`);
     io.input.write("/quit\n");
     await done;
   });
@@ -381,7 +382,7 @@ describe("runChat", () => {
     const fake = fakeChatClient(greetedAtOnce, { outboxPath: path });
     const { io, text } = chatIo();
     const done = runChat(fake.client, { bindingId: 9, gatewayUrl: async () => GATEWAY_URL, io, outboxPath: path });
-    await vi.waitFor(() => expect(text()).toContain("Paimon ready"));
+    await vi.waitFor(() => expect(text()).toContain(`${DEFAULT_LEAD_NAME} ready`));
     io.input.write("第一句\n");
     await vi.waitFor(() => expect(fake.sent).toEqual(["第一句"]));
     fake.handlers().onStateChange?.("reconnecting");
@@ -449,7 +450,7 @@ describe("runChat with the outbox", () => {
     const before = fakeChatClient(greetedAtOnce, { outboxPath: path, hang: true });
     const first = chatIo();
     const firstRun = runChat(before.client, { bindingId: 9, gatewayUrl: async () => GATEWAY_URL, io: first.io, outboxPath: path });
-    await vi.waitFor(() => expect(first.text()).toContain("Paimon ready"));
+    await vi.waitFor(() => expect(first.text()).toContain(`${DEFAULT_LEAD_NAME} ready`));
     first.io.input.write("发到一半\n");
     await vi.waitFor(() => expect(before.commands).toHaveLength(1));
     first.io.input.write("/quit\n");
@@ -472,7 +473,7 @@ describe("runChat with the outbox", () => {
     const fake = fakeChatClient(greetedAtOnce, { outboxPath: path, refuse: 1 });
     const { io, text } = chatIo();
     const done = runChat(fake.client, { bindingId: 9, gatewayUrl: async () => GATEWAY_URL, io, outboxPath: path });
-    await vi.waitFor(() => expect(text()).toContain("Paimon ready"));
+    await vi.waitFor(() => expect(text()).toContain(`${DEFAULT_LEAD_NAME} ready`));
     io.input.write("你好\n");
     await vi.waitFor(() => expect(text()).toContain("（发送失败：binding lacks the chat scope；输入 /retry 重试，/drop 删除）"));
     expect(storedOutbox(path)).toMatchObject([{ message: "你好", state: "failed" }]);
@@ -491,7 +492,7 @@ describe("runChat with the outbox", () => {
     const fake = fakeChatClient(greetedAtOnce, { outboxPath: path, refuse: 1 });
     const { io, text } = chatIo();
     const done = runChat(fake.client, { bindingId: 9, gatewayUrl: async () => GATEWAY_URL, io, outboxPath: path });
-    await vi.waitFor(() => expect(text()).toContain("Paimon ready"));
+    await vi.waitFor(() => expect(text()).toContain(`${DEFAULT_LEAD_NAME} ready`));
     io.input.write("你好\n");
     await vi.waitFor(() => expect(text()).toContain("发送失败"));
     io.input.write("/drop\n");

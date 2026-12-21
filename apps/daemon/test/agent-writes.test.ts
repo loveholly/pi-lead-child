@@ -10,6 +10,7 @@ import { tempDir } from "@pi-lead-child/core/testing";
 import { ConnectionHub, Vault } from "@pi-lead-child/connections";
 import { FAKE_GH_TOKEN, FakeGithub } from "@pi-lead-child/connections/testing";
 import {
+  DEFAULT_LEAD_NAME,
   computeRunGrant, DEFAULT_INTENT_GRANT_BOUNDS, OWNER_ACTION_ON_BEHALF_NOTIFICATION_KIND,
 } from "@pi-lead-child/protocol";
 import {
@@ -80,7 +81,7 @@ describe("recording a sub-agent's writes in the action layer", () => {
       entityKey: `run:${runId}`,
       payload: {
         action: "connection.agent_write",
-        summary: "Paimon 派的子 agent 代你在 Acme/x#101 上提交了 review（COMMENT）",
+        summary: `${DEFAULT_LEAD_NAME} 派的子 agent 代你在 Acme/x#101 上提交了 review（COMMENT）`,
         credential: { bindingId: 0, kind: "agent" },
         source: { client: "agent" },
         delivery: "push",
@@ -90,7 +91,7 @@ describe("recording a sub-agent's writes in the action layer", () => {
     });
     const [notification] = listNotifications(db, { state: ["pending"] });
     expect(notification).toMatchObject({ kind: OWNER_ACTION_ON_BEHALF_NOTIFICATION_KIND, urgency: "immediate" });
-    expect(notification!.body).toContain("Paimon 派的子 agent 按工单");
+    expect(notification!.body).toContain(`${DEFAULT_LEAD_NAME} 派的子 agent 按工单`);
     expect(notification!.body).toContain("链接：https://github.com/Acme/x/pull/101");
   });
 
@@ -103,7 +104,7 @@ describe("recording a sub-agent's writes in the action layer", () => {
     // 连接中心给的那句（description.summary）也按写入时的语言写。
     expect(performed!.payload).toMatchObject({
       target: { label: `Run #${runId} (Ticket #${itemId} "slack 代码 review：王小明 的请求")` },
-      summary: "A sub-agent that Paimon sent did this for you: Submitted a review (COMMENT) on Acme/x#101",
+      summary: `A sub-agent that ${DEFAULT_LEAD_NAME} sent did this for you: Submitted a review (COMMENT) on Acme/x#101`,
     });
     const [notification] = listNotifications(db, { state: ["pending"] });
     expect(notification!.body).toContain("Link: https://github.com/Acme/x/pull/101");

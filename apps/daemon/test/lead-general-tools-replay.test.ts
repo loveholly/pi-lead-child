@@ -18,7 +18,7 @@ import { tempDir } from "@pi-lead-child/core/testing";
 import { createIsolatedLookupSession, createLeadTools, type LookupSession, type LookupSessionFactory } from "@pi-lead-child/lead";
 import { withCallObserver } from "@pi-lead-child/engine";
 import { cardIdOf, FakeSlack, scriptedSmartModel } from "@pi-lead-child/engine/testing";
-import { MESSAGE_EVENT_KIND, UI_ACTION_PERFORMED_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, MESSAGE_EVENT_KIND, UI_ACTION_PERFORMED_KIND } from "@pi-lead-child/protocol";
 import { createLoopbackBinding, getChannelCard, listEvents, openDb, recordDecisionModelCall, type Db } from "@pi-lead-child/store";
 import { startDaemon } from "../src/server.js";
 import { fakePiLead, type FakeCall, type FakeReply } from "./fake-pi-session.js";
@@ -154,7 +154,7 @@ const conversationIn = (text: string, event: number) => new RegExp(`reply_to_sou
 // 系统替用户发出去的话（不算「正在处理」那一句）。
 const replies = (slack: FakeSlack, channel: string) =>
   slack.sent(channel).map((message) => message.text).filter((text) => !/ is (checking|reviewing|looking into this|investigating|working on this)…$/u.test(text));
-const AUTO = ":robot_face: Paimon (Assistant) · auto-reply for 我\n";
+const AUTO = `:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我\n`;
 
 describe("Lead handles external messages with the general tools (unified-message-events 05)", () => {
   // 回归（10-26 Ivy）：以前事件轮里 Lead 只能回「你说『发』，我就代你发」；发给别人的话还带着「confirmed by 用户」的署名，

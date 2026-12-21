@@ -10,6 +10,7 @@ import {
   originMayDecide, pairedBindingOrigin, USER_ITEM_ACTION_IDS,
   validateEventEnvelope, type BindingOrigin,
 } from "../src/index.ts";
+import { DEFAULT_LEAD_NAME } from "../src/lead-profile.ts";
 
 const EVENT_ID = "0199f1a2-3b4c-7d5e-8f60-718293a4b5c6";
 
@@ -200,7 +201,7 @@ describe("an owner action Lead did for the user", () => {
       source: { client: "lead", fromThisMachine: true },
       locale: "zh",
     });
-    expect(text.body).toContain("Paimon 在对话里代你做的");
+    expect(text.body).toContain(`${DEFAULT_LEAD_NAME} 在对话里代你做的`);
     expect(text.body).toContain("点「撤销」：撤销这次操作，不作废凭证");
     expect(text.body).toContain("「设置 → 已配对设备」");
     expect(text.body).not.toContain("不是我");
@@ -225,7 +226,7 @@ describe("an owner action Lead did for the user", () => {
     expect(text.body).not.toContain("不是我");
   });
 
-  // 2026-10-22：称呼 Lead 用用户起的名字（设置 → 身份与风格），不写死 Lead 或 Paimon。
+  // 2026-10-22：称呼 Lead 用用户起的名字（设置 → 身份与风格），不写死 Lead 或缺省名。
   it("calls Lead by the name the user gave it", async () => {
     const { ownerActionAlertText, ownerActionClientLabel, ownerActionLabel } = await import("../src/owner-actions.ts");
     const text = ownerActionAlertText({
@@ -237,11 +238,11 @@ describe("an owner action Lead did for the user", () => {
     });
     expect(text.body).toContain("Jarvis 在对话里代你做的");
     expect(text.body).toContain("Jarvis 理解错了？");
-    expect(text.body).not.toMatch(/Lead|Paimon/);
+    expect(text.body).not.toMatch(new RegExp(String.raw`Lead|${DEFAULT_LEAD_NAME}`));
     expect(ownerActionClientLabel("lead", "Jarvis", "zh")).toBe("Jarvis 在对话里代你做");
     expect(ownerActionClientLabel("agent", "Jarvis", "zh")).toBe("Jarvis 派的子 agent 按权限清单做");
     expect(ownerActionLabel("lead.trust", "zh", "Jarvis")).toBe("改 Jarvis 的授权");
-    expect(ownerActionLabel("lead.trust", "zh")).toBe("改 Paimon 的授权");
+    expect(ownerActionLabel("lead.trust", "zh")).toBe(`改 ${DEFAULT_LEAD_NAME} 的授权`);
     expect(ownerActionLabel("lead.trust", "en", "Jarvis")).toBe("Change the authority of Jarvis");
   });
 

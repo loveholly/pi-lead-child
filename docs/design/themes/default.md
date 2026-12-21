@@ -363,7 +363,7 @@ M-7 到 M-10 是循环的节奏，是组件自己的规格，不受上面四档�
 「Slack 署名」是同一张卡里的下一段，上面一条 `border-soft` 分隔线：
 
 - 左边是输入框，写 Slack 的 emoji 短代码（`:robot_face:`，不写冒号也行），右边是 Slack 里的样子（手机上在输入框下面）。输入时预览跟着变，停顿 300 毫秒后查一次。
-- 预览照 Slack 的上下文行：16 的 emoji，后面是署名文字（12、`text-secondary`），例如「Paimon (Assistant) · auto-reply for Leo」。没写 emoji 时只有文字。工作区的自定义 emoji 显示它的图，动图会动。查不到图时照 Slack 的样子显示短代码原文，下面一行说明为什么（没有这个自定义 emoji，或者 Slack 应用没有 emoji:read 权限）。写法不对时说明用 `danger-dark`。
+- 预览照 Slack 的上下文行：16 的 emoji，后面是署名文字（12、`text-secondary`），例如「Juniper (Assistant) · auto-reply for Leo」。没写 emoji 时只有文字。工作区的自定义 emoji 显示它的图，动图会动。查不到图时照 Slack 的样子显示短代码原文，下面一行说明为什么（没有这个自定义 emoji，或者 Slack 应用没有 emoji:read 权限）。写法不对时说明用 `danger-dark`。
 - 按钮：「保存」（主按钮）；设置页的值和缺省值不同时多一个文字按钮「恢复缺省」。
 
 ### 11.19 设置页的「Lead 忙时你发的消息」卡

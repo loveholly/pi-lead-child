@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { Value } from "typebox/value";
 import {
+  DEFAULT_LEAD_NAME,
   CORE_MEMORY_CHANGED_KIND, LeadActivityViewSchema, MEMORY_FACT_CHANGED_KIND, MemoryPreferencesResponseSchema, UiActionRunResponseSchema,
 } from "@pi-lead-child/protocol";
 import type { NotesMemory } from "@pi-lead-child/engine";
@@ -112,7 +113,7 @@ describe("memory facts through the daemon", () => {
     const card = activity.body.cards.find((candidate: any) => candidate.entityKey === `memory_fact:${fact.id}`);
     expect(card).toMatchObject({
       state: "seen", action: button,
-      summary: "Paimon 让一条记忆失效：「住址 用户住在杭州」（来自「住址」）。以后召回不到它。依据：用户 10-29 说搬到上海了。",
+      summary: `${DEFAULT_LEAD_NAME} 让一条记忆失效：「住址 用户住在杭州」（来自「住址」）。以后召回不到它。依据：用户 10-29 说搬到上海了。`,
     });
 
     const restored = await call("POST", `/v1/actions/${button.target.type}/${button.target.id}/${button.action}`, { input: {} });
@@ -153,7 +154,7 @@ describe("core memory through the daemon", () => {
     const card = activity.body.cards.find((candidate: any) => candidate.entityKey === `core_memory:${id}`);
     expect(card).toMatchObject({
       kind: "digest", state: "seen", count: 1, action: undoButton,
-      summary: "Paimon 改了常驻偏好「沟通偏好」：原来「先给结论，再给细节」，现在「只给结论，最多三句」。依据：用户 10-29 说「再短一点」。",
+      summary: `${DEFAULT_LEAD_NAME} 改了常驻偏好「沟通偏好」：原来「先给结论，再给细节」，现在「只给结论，最多三句」。依据：用户 10-29 说「再短一点」。`,
     });
 
     // 用户在卡上点「撤销」：和卡上的按钮一样调操作入口。
@@ -164,7 +165,7 @@ describe("core memory through the daemon", () => {
     await vi.waitFor(() => expect(cardPushes().at(-1)).toMatchObject({ key: card.key, count: 2 }));
     expect(cardPushes().at(-1).action).toBeUndefined();
     const after = (await call("GET", "/v1/lead/activity?include=events")).body.cards.find((candidate: any) => candidate.key === card.key);
-    expect(after).toMatchObject({ summary: "你撤销了 Paimon 对常驻偏好「沟通偏好」的修改：恢复成「先给结论，再给细节」。", count: 2 });
+    expect(after).toMatchObject({ summary: `你撤销了 ${DEFAULT_LEAD_NAME} 对常驻偏好「沟通偏好」的修改：恢复成「先给结论，再给细节」。`, count: 2 });
     expect(after.action).toBeUndefined();
     expect(after.entityVersion).toBeGreaterThan(card.entityVersion);
     expect(await call("POST", "/v1/actions/core_memory_change/1/undo", { input: {} })).toMatchObject({ status: 409 });

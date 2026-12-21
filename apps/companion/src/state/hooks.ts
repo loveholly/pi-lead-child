@@ -318,7 +318,7 @@ export function useDesignPreferences() {
   return { designPreferences, resource };
 }
 
-/** 界面上称呼 Lead 用的名字。还没取到时用本机记下的，再没有就是缺省的 Paimon（leadName.ts）。 */
+/** 界面上称呼 Lead 用的名字。还没取到时用本机记下的，再没有就是缺省名 DEFAULT_LEAD_NAME（leadName.ts）。 */
 export function useLeadName(): string {
   return useControlPlaneStore((state) => state.leadProfile?.name) ?? leadNameNow();
 }

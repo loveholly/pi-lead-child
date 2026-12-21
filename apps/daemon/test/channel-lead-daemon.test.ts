@@ -15,6 +15,7 @@ import { FAKE_GH_TOKEN, FakeGithub } from "@pi-lead-child/connections/testing";
 import { createLoopbackBinding, getChannelCard, getItem, listEvents, openDb, recordDecisionModelCall, type Db } from "@pi-lead-child/store";
 import { startDaemon } from "../src/server.js";
 import { fakePiLead } from "./fake-pi-session.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 // 子 agent 的假模型只放在进程内的 pi 会话里。代码评审和 approve 按核查员选 runtime（工单 #773），缺省是 Claude Code：
 // 把核查员定成 pi，评审才会用到这里的假模型，不去起真的 Claude Code。
@@ -145,7 +146,7 @@ describe("a channel request through Lead in the daemon (landing plan B)", () => 
     await vi.waitFor(() => expect(getChannelCard(db, cardId)!.state).toBe("auto_replied"), { timeout: 20_000 });
     expect(gh.submitted("acme", "widgets", 12)).toMatchObject([{ state: "COMMENTED" }]);
     expect(slack.sent().map((message) => [message.text, message.edits])).toEqual([
-      [":robot_face: Paimon (Assistant) · auto-reply for 我\n已在 PR 留了 1 条评论。", 1],
+      [`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我\n已在 PR 留了 1 条评论。`, 1],
     ]);
     expect(listEvents(db, { kind: "channel.task.finished" })).toMatchObject([{
       payload: { cardId, runId: dispatched.runId, status: "finished", decision: "auto_send", actions: 1 },

@@ -60,6 +60,7 @@ import {
   type Db,
 } from "@pi-lead-child/store";
 import {
+  DEFAULT_LEAD_NAME,
   capabilityProfileFor, checkGrantCall, grantRuleCoversTool, grantRuleToolHint, type ConnectionCapabilityProfile,
   LOCAL_REPO_CONNECTION,
   DEFAULT_CONNECTION_SETTINGS,
@@ -456,7 +457,7 @@ export class ConnectionHub {
     this.#localDeniedRoots = options.localDeniedRoots ?? [];
     this.#capabilityProfiles = options.capabilityProfiles ?? this.#loadCapabilityProfiles();
     this.#localRepoLimits = options.localRepoLimits ?? {};
-    this.#clientName = options.clientName ?? "Paimon (pi-lead-child)";
+    this.#clientName = options.clientName ?? `${DEFAULT_LEAD_NAME} (pi-lead-child)`;
     this.#localMcpDir = options.localMcpDir ?? null;
     this.#findExecutable = options.findExecutable ?? ((name) => findLocalExecutable(name));
     this.#localCommand = options.localCommand ?? null;

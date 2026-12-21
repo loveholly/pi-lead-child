@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderWithRuntime } from '../../../test/connections';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { RuntimesSection } from './RuntimesSection';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/settings/runtimes', Slot: () => null, Stack: () => null }));
@@ -74,6 +75,6 @@ describe('the runtimes section', () => {
     const { runtime } = runtimesRuntime(ALL_OFF, ALL_OFF);
     renderWithRuntime(<RuntimesSection />, runtime);
     expect(screen.getByTestId('runtimes-reviewer').textContent)
-      .toBe('All runtimes are stopped, so automatic reviews cannot start. You must accept the tickets that you gave to Paimon to accept.');
+      .toBe(`All runtimes are stopped, so automatic reviews cannot start. You must accept the tickets that you gave to ${DEFAULT_LEAD_NAME} to accept.`);
   });
 });

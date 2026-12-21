@@ -1,5 +1,7 @@
 // Lead 的名字、人格和互动风格（设置页「Lead → 身份与风格」，2026-10-22）的线上契约。
-// - 名字：界面和系统给用户看的文字里，凡是称呼 Lead 的地方都用它（以前写死成 Lead 或 Paimon）。缺省 Paimon。
+// - 名字：界面和系统给用户看的文字里，凡是称呼 Lead 的地方都用它（以前写死成 Lead 或缺省名）。
+//   缺省名只在下面的 DEFAULT_LEAD_NAME 一处定义（工单 #813）：产品代码引用它，测试和文档用编造的名字。
+//   packages/protocol/test/default-lead-name-single-source.test.ts 检查它的值不在仓库别处出现。
 // - 人格：Lead 是什么性格、说话什么腔调。互动风格：用户希望 Lead 怎样和自己互动（长短、主动程度、称呼……）。
 //   两段都是用户写的自由文字，进 Lead 的系统提示词。它们只管语气和方式，改不了纪律、权限和安全规则（lead 的 identity.ts）。
 // - 存在 plc.db 的 kv（lead.profile）。读用 tickets:view，改用 tickets:create。Lead 的 update_lead_profile 工具和设置页

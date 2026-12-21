@@ -21,6 +21,7 @@ import {
   databaseSchemaVersion, HINDSIGHT_LABEL, LAUNCHD_LABEL, LIVE_PATH_COLUMNS, replaceDirPath, runDesktopInstall,
   type DataDirMigrationStep, type DesktopInstallDeps, type DesktopInstallEvent,
 } from "@pi-lead-child/supervisor";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 import { LATEST_SCHEMA_VERSION } from "@pi-lead-child/store";
 
 const OLD_SUPERVISOR = "com.pi-lead-child.supervisor";
@@ -140,7 +141,7 @@ async function main(): Promise<void> {
   }
   // App 第一次打开时放进新目录的东西：shell/ 和解好的运行包。
   mkdirSync(join(newDir, "shell"), { recursive: true });
-  writeFileSync(join(newDir, "shell", "lead-name.json"), "{\"name\":\"Paimon\"}\n");
+  writeFileSync(join(newDir, "shell", "lead-name.json"), `${JSON.stringify({ name: DEFAULT_LEAD_NAME })}\n`);
   fakeRelease(installRoot, "1.3.0");
   if (!existsSync(root)) symlinkSync(join("versions", "1.3.0"), root);
 

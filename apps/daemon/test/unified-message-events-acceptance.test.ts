@@ -16,6 +16,7 @@ import { createIsolatedLookupSession, createLeadToolset, type LookupSession, typ
 import { runUiAction, withCallObserver, type SmartTextComplete } from "@pi-lead-child/engine";
 import { cardIdOf, FakeSlack, scriptedSmartModel } from "@pi-lead-child/engine/testing";
 import {
+  DEFAULT_LEAD_NAME,
   channelRuleChangeNotice, LEAD_QUEUE_OPT_IN, LEAD_QUEUE_RESOURCE, MESSAGE_EVENT_KIND, type LeadQueue,
 } from "@pi-lead-child/protocol";
 import {
@@ -211,7 +212,7 @@ const handlingNotices = (cardId: number) => outbound().filter((event) => event.p
 // 系统替用户发出去的话（不算「正在处理」那一句）。
 const replies = (slack: FakeSlack, channel: string) =>
   slack.sent(channel).map((message) => message.text).filter((text) => !/ is (checking|reviewing|looking into this|investigating|working on this)…$/u.test(text));
-const AUTO = ":robot_face: Paimon (Assistant) · auto-reply for 我\n";
+const AUTO = `:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我\n`;
 // 10-26 起草器写的模板句（spec Problem Statement）。草稿只由 Lead 写以后，卡上不该再出现它们。
 const TEMPLATES = ["收到，谢谢！", "收到，我晚点详细回复你。"];
 const parsed = (result: { content: Array<{ text: string }>; isError?: boolean }) => ({ isError: result.isError === true, ...JSON.parse(result.content[0]!.text) });

@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { designPreferencesFields, LEAD_INSTALL_CHANGED_KIND, UI_ACTION_PERFORMED_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, designPreferencesFields, LEAD_INSTALL_CHANGED_KIND, UI_ACTION_PERFORMED_KIND } from "@pi-lead-child/protocol";
 import {
   addLeadFollowUp, completeTurn, createLoopbackBinding, createTurn, getDesignPreferences, getEvent, listEvents, openDb, writeDesignPreferences,
   type Binding, type Db,
@@ -83,7 +83,7 @@ describe("in the user's own turn", () => {
     });
     // 给用户看的话按用户选的界面语言写（缺省英文）。
     expect(event!.payload.summary).toBe(
-      'Paimon added the remote MCP "mcp.example.com" (https://mcp.example.com/data/mcp/query). It waits for you to authorize mcp.example.com. Reason: 用户要接 Data Query.',
+      `${DEFAULT_LEAD_NAME} added the remote MCP "mcp.example.com" (https://mcp.example.com/data/mcp/query). It waits for you to authorize mcp.example.com. Reason: 用户要接 Data Query.`,
     );
     // 卡在网关里算按钮（没有服务，按账本那一行算）：Lead 加的、还能撤销，带「撤销」。
     expect(leadActivityCardAction(db, event!)).toEqual({ target: { type: "connection", id: "custom-1" }, action: "disconnect", label: "撤销" });
@@ -121,7 +121,7 @@ describe("in the user's own turn", () => {
     expect(existsSync(join(skillsDir, "pdf-tools", "SKILL.md"))).toBe(true);
     const [event] = installEvents();
     expect(event!.payload).toMatchObject({ kind: "skill", action: "installed", target: { type: "skill", id: "pdf-tools" }, source: "acme/skills@1a2b3c4" });
-    expect(event!.payload.summary).toBe("Paimon 装了 skill「pdf-tools」（acme/skills@1a2b3c4）。依据：用户要装 pdf-tools。");
+    expect(event!.payload.summary).toBe(`${DEFAULT_LEAD_NAME} 装了 skill「pdf-tools」（acme/skills@1a2b3c4）。依据：用户要装 pdf-tools。`);
     expect(leadActivityCardAction(db, event!)).toEqual({ target: { type: "skill", id: "pdf-tools" }, action: "uninstall", label: "撤销" });
 
     // 卡上的按钮：skill.uninstall，和 Lead 调的是同一个操作。

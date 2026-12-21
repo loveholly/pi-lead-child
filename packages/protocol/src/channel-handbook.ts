@@ -390,7 +390,7 @@ export function situationIntent(situation: Pick<HandbookSituation, "id" | "abili
 
 // ── 文案 ─────────────────────────────────────────────────────────────────────────────
 
-/** 把文案里的 {lead} 换成助手的名字（「身份与风格」里的，缺省 Paimon）。 */
+/** 把文案里的 {lead} 换成助手的名字（「身份与风格」里的，缺省是 DEFAULT_LEAD_NAME）。 */
 export function handbookText(text: string, leadName: string): string {
   return text.replaceAll("{lead}", leadName);
 }

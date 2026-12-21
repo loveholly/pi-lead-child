@@ -1,4 +1,4 @@
-// 披露署名（spec D8；用户 2026-10-21：英文写；2026-10-22 起助手名缺省跟 Lead 的名字（Paimon），样式像 Slack 的小号灰字）：署名的文字，和 Slack 适配器
+// 披露署名（spec D8；用户 2026-10-21：英文写；2026-10-22 起助手名缺省跟 Lead 的名字（缺省是 DEFAULT_LEAD_NAME），样式像 Slack 的小号灰字）：署名的文字，和 Slack 适配器
 // 把署名排成 context block、正文切成 section 的规则（转义、3000 字一段、50 个 block 以内）。
 import { describe, expect, it } from "vitest";
 import {
@@ -6,23 +6,24 @@ import {
   createSlackChannelAdapter, SLACK_MESSAGE_BLOCKS_MAX, SLACK_TEXT_OBJECT_MAX, slackDisclosureBlocks, slackEmojiCode, slackMessageText,
 } from "../src/index.js";
 import { FakeSlack } from "../testing/index.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 describe("the disclosure bylines", () => {
   it("names the assistant on every line and keeps the body apart", () => {
-    expect(handlingNotice("Paimon", "reviewing")).toEqual({
-      text: "Paimon (Assistant) is reviewing…", parts: { byline: "Paimon (Assistant) is reviewing…", body: null },
+    expect(handlingNotice(DEFAULT_LEAD_NAME, "reviewing")).toEqual({
+      text: `${DEFAULT_LEAD_NAME} (Assistant) is reviewing…`, parts: { byline: `${DEFAULT_LEAD_NAME} (Assistant) is reviewing…`, body: null },
     });
-    expect(handlingNotice("Paimon", "looking_into").text).toBe("Paimon (Assistant) is looking into this…");
-    expect(autoReplyDisclosure("Paimon", "Leo", "查到了。")).toEqual({
-      text: "Paimon (Assistant) · auto-reply for Leo\n查到了。",
-      parts: { byline: "Paimon (Assistant) · auto-reply for Leo", body: "查到了。" },
+    expect(handlingNotice(DEFAULT_LEAD_NAME, "looking_into").text).toBe(`${DEFAULT_LEAD_NAME} (Assistant) is looking into this…`);
+    expect(autoReplyDisclosure(DEFAULT_LEAD_NAME, "Leo", "查到了。")).toEqual({
+      text: `${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for Leo\n查到了。`,
+      parts: { byline: `${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for Leo`, body: "查到了。" },
     });
-    expect(confirmedDraftDisclosure("Paimon", "Leo", "查到了。").text).toBe("Paimon (Assistant) · confirmed by Leo\n查到了。");
+    expect(confirmedDraftDisclosure(DEFAULT_LEAD_NAME, "Leo", "查到了。").text).toBe(`${DEFAULT_LEAD_NAME} (Assistant) · confirmed by Leo\n查到了。`);
   });
 
-  it("falls back to Paimon and to the playbook's word", () => {
-    expect(disclosureAssistantName(null)).toBe("Paimon");
-    expect(disclosureAssistantName("   ")).toBe("Paimon");
+  it(`falls back to ${DEFAULT_LEAD_NAME} and to the playbook's word`, () => {
+    expect(disclosureAssistantName(null)).toBe(DEFAULT_LEAD_NAME);
+    expect(disclosureAssistantName("   ")).toBe(DEFAULT_LEAD_NAME);
     expect(disclosureAssistantName(" Nova\n Bot ")).toBe("Nova Bot");
     expect(disclosureAssistantName("x".repeat(80))).toHaveLength(40);
     expect(defaultHandlingVerb("review")).toBe("reviewing");
@@ -37,19 +38,19 @@ describe("the Slack mark before the assistant's name", () => {
     expect(createSlackChannelAdapter({ api, assistantEmoji: ":sparkles:" }).disclosureMark).toBe(":sparkles:");
     expect(createSlackChannelAdapter({ api, assistantEmoji: "" }).disclosureMark).toBeNull();
     expect(slackEmojiCode(" :robot_face: ")).toBe(":robot_face:");
-    for (const bad of ["fairy_zz", ":Paimon:", ":two words:", "<!channel>", ":x: <!here>", "::"]) expect(slackEmojiCode(bad)).toBeNull();
+    for (const bad of ["fairy_zz", ":Juniper:", ":two words:", "<!channel>", ":x: <!here>", "::"]) expect(slackEmojiCode(bad)).toBeNull();
   });
 });
 
 describe("Slack blocks for a disclosed message", () => {
   it("puts the byline in a context block, escaped, and the body in a section", () => {
-    expect(slackDisclosureBlocks({ byline: "Paimon (Assistant) · confirmed by <!channel> & Co", body: "看 <https://x.test|这里>" })).toEqual([
-      { type: "context", elements: [{ type: "mrkdwn", text: "Paimon (Assistant) · confirmed by &lt;!channel&gt; &amp; Co" }] },
+    expect(slackDisclosureBlocks({ byline: `${DEFAULT_LEAD_NAME} (Assistant) · confirmed by <!channel> & Co`, body: "看 <https://x.test|这里>" })).toEqual([
+      { type: "context", elements: [{ type: "mrkdwn", text: `${DEFAULT_LEAD_NAME} (Assistant) · confirmed by &lt;!channel&gt; &amp; Co` }] },
       // 正文照旧当 mrkdwn：和以前只发 text 时一样，链接照样能点。
       { type: "section", text: { type: "mrkdwn", text: "看 <https://x.test|这里>" } },
     ]);
-    expect(slackDisclosureBlocks({ byline: "Paimon (Assistant) is checking…", body: null })).toEqual([
-      { type: "context", elements: [{ type: "mrkdwn", text: "Paimon (Assistant) is checking…" }] },
+    expect(slackDisclosureBlocks({ byline: `${DEFAULT_LEAD_NAME} (Assistant) is checking…`, body: null })).toEqual([
+      { type: "context", elements: [{ type: "mrkdwn", text: `${DEFAULT_LEAD_NAME} (Assistant) is checking…` }] },
     ]);
   });
 

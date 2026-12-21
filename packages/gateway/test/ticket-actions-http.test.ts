@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Value } from "typebox/value";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { TicketActionsResponseSchema, TicketActionRunResponseSchema } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, TicketActionsResponseSchema, TicketActionRunResponseSchema } from "@pi-lead-child/protocol";
 import {
   createItem, createLoopbackBinding, createPairing, createTurn, getBinding, getItem, listActivities, openDb, transition, type Db,
 } from "@pi-lead-child/store";
@@ -202,7 +202,7 @@ describe("the ticket action routes", () => {
       expect(getItem(db, itemId)!.stage).toBe("ready");
       const notice = db.prepare("SELECT kind, body FROM notifications ORDER BY id DESC LIMIT 1").get() as { kind: string; body: string };
       expect(notice.kind).toBe("owner_action_on_behalf");
-      expect(notice.body).toMatch(/Paimon 在对话里代你做的[\s\S]*「撤销」[\s\S]*已配对设备/);
+      expect(notice.body).toMatch(new RegExp(String.raw`${DEFAULT_LEAD_NAME} 在对话里代你做的[\s\S]*「撤销」[\s\S]*已配对设备`));
 
       const undone = await fetch(`${server.base}/v1/owner-actions/${outcome.ownerActionEventId}/disown`, {
         method: "POST", headers: { authorization: `Bearer ${device.accessToken}`, "content-type": "application/json" }, body: "{}",

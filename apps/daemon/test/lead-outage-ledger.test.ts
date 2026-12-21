@@ -9,6 +9,7 @@ import { createTurn, appendAssistantDelta, completeTurn, openDb, type Db } from 
 import { tempDir } from "@pi-lead-child/core/testing";
 import { outageStart, outageStep, restoreOutages } from "../src/lead-outage.js";
 import { startDaemon } from "../src/server.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let dir: string;
 let dbPath: string;
@@ -94,7 +95,7 @@ describe("after a daemon restart", () => {
   it("reads back an open outage card written in English", () => {
     const openSince = Date.parse("2026-10-16T11:12:00.000Z");
     const openId = outageNotice(openSince,
-      'Paimon offline since 19:12 (model service busy) · 2 items waited\n· Ticket #7 "迁移脚本": 执行重试已耗尽 — Handled when Paimon recovers\n'
+      `${DEFAULT_LEAD_NAME} offline since 19:12 (model service busy) · 2 items waited\n· Ticket #7 "迁移脚本": 执行重试已耗尽 — Handled when ${DEFAULT_LEAD_NAME} recovers\n`
         + "· Reminder: send the report — Pushed to you",
       new Date("2026-10-16T11:13:00.000Z"));
     expect(restoreOutages(db).open).toEqual({
@@ -137,8 +138,8 @@ describe("after a daemon restart", () => {
     const card = () => db.prepare("SELECT assistant_text FROM channel_turns WHERE id=?").get(`turn_outage_${openSince}`) as
       { assistant_text: string };
     // 中文写的那张，收尾时按现在选的语言（缺省英文）整段重写；积压的事的原文不翻译。
-    await vi.waitFor(() => expect(card().assistant_text.split("\n")[0]).toMatch(/^Paimon offline \d\d:\d\d–\d\d:\d\d \(network down\)/));
-    expect(card().assistant_text).toContain("· 工单 #7「迁移脚本」：执行重试已耗尽 — Handed to Paimon");
+    await vi.waitFor(() => expect(card().assistant_text.split("\n")[0]).toMatch(new RegExp(String.raw`^${DEFAULT_LEAD_NAME} offline \d\d:\d\d–\d\d:\d\d \(network down\)`)));
+    expect(card().assistant_text).toContain(`· 工单 #7「迁移脚本」：执行重试已耗尽 — Handed to ${DEFAULT_LEAD_NAME}`);
     expect(db.prepare("SELECT COUNT(*) AS n FROM channel_turns WHERE id LIKE 'turn_outage_%'").get()).toEqual({ n: 1 });
   });
 });

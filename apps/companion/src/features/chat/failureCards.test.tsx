@@ -6,6 +6,7 @@
 // 现在每一种都是一句白话：发生了什么、系统在做什么、你能做什么（能做就给按钮）。原文收在「技术详情」里。
 // 同一种失败连着出现时合成一张卡片，写次数和最近一次的时间。
 import {
+  DEFAULT_LEAD_NAME,
   PROTOCOL_VERSION, type ConversationTurn, type GatewayEvent, type KernelCheckpoint, type LeadStatus, type Overview,
 } from '@pi-lead-child/protocol';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -226,7 +227,7 @@ describe('failures in the Lead conversation', () => {
     expect(card.textContent).toContain('No answer · You asked "现在有什么要我处理"');
     fireEvent.click(within(card).getByRole('button', { name: 'No answer, expand' }));
     const details = await screen.findByTestId('failure-card-details');
-    expect(details.textContent).toContain('The model service of Paimon is not available now');
+    expect(details.textContent).toContain(`The model service of ${DEFAULT_LEAD_NAME} is not available now`);
     expect(details.textContent).toContain('The system does not send it again automatically. You can select "Resend".');
     fireEvent.click(screen.getByRole('button', { name: 'No answer, collapse' }));
     act(() => fireEvent.click(within(card).getByRole('button', { name: 'Resend' })));
@@ -250,7 +251,7 @@ describe('failures in the Lead conversation', () => {
     const card = screen.getAllByTestId('failure-card').find((candidate) => candidate.textContent?.includes('No answer'))!;
     fireEvent.click(within(card).getByRole('button', { name: 'No answer, expand' }));
     const reason = await screen.findByTestId('failure-card-model');
-    expect(reason.textContent).toContain('The model service of Paimon is not available now · claude-sonnet-5-5');
+    expect(reason.textContent).toContain(`The model service of ${DEFAULT_LEAD_NAME} is not available now · claude-sonnet-5-5`);
     fireEvent.click(within(reason).getByRole('button', { name: 'Resend with another model' }));
     fireEvent.click(await screen.findByTestId('lead-model-option-vibeproxy/claude-opus-5-5'));
     // 「换成主用」：换好以后重发（模型配置方案 C：浮层里先选，再点底部的按钮）。
@@ -283,9 +284,9 @@ describe('failures in the Lead conversation', () => {
     const cards = screen.getAllByTestId('failure-card');
     const heartbeat = cards.find((card) => card.textContent?.includes('Heartbeat check'))!;
     const user = cards.find((card) => card.textContent?.includes('No answer'))!;
-    expect(heartbeat.textContent).toContain('Heartbeat check did not finish · The system cannot recover by itself. Check the model account of Paimon');
+    expect(heartbeat.textContent).toContain(`Heartbeat check did not finish · The system cannot recover by itself. Check the model account of ${DEFAULT_LEAD_NAME}`);
     // 认证失败时直接重发也一样失败：一行里先说要检查什么，不引用你那句话。
-    expect(user.textContent).toContain('No answer · Check the model account of Paimon first, then resend');
+    expect(user.textContent).toContain(`No answer · Check the model account of ${DEFAULT_LEAD_NAME} first, then resend`);
     for (const card of [heartbeat, user]) expect(card.textContent).not.toMatch(/tries again|retries|try again/i);
   });
 
@@ -318,7 +319,7 @@ describe('failures in the Lead conversation', () => {
     const receipt = screen.getByTestId('ticket-direct-notice-66');
     expect(within(receipt).getByRole('button', { name: 'Ticket message to #66' })).toBeTruthy();
     expect(receipt.textContent).toContain('You asked in #66: "现在还需要我做什么"');
-    expect(receipt.textContent).toContain('Not delivered · Sent to Paimon');
+    expect(receipt.textContent).toContain(`Not delivered · Sent to ${DEFAULT_LEAD_NAME}`);
     expect(within(receipt).queryByRole('button', { name: 'Resend' })).toBeNull();
     expect(within(receipt).queryByTestId('failure-card')).toBeNull();
     expect(sendChat).not.toHaveBeenCalled();
@@ -329,7 +330,7 @@ describe('failures in the Lead conversation', () => {
     setup();
     const line = screen.getByTestId('checkpoint-line-95');
     // 这时 Lead 的模型连不上（顶栏降级）：不说"Lead 会判断"，给出你现在能做的事。
-    expect(line.textContent).toContain('The Codex of ticket #51 had a run error. Paimon cannot connect to the model now. After it recovers, it decides if a retry is safe. If it is urgent, open the ticket and handle it yourself');
+    expect(line.textContent).toContain(`The Codex of ticket #51 had a run error. ${DEFAULT_LEAD_NAME} cannot connect to the model now. After it recovers, it decides if a retry is safe. If it is urgent, open the ticket and handle it yourself`);
     expect(within(line).getByRole('button', { name: 'Open ticket #51' })).toBeTruthy();
     expect(line.textContent).not.toContain('Failure category');
     fireEvent.click(within(line).getByRole('button', { name: 'Show original text' }));

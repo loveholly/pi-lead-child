@@ -37,14 +37,14 @@ describe('shared Companion surfaces', () => {
     // 已经配对时打开设置的「本设备」，还没配对时打开配对页（leadIdentityRouting.test.tsx 按两种状态渲染）。
     expect.soft(identity).toContain("isDevicePaired(phase) ? '/settings/device' : '/pair'");
     expect.soft(identity).toContain('router.push(target as Href)');
-    // 名字来自设置里的名字（缺省 Paimon），不写死。头像换成了 Lead 的形象（方案 C，主题 F-7），状态和左栏头部同一份（leadFairy），
+    // 名字来自设置里的名字（缺省是 DEFAULT_LEAD_NAME），不写死。头像换成了 Lead 的形象（方案 C，主题 F-7），状态和左栏头部同一份（leadFairy），
     // 来源由 useLeadAvatarSource 决定（FairyEye 只在隐藏开关开着时出现）。
     expect.soft(identity).toContain('useLeadName()');
     expect.soft(identity).toContain('<LeadAvatar');
     expect.soft(identity).toContain('useLeadAvatarSource(fairy)');
     expect.soft(identity).not.toContain('<FairyEye');
     expect.soft(identity).toContain('leadFairy(presence');
-    expect.soft(identity).not.toContain('Paimon');
+    expect.soft(identity).not.toContain('Juniper');
     expect.soft(identity).toContain('lead-status-dot');
     expect.soft(identity).not.toContain('控制面 · 已连接');
 
