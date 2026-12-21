@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { userInfo } from "node:os";
 import { promisify } from "node:util";
+import { secretServiceAvailable, secretToolLookup, secretToolLookupAsync } from "@pi-lead-child/core";
 
 const execFileAsync = promisify(execFile);
 
@@ -15,7 +16,21 @@ export function keychainServiceName(key: string): string {
   return `dev-secret:${key}`;
 }
 
+// Linux（工单 #789）：同样的名字存在 Secret Service 里，属性是 service=dev-secret:<key>、account=<用户名>。
+// 存法：secret-tool store --label "dev-secret:<key>" service dev-secret:<key> account "$USER"，回车后输入值。
+// 没有 Secret Service（无桌面的服务器、容器）时这些函数都返回「没有」，密钥放在 config.json 的 env 段（0600）。
+function secretServiceAttributes(key: string): Record<string, string> {
+  return { service: keychainServiceName(key), account: userInfo().username };
+}
+
+function linuxSecret(key: string): string | null {
+  if (!secretServiceAvailable()) return null;
+  const found = secretToolLookup(secretServiceAttributes(key), 3_000);
+  return found.state === "found" && found.value ? found.value : null;
+}
+
 export function keychainSecretExists(key: string): boolean {
+  if (process.platform === "linux") return linuxSecret(key) !== null;
   if (process.platform !== "darwin") return false;
   try {
     execFileSync("security", [
@@ -33,6 +48,7 @@ export function keychainSecretExists(key: string): boolean {
 // 它们不能进环境，因为 child 继承 daemon 的全部环境。没有时返回 null。
 // 它在请求路径上（SmartModel、记忆设置），所以最多等 3 秒：Keychain 锁着弹出授权框时不能卡住 daemon。
 export function readKeychainSecret(key: string): string | null {
+  if (process.platform === "linux") return linuxSecret(key);
   if (process.platform !== "darwin") return null;
   try {
     const value = execFileSync("security", [
@@ -52,6 +68,11 @@ export function readKeychainSecret(key: string): string | null {
  * （2026-11-03）。同样最多等 3 秒；没有时、超时时返回 null。
  */
 export async function readKeychainSecretAsync(key: string): Promise<string | null> {
+  if (process.platform === "linux") {
+    if (!secretServiceAvailable()) return null;
+    const found = await secretToolLookupAsync(secretServiceAttributes(key), 3_000);
+    return found.state === "found" && found.value ? found.value : null;
+  }
   if (process.platform !== "darwin") return null;
   try {
     const { stdout } = await execFileAsync("security", [
@@ -70,6 +91,17 @@ export function loadKeychainEnv(
   keys: readonly string[] = KEYCHAIN_ENV_KEYS,
   env: Record<string, string | undefined> = process.env,
 ): string[] {
+  if (process.platform === "linux") {
+    const loaded: string[] = [];
+    for (const key of keys) {
+      if (env[key]) continue;
+      const value = linuxSecret(key);
+      if (!value) continue;
+      env[key] = value;
+      loaded.push(key);
+    }
+    return loaded;
+  }
   if (process.platform !== "darwin") return [];
   const loaded: string[] = [];
   for (const key of keys) {

@@ -5,13 +5,17 @@
 // 部署前的备份和预览用的快照会复制整个数据库，没有 Keychain 里的密钥，副本里的令牌没有用。
 //
 // 密钥是 32 个随机字节。macOS 上存在 Keychain，写入时命令走 `security -i` 的标准输入，密钥不进 argv。
-// 其他系统上退回到数据目录里一个 0600 的文件。密钥不进 process.env：child 继承 daemon 的全部环境。
+// Linux 上存在 Secret Service（secretServiceKeySource），没有时退回到数据目录里一个 0600 的文件。
+// 其他系统上用那个文件。密钥不进 process.env：child 继承 daemon 的全部环境。
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { userInfo } from "node:os";
 import { promisify } from "node:util";
+import {
+  secretServiceAvailable, secretToolLookup, secretToolLookupAsync, secretToolStore, type SecretLookup,
+} from "@pi-lead-child/core";
 
 const execFileAsync = promisify(execFile);
 // Keychain 锁着、弹出授权框时 security 会一直等：最多等这么久，不让 daemon 停住（2026-11-03 以前没有上限）。
@@ -221,9 +225,100 @@ export function fileKeySource(path: string): VaultKeySource {
 // 环境变量 PLC_VAULT_KEY_SOURCE=file 时改用数据目录里的文件，不碰 Keychain。运行包的冒烟测试用它（工单 #243）。
 export const VAULT_KEY_SOURCE_ENV = "PLC_VAULT_KEY_SOURCE";
 
-// 缺省：macOS 用 Keychain，其他系统用数据目录里的文件。options 不给 hasSealedData 时，Keychain 只读不建。
+// Linux 的 Secret Service（工单 #789）。和 Keychain 一样存 64 位十六进制的密钥，属性 service、account 同 Keychain 的名字。
+//
+// 密钥放在哪里，第一次新建时定下，记在密钥文件旁边的标记文件里（<密钥文件>-store，内容是 secret-service）：
+//   - 有 Secret Service 并且存得进去：存在那里，写标记。
+//   - 没有（无桌面的服务器、容器、没有 secret-tool）：退回到 0600 的密钥文件，并经 notice 提示一次。
+// 以后按标记读。标记说在 Secret Service 而读不到时（钥匙串锁着、会话总线不在）报错，不新建：新建的密钥解不开已有的密文
+// （同 Keychain，工单 #243）。已经有密钥文件的（更早的版本、退回过文件的）照旧用文件。
+export interface SecretServiceKeyDeps {
+  available: () => boolean;
+  lookup: (attributes: Record<string, string>) => SecretLookup;
+  lookupAsync?: (attributes: Record<string, string>) => Promise<SecretLookup>;
+  store: (label: string, attributes: Record<string, string>, value: string) => string | null;
+  notice: (text: string) => void;
+}
+
+export const SECRET_SERVICE_MARKER = "secret-service";
+
+export function secretServiceMarkerPath(keyFilePath: string): string {
+  return `${keyFilePath}-store`;
+}
+
+function markedSecretService(keyFilePath: string): boolean {
+  try {
+    return readFileSync(secretServiceMarkerPath(keyFilePath), "utf8").trim() === SECRET_SERVICE_MARKER;
+  } catch {
+    return false;
+  }
+}
+
+function keyFromHex(hex: string, where: string): Buffer {
+  const key = Buffer.from(hex.trim(), "hex");
+  if (key.length !== KEY_BYTES) throw new Error(`vault: the key in ${where} is not ${KEY_BYTES} bytes`);
+  return key;
+}
+
+export function secretServiceKeySource(
+  keyFilePath: string,
+  options: KeychainKeyOptions = {},
+  deps: SecretServiceKeyDeps = {
+    available: () => secretServiceAvailable(),
+    lookup: (attributes) => secretToolLookup(attributes, KEYCHAIN_TIMEOUT_MS),
+    lookupAsync: (attributes) => secretToolLookupAsync(attributes, KEYCHAIN_TIMEOUT_MS),
+    store: (label, attributes, value) => secretToolStore(label, attributes, value, KEYCHAIN_TIMEOUT_MS),
+    notice: (text) => console.warn(text),
+  },
+  account: string = userInfo().username,
+): VaultKeySource {
+  const attributes = { service: KEYCHAIN_VAULT_SERVICE, account };
+  const file = fileKeySource(keyFilePath);
+  return {
+    load() {
+      if (!markedSecretService(keyFilePath) && existsSync(keyFilePath)) return file.load();
+      const found = deps.available() ? deps.lookup(attributes) : { state: "error" as const, message: "Secret Service is not available" };
+      if (found.state === "found") return keyFromHex(found.value, "the Secret Service");
+      if (markedSecretService(keyFilePath)) {
+        throw new Error(`vault: the key is kept in the Secret Service, but it cannot be read (${found.state === "error" ? found.message : "no such item"}); not creating a new key`);
+      }
+      if (!options.hasSealedData) throw new Error("vault: there is no key, and this process only reads it");
+      if (options.hasSealedData()) {
+        throw new Error("vault: the vault already has encrypted data, but its key cannot be found; not creating a new key");
+      }
+      if (deps.available()) {
+        const key = randomBytes(KEY_BYTES);
+        const problem = deps.store("Bytezard Lead connections vault", attributes, key.toString("hex"));
+        if (problem === null) {
+          mkdirSync(dirname(keyFilePath), { recursive: true, mode: 0o700 });
+          writeFileSync(secretServiceMarkerPath(keyFilePath), `${SECRET_SERVICE_MARKER}\n`, { mode: 0o600 });
+          return key;
+        }
+        deps.notice(`[vault] could not save the key to the Secret Service (${problem}); keeping it in ${keyFilePath} (mode 0600) instead`);
+      } else {
+        deps.notice(`[vault] no Secret Service (secret-tool and a D-Bus session are needed); keeping the key in ${keyFilePath} (mode 0600)`);
+      }
+      return file.load();
+    },
+    async read() {
+      if (!markedSecretService(keyFilePath)) {
+        return existsSync(keyFilePath) ? file.load() : null;
+      }
+      if (!deps.available()) return null;
+      const found = await (deps.lookupAsync ?? (async (a: Record<string, string>) => deps.lookup(a)))(attributes);
+      if (found.state !== "found") return null;
+      const key = Buffer.from(found.value.trim(), "hex");
+      return key.length === KEY_BYTES ? key : null;
+    },
+  };
+}
+
+// 缺省：macOS 用 Keychain，Linux 用 Secret Service（没有时退回数据目录里的文件），其他系统用文件。
+// options 不给 hasSealedData 时只读不建。
 export function defaultKeySource(keyFilePath: string, options: KeychainKeyOptions = {}): VaultKeySource {
   const env = options.env ?? process.env;
-  if (env[VAULT_KEY_SOURCE_ENV] === "file" || process.platform !== "darwin") return fileKeySource(keyFilePath);
+  if (env[VAULT_KEY_SOURCE_ENV] === "file") return fileKeySource(keyFilePath);
+  if (process.platform === "linux") return secretServiceKeySource(keyFilePath, options);
+  if (process.platform !== "darwin") return fileKeySource(keyFilePath);
   return keychainKeySource(undefined, undefined, options);
 }

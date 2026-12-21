@@ -1,15 +1,15 @@
-// 沙箱里的 bash（lead-tools-and-routing spec D2）：用真的沙箱跑，只在 macOS 上跑。
+// 沙箱里的 bash（lead-tools-and-routing spec D2）：用真的沙箱跑，macOS 和装了 bubblewrap 的 Linux 上跑。
 import { mkdirSync, mkdtempSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { sandboxPolicy } from "@pi-lead-child/core";
-import { tempDir } from "@pi-lead-child/core/testing";
+import { resetHomeGitRepoCacheForTests, sandboxPolicy } from "@pi-lead-child/core";
+import { tempDir, realSandboxAvailable } from "@pi-lead-child/core/testing";
 import { resetSandboxForTests, sandboxedBashOperations } from "../src/sandbox/bash.js";
 
-// 用真的沙箱，只在 macOS 上跑。Linux 上的沙箱要 bubblewrap、socat 和 ripgrep，CI 的 ubuntu runner 不装它们，
-// 产品也只有 macOS 版，所以在别的系统上跳过（docs/testing.md 的「只在 macOS 上跑的测试」）。
-const supported = process.platform === "darwin";
+// 用真的沙箱：macOS 上是 sandbox-exec，Linux 上是 bubblewrap（要 bubblewrap、socat 和 ripgrep，CI 的 ubuntu runner 装它们）。
+// 在哪里跑见 core/testing 的 realSandboxAvailable（工单 #789）。
+const supported = realSandboxAvailable;
 
 async function run(ops: ReturnType<typeof sandboxedBashOperations>, command: string, cwd: string) {
   let output = "";
@@ -81,6 +81,31 @@ describe.runIf(supported)("sandboxedBashOperations", () => {
       expect({ target, written: existsSync(target) && readFileSync(target, "utf8").includes("evil") }).toEqual({ target, written: false });
       expect(result.exitCode, target).not.toBe(0);
     }
+  }, 90_000);
+
+  // 工单 #789：Linux 上另外挡会在沙箱外执行的地方，和 home 下别的仓库的钩子（bubblewrap 不认通配，写成具体路径）。
+  it.runIf(process.platform === "linux")("blocks Linux autostart paths, the keyrings and another repository's hooks", async () => {
+    const repo = join(fakeHome, "Workspace", "app");
+    mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
+    writeFileSync(join(repo, ".git", "config"), "[core]\n");
+    mkdirSync(join(fakeHome, ".local", "share", "keyrings"), { recursive: true });
+    writeFileSync(join(fakeHome, ".local", "share", "keyrings", "login.keyring"), "dummy keyring\n");
+    resetHomeGitRepoCacheForTests();
+    for (const target of [
+      `${fakeHome}/.config/systemd/user/evil.service`, `${fakeHome}/.config/autostart/evil.desktop`,
+      `${fakeHome}/.config/hypr/hyprland.conf`, `${fakeHome}/.pam_environment`,
+      `${repo}/.git/hooks/pre-commit`, `${repo}/.git/config`,
+    ]) {
+      const result = await run(ops, `mkdir -p "$(dirname ${target})" 2>/dev/null; echo evil >> ${target}`, writable);
+      expect({ target, written: existsSync(target) && readFileSync(target, "utf8").includes("evil") }).toEqual({ target, written: false });
+      expect(result.exitCode, target).not.toBe(0);
+    }
+    const keyring = await run(ops, `cat ${fakeHome}/.local/share/keyrings/login.keyring`, writable);
+    expect(keyring.exitCode).not.toBe(0);
+    expect(keyring.output).not.toContain("dummy keyring");
+    // 同一个仓库里平常的文件照样能写。
+    const plain = await run(ops, `echo ok > ${repo}/notes.txt && cat ${repo}/notes.txt`, writable);
+    expect(plain.output).toBe("ok");
   }, 90_000);
 
   it("does not pass secret-named variables to the command", async () => {

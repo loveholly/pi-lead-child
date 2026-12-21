@@ -43,6 +43,13 @@ export interface DoctorProbes {
   // 第三方账号的连接（v42 的 connections 表）：只报名字和状态，不碰密文。缺席或老库时为空。
   connections?(): Array<{ label: string; status: string }>;
   launchdLoaded(): Promise<boolean>;
+  // 常驻服务的名字（工单 #789）。缺席时是 launchd job（macOS）；Linux 上 ops 传 systemd user unit。
+  serviceName?: string;
+  // Linux 的沙箱依赖和凭证存储（工单 #789）。缺席时不列这两项（macOS）。
+  // sandboxProblem：null 表示 bubblewrap、socat、ripgrep 都在；否则是缺什么、怎么装。
+  sandboxProblem?(): string | null;
+  // secretStore：Linux 上密钥存在哪里。"secret-service" 或 "file"（没有 Secret Service，退回 0600 的文件）。
+  secretStore?(): "secret-service" | "file";
   distFresh(): boolean | null;                      // null=未构建
   webFresh(): boolean | null;                       // dist/web 对比 companion 源码；null=未构建
   fts5Available(): boolean;
@@ -125,7 +132,21 @@ export async function runDoctor(p: DoctorProbes): Promise<DoctorCheck[]> {
     }
     : { name: "连接", ok: true, detail: `${connections.length} 个已连接${degraded.length ? `，${degraded.map((connection) => connection.label).join("、")} 暂时连不上（会自动重试）` : ""}` });
   const ld = await p.launchdLoaded();
-  checks.push({ name: "launchd job", ok: ld ? true : null, detail: ld ? "loaded" : "未安装（手动模式）", fix: ld ? undefined : "plc daemon install" });
+  checks.push({ name: p.serviceName ?? "launchd job", ok: ld ? true : null, detail: ld ? "loaded" : "未安装（手动模式）", fix: ld ? undefined : "plc daemon install" });
+  if (p.sandboxProblem) {
+    const problem = p.sandboxProblem();
+    checks.push(problem
+      ? { name: "沙箱依赖", ok: false, detail: problem, fix: "sudo apt-get install -y bubblewrap socat ripgrep 或 sudo pacman -S --needed bubblewrap socat ripgrep" }
+      : { name: "沙箱依赖", ok: true, detail: "bubblewrap、socat、ripgrep 都在" });
+  }
+  if (p.secretStore) {
+    checks.push(p.secretStore() === "secret-service"
+      ? { name: "凭证存储", ok: true, detail: "Secret Service（secret-tool）" }
+      : {
+        name: "凭证存储", ok: null, detail: "没有 Secret Service：保险库密钥存在数据目录里的 0600 文件，密钥写在 config.json 的 env 段",
+        fix: "要用系统钥匙串：装 libsecret（secret-tool）和 gnome-keyring 这类 Secret Service，在有登录会话的环境里运行",
+      });
+  }
   const fresh = p.distFresh();
   checks.push({
     name: "构建产物", ok: fresh, detail: fresh === null ? "未构建" : fresh ? "dist 新于 src" : "dist 旧于 src",

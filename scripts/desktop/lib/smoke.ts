@@ -15,8 +15,9 @@
 //   也不让 Node 去读系统钥匙串里的根证书（去掉 NODE_USE_SYSTEM_CA）。冒烟结束时，假 security 只要收到过 add-generic-password
 //   就判失败。
 import { spawn, execFile, type ChildProcess } from "node:child_process";
-import { RUNTIME_ASSETS } from "@pi-lead-child/core";
+import { psAllProcessesArgs, RUNTIME_ASSETS } from "@pi-lead-child/core";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readlink } from "node:fs/promises";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
@@ -96,7 +97,12 @@ export function commandName(psOutput: string): string {
   return basename(psOutput.trim());
 }
 
-export async function processName(pid: number): Promise<string> {
+/**
+ * 进程的可执行文件名。macOS 用 ps -o comm=（可执行文件的路径）。Linux 上 comm 是内核里的线程名，Node 把主线程叫
+ * MainThread，认不出是哪个程序：改读 /proc/<pid>/exe 指向的文件（release-linux 的冒烟，工单 #789）。
+ */
+export async function processName(pid: number, platform: NodeJS.Platform = process.platform): Promise<string> {
+  if (platform === "linux") return basename(await readlink(`/proc/${pid}/exe`));
   const { stdout } = await execFileAsync("ps", ["-o", "comm=", "-p", String(pid)]);
   return commandName(stdout);
 }
@@ -287,7 +293,7 @@ function groupAlive(pgid: number): boolean {
 /** 这些进程组里现在的进程，每个一行：pid 和命令（可执行文件的路径）。 */
 async function groupProcesses(pgids: readonly number[]): Promise<string[]> {
   try {
-    const { stdout } = await execFileAsync("/bin/ps", ["-axo", "pid=,pgid=,comm="], { timeout: 10_000 });
+    const { stdout } = await execFileAsync("/bin/ps", psAllProcessesArgs("pid=,pgid=,comm="), { timeout: 10_000 });
     return stdout.split("\n").map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
       .filter((match): match is RegExpExecArray => match !== null && pgids.includes(Number(match[2])))
       .map((match) => `${match[1]} ${match[3]!.trim()}`);

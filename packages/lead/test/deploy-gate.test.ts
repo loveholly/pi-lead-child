@@ -41,7 +41,10 @@ describe("request_runtime_maintenance", () => {
     };
     const result = await restart(supervisor);
     expect(result.refused).toBe(true);
-    expect(result.reasons.join("\n")).toContain("kickstart");
+    // 说清怎么重启 Supervisor：macOS 用 launchctl kickstart，Linux 用 systemd 的用户服务（工单 #789）。
+    expect(result.reasons.join("\n")).toContain(
+      process.platform === "linux" ? "systemctl --user restart bytezard-lead.service" : "kickstart",
+    );
     expect(supervisor.request).not.toHaveBeenCalled();
   });
 

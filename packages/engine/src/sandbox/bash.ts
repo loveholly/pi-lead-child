@@ -16,7 +16,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
-import { sandboxEnv, sandboxRuntimeConfig, type SandboxPolicy } from "@pi-lead-child/core";
+import { findOnPath, sandboxDependencyProblem, sandboxEnv, sandboxRuntimeConfig, type SandboxPolicy } from "@pi-lead-child/core";
 import { isSpawnFailureErrno, markSandboxSpawnHealthy, recordSandboxSpawnFailure } from "./health.js";
 
 type SandboxManagerModule = typeof import("@anthropic-ai/sandbox-runtime");
@@ -36,6 +36,19 @@ export function initSandbox(policy: SandboxPolicy): Promise<string | null> {
       const module = await import("@anthropic-ai/sandbox-runtime") as SandboxManagerModule;
       const candidate = module.SandboxManager;
       if (!candidate.isSupportedPlatform()) return `这个系统（${process.platform}）不支持沙箱`;
+      // Linux：先查 bubblewrap、socat、ripgrep，再试 bubblewrap 能不能建隔离（工单 #789）。不能用时写明原因和装法，
+      // 不起没有沙箱的命令。sandbox-runtime 自己也查依赖，但它的报错是英文的一串名字，不说怎么装。
+      // 只在真的 sandbox-runtime 上查（它有 checkDependencies）：测试里换成假的沙箱时不查。
+      if (process.platform === "linux" && typeof candidate.checkDependencies === "function") {
+        const missing = sandboxDependencyProblem();
+        if (missing) return missing;
+        const userns = probeBubblewrap();
+        if (userns) return userns;
+        // sandbox-runtime 在没有 seccomp 时只警告，Unix socket 就不挡了：沙箱里的命令能连上 daemon 的 plc.sock。
+        // macOS 上 Unix socket 只放行清单里的。挡不住就不跑（工单 #789：挡不了的显式报错，不悄悄放开）。
+        const blocking = linuxSandboxBlockers(candidate.checkDependencies());
+        if (blocking) return blocking;
+      }
       await candidate.initialize(sandboxRuntimeConfig(policy) as Parameters<typeof candidate.initialize>[0], allowEveryHost);
       manager = candidate;
       return null;
@@ -44,6 +57,40 @@ export function initSandbox(policy: SandboxPolicy): Promise<string | null> {
     }
   })();
   return ready;
+}
+
+/**
+ * Linux：bubblewrap 能不能建隔离（用户命名空间）。能时为 null，不能时是写明原因和改法的一句话。
+ * Ubuntu 23.10 起 AppArmor 默认限制没有特权的用户命名空间，bwrap 会报「setting up uid map: Permission denied」这类错。
+ * 只在初始化时跑一次。macOS 上不跑。
+ */
+export function probeBubblewrap(
+  platform: NodeJS.Platform = process.platform,
+  run: (file: string, args: string[]) => { status: number | null; stderr: string; error?: Error } = (file, args) => {
+    const result = spawnSync(file, args, { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "ignore", "pipe"] });
+    return { status: result.status, stderr: result.stderr ?? "", ...(result.error ? { error: result.error } : {}) };
+  },
+): string | null {
+  if (platform !== "linux") return null;
+  const bwrap = findOnPath("bwrap") ?? "bwrap";
+  const result = run(bwrap, ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-user", "--unshare-net", "--", "/bin/true"]);
+  if (!result.error && result.status === 0) return null;
+  const detail = (result.error?.message ?? result.stderr).trim().split(/\r?\n/)[0] ?? "";
+  return `沙箱起不来：bubblewrap 建不了隔离（${detail || `退出码 ${result.status}`}）。命令不会在沙箱外跑。`
+    + "多半是系统不让普通用户建用户命名空间：Ubuntu 23.10 及以后的 AppArmor 默认这样限制。"
+    + "改法（要管理员权限）：sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0，"
+    + "长期生效写进 /etc/sysctl.d/；或者给 bwrap 装一份 AppArmor 配置。也可以重新运行安装脚本 install.sh，它会检查并提示";
+}
+
+/**
+ * sandbox-runtime 的依赖检查里让 Linux 沙箱不能用的项：所有错误，加上 seccomp 不可用的警告（那时 Unix socket 不受限制）。
+ * 都没有时为 null。
+ */
+export function linuxSandboxBlockers(report: { errors: string[]; warnings: string[] }): string | null {
+  const blocking = [...report.errors, ...report.warnings.filter((warning) => /seccomp/i.test(warning))];
+  if (!blocking.length) return null;
+  return `沙箱起不来：${blocking.join("；")}。命令不会在沙箱外跑。`
+    + "seccomp 不可用时沙箱挡不住 Unix socket（包括 plc 自己的 plc.sock），所以不跑：运行包只支持 x64 和 arm64";
 }
 
 /** 测试用：关掉沙箱（代理、临时 CA），下一条命令按新的 policy 重新初始化。 */
@@ -117,43 +164,108 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
         throw new Error(`${problem ?? "沙箱不能用"}。命令没有运行（没有沙箱时不跑命令）。换一条路：派子 agent，或者告诉用户。`);
       }
       const config = sandboxRuntimeConfig(current);
-      let wrapped: Awaited<ReturnType<NonNullable<typeof manager>["wrapWithSandboxArgv"]>>;
-      try {
-        wrapped = await manager.wrapWithSandboxArgv(
-          command, SANDBOX_SHELL, { filesystem: config.filesystem } as never, signal, cwd,
-        );
-      } catch (error) {
-        throw explainSpawnFailure(error) ?? error;
+      const linux = process.platform === "linux";
+      for (let attempt = 1; ; attempt += 1) {
+        let wrapped: Awaited<ReturnType<NonNullable<typeof manager>["wrapWithSandboxArgv"]>>;
+        try {
+          wrapped = await manager.wrapWithSandboxArgv(
+            command, SANDBOX_SHELL, { filesystem: config.filesystem } as never, signal, cwd,
+          );
+        } catch (error) {
+          throw explainSpawnFailure(error) ?? error;
+        }
+        // Linux：bubblewrap 给不存在的禁写路径在主机上建空文件当挂载点（例如还没有的 config.json、~/.zshrc）。
+        // sandbox-runtime 要求每条命令结束后调 cleanupAfterCommand 删掉它们，不然主机上会留下空文件。macOS 上不调。
+        const sandbox = manager;
+        // Linux 上先扣住以「bwrap: 」开头的输出：可能是下面说的启动竞争，那时命令没有运行，不该把报错交给调用方。
+        const gate = linux ? new BwrapSetupGate(onData) : null;
+        let result: { exitCode: number | null };
+        try {
+          result = await runWrapped(wrapped.argv, cwd, { onData: gate ? (data) => gate.push(data) : onData, signal, timeout, env });
+        } catch (error) {
+          gate?.flush();
+          throw error;
+        } finally {
+          if (linux) sandbox.cleanupAfterCommand?.();
+        }
+        // 别的进程（执行者、测试）共用同一个 home：它刚为不存在的路径建的占位文件，被这里当成已有的文件去挂载；
+        // 它的命令结束时删掉了占位文件，bubblewrap 在建沙箱时就报「Can't get type of source」，命令没有运行。
+        // 这时重新包一次再跑（最多 BWRAP_SETUP_ATTEMPTS 次）。别的失败照原样交出去。
+        if (gate && result.exitCode !== 0 && gate.isSetupRace() && attempt < BWRAP_SETUP_ATTEMPTS) {
+          await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+          continue;
+        }
+        gate?.flush();
+        return result;
       }
-      return await new Promise((resolve, reject) => {
-        const child = spawn(wrapped.argv[0]!, wrapped.argv.slice(1), {
-          cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], env: sandboxEnv({ ...process.env, ...env }),
-        });
-        let timedOut = false;
-        const timer = timeout && timeout > 0
-          ? setTimeout(() => {
-            timedOut = true;
-            kill(child.pid, child);
-          }, timeout * 1000)
-          : undefined;
-        child.stdout?.on("data", onData);
-        child.stderr?.on("data", onData);
-        const onAbort = () => kill(child.pid, child);
-        signal?.addEventListener("abort", onAbort, { once: true });
-        child.on("spawn", () => markSandboxSpawnHealthy());
-        child.on("error", (error) => {
-          if (timer) clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-          reject(explainSpawnFailure(error) ?? error);
-        });
-        child.on("close", (code, killedBy) => {
-          if (timer) clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-          if (signal?.aborted) reject(new Error("aborted"));
-          else if (timedOut) reject(new Error(`timeout:${timeout}`));
-          else resolve({ exitCode: code ?? (killedBy ? 128 : null) });
-        });
-      });
     },
   };
+}
+
+// bubblewrap 建沙箱时找不到要挂载的源（别的进程刚删掉的占位文件）。只有这一种启动失败会重试。
+const BWRAP_SETUP_RACE = /^bwrap: Can't (?:get type of|find) source [^\n]*No such file or directory\s*$/;
+export const BWRAP_SETUP_ATTEMPTS = 3;
+
+/**
+ * Linux：命令的输出先经过这里。第一段输出以「bwrap: 」开头时扣住全部输出，等命令结束再决定：是启动竞争就丢掉、重跑；
+ * 不是就原样交出去。别的输出直接交出去。
+ */
+export class BwrapSetupGate {
+  private held: Buffer[] | null = [];
+  constructor(private readonly forward: (data: Buffer) => void) {}
+
+  push(data: Buffer): void {
+    if (this.held && (this.held.length > 0 || data.toString("utf8").startsWith("bwrap: "))) {
+      this.held.push(data);
+      return;
+    }
+    this.held = null;
+    this.forward(data);
+  }
+
+  isSetupRace(): boolean {
+    return this.held !== null && this.held.length > 0 && BWRAP_SETUP_RACE.test(Buffer.concat(this.held).toString("utf8"));
+  }
+
+  flush(): void {
+    const held = this.held ?? [];
+    this.held = null;
+    for (const data of held) this.forward(data);
+  }
+}
+
+/** 跑包好的命令，等它结束。超时和中止时整组杀掉。 */
+function runWrapped(
+  argv: string[], cwd: string,
+  { onData, signal, timeout, env }: Pick<Parameters<BashOperations["exec"]>[2], "onData" | "signal" | "timeout" | "env">,
+): Promise<{ exitCode: number | null }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(argv[0]!, argv.slice(1), {
+      cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], env: sandboxEnv({ ...process.env, ...env }),
+    });
+    let timedOut = false;
+    const timer = timeout && timeout > 0
+      ? setTimeout(() => {
+        timedOut = true;
+        kill(child.pid, child);
+      }, timeout * 1000)
+      : undefined;
+    child.stdout?.on("data", onData);
+    child.stderr?.on("data", onData);
+    const onAbort = () => kill(child.pid, child);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.on("spawn", () => markSandboxSpawnHealthy());
+    child.on("error", (error) => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      reject(explainSpawnFailure(error) ?? error);
+    });
+    child.on("close", (code, killedBy) => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (signal?.aborted) reject(new Error("aborted"));
+      else if (timedOut) reject(new Error(`timeout:${timeout}`));
+      else resolve({ exitCode: code ?? (killedBy ? 128 : null) });
+    });
+  });
 }

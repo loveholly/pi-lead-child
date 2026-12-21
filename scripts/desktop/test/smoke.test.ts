@@ -4,11 +4,11 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { PLC_WRAPPER, RUNTIME_ASSET_FILES } from "../lib/pack.js";
-import { commandName, keychainWrites, smokeEnv, smokeRuntime, stubScript } from "../lib/smoke.js";
+import { commandName, keychainWrites, processName, smokeEnv, smokeRuntime, stubScript } from "../lib/smoke.js";
 
 const FAKE_SUPERVISOR = `
 import { execFileSync, spawn } from "node:child_process";
@@ -143,7 +143,8 @@ async function canListenOnUnixSocket(): Promise<boolean> {
 }
 const sockets = await canListenOnUnixSocket();
 // 冒烟按 ps -o comm= 认进程名。macOS 上它是可执行文件的路径，硬链接 bin/lead-agent 就叫 lead-agent。Linux 上它是内核里的
-// 线程名，Node 把主线程叫 MainThread（2026-11-09，PR #17 在 ubuntu 上的 CI）。冒烟只在发版的 Mac 上跑，所以查进程名的用例只在 macOS 上跑。
+// 线程名，Node 把主线程叫 MainThread（2026-11-09，PR #17 在 ubuntu 上的 CI），所以 Linux 上改读 /proc/<pid>/exe（processName）。
+// 下面这几条整套冒烟的用例仍只在 macOS 上跑；Linux 上的 processName 由单独一条用例核对，真的运行包的冒烟在 release-linux 里跑。
 const processNames = sockets && process.platform === "darwin";
 
 let runtime: string;
@@ -243,6 +244,11 @@ describe("smokeEnv", () => {
     expect(commandName("/Users/alice/Library/Application Support/Bytezard Lead/runtime/current/bin/lead-agent\n")).toBe("lead-agent");
     expect(commandName("lead-agent\n")).toBe("lead-agent");
     expect(stubScript("launchctl", 1)).toBe(`#!/bin/sh\nprintf '%s %s\\n' launchctl "$*" >> "$PLC_SMOKE_STUB_LOG"\nexit 1\n`);
+  });
+
+  // Linux 上 ps -o comm= 是线程名 MainThread，认不出程序：processName 改读 /proc/<pid>/exe。
+  it.runIf(process.platform === "linux")("names a Linux process by its executable, not by its thread name", async () => {
+    expect(await processName(process.pid)).toBe(basename(process.execPath));
   });
 });
 

@@ -14,7 +14,7 @@
 // 这里只有边界，不调沙箱：Claude Code 用它自带的 sandbox 设置（claudeSandboxSettings），pi 和 Lead 用
 // @anthropic-ai/sandbox-runtime（engine 的 sandbox/bash.ts）。
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { homedir, tmpdir } from "node:os";
@@ -54,6 +54,13 @@ export const SANDBOX_SECRET_HOSTS: Readonly<Record<string, readonly string[]>> =
 export const SANDBOX_DENY_READ_HOME: readonly string[] = [
   ".ssh/id_*", ".ssh/*.pem", ".ssh/*.key", ".gnupg", "Library/Keychains",
 ];
+// Linux 上另外不能读的：Secret Service 的钥匙串文件（GNOME Keyring、KWallet），等于 macOS 的 Library/Keychains。
+export const SANDBOX_DENY_READ_HOME_LINUX: readonly string[] = [".local/share/keyrings", ".local/share/kwalletd"];
+
+/** 这个系统上不能读的（相对 home）。Linux 是 macOS 那份加上 SANDBOX_DENY_READ_HOME_LINUX；macOS 不变。 */
+export function sandboxDenyReadHome(platform: NodeJS.Platform = process.platform): readonly string[] {
+  return platform === "linux" ? [...SANDBOX_DENY_READ_HOME, ...SANDBOX_DENY_READ_HOME_LINUX] : SANDBOX_DENY_READ_HOME;
+}
 
 // 数据目录里不能读的：config.json（env 段里可能有密钥）、plc 的 CLI 凭证、保险库的密钥、Lead 自己的 pi 授权文件、
 // 桌面版窗口回环自动配对的口令（读到它就能给自己配一个 binding）。账本（plc.db）能读：Lead 排查问题要用。
@@ -75,9 +82,29 @@ export const SANDBOX_DENY_WRITE_HOME: readonly string[] = [
   "Library/Caches/*.ShipIt", ".cache/pre-commit",
 ];
 
-/** SANDBOX_DENY_WRITE_HOME 写成给模型看的样子：~/.pi，**\/.git/hooks 写成「任何仓库的 .git/hooks」。 */
-export function sandboxDenyWriteHomeLabels(): string[] {
-  return SANDBOX_DENY_WRITE_HOME.map(denyWriteHomeLabel);
+// Linux 上另外挡的（写进去就能在沙箱外执行，等于 macOS 的 LaunchAgents 和登录项）：systemd 的用户单元（PLC 自己的服务也在这里）、
+// 桌面登录时自动运行的 .desktop、登录会话读的环境、X 会话脚本、窗口管理器的配置（Hyprland 的 exec-once 这类，Omarchy 用 Hyprland）、
+// Linux 上 VS Code、Cursor 的用户设置，以及 Secret Service 的钥匙串文件。
+// 只按系统分，不按发行版分：没装的窗口管理器的目录不存在，挡住也不影响什么。
+export const SANDBOX_DENY_WRITE_HOME_LINUX: readonly string[] = [
+  ".config/systemd/user", ".config/autostart", ".config/environment.d", ".pam_environment",
+  ".xprofile", ".xinitrc", ".xsession", ".xsessionrc",
+  ".config/hypr", ".config/uwsm", ".config/sway", ".config/i3",
+  ".config/Code/User", ".config/Cursor/User",
+  ".local/share/keyrings", ".local/share/kwalletd",
+];
+
+/**
+ * 这个系统上 home 里不能写的（相对 home）。macOS 是 SANDBOX_DENY_WRITE_HOME；Linux 再加 SANDBOX_DENY_WRITE_HOME_LINUX。
+ * Linux 上 macOS 的条目也留着：它们在 Linux 上没有意义，但挡住不会少挡什么。
+ */
+export function sandboxDenyWriteHome(platform: NodeJS.Platform = process.platform): readonly string[] {
+  return platform === "linux" ? [...SANDBOX_DENY_WRITE_HOME, ...SANDBOX_DENY_WRITE_HOME_LINUX] : SANDBOX_DENY_WRITE_HOME;
+}
+
+/** sandboxDenyWriteHome 写成给模型看的样子：~/.pi，**\/.git/hooks 写成「任何仓库的 .git/hooks」。 */
+export function sandboxDenyWriteHomeLabels(platform: NodeJS.Platform = process.platform): string[] {
+  return sandboxDenyWriteHome(platform).map(denyWriteHomeLabel);
 }
 
 function denyWriteHomeLabel(entry: string): string {
@@ -103,12 +130,12 @@ function denyWriteHomePattern(entry: string, home: string): RegExp {
  * 一条命令或它的输出；~/、$HOME、${HOME} 按 home 展开。Lead 用它判断被拒绝的写入是不是这些路径：你和子 agent 的沙箱
  * 都写不了它们，要在沙箱外写。
  */
-export function deniedHomeWritesIn(text: string, home: string = homedir()): string[] {
+export function deniedHomeWritesIn(text: string, home: string = homedir(), platform: NodeJS.Platform = process.platform): string[] {
   const root = resolve(home);
   const expanded = text
     .replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, root)
     .replace(/(^|[\s'"=:(])~(?=\/)/g, `$1${root}`);
-  return SANDBOX_DENY_WRITE_HOME.filter((entry) => denyWriteHomePattern(entry, root).test(expanded)).map(denyWriteHomeLabel);
+  return sandboxDenyWriteHome(platform).filter((entry) => denyWriteHomePattern(entry, root).test(expanded)).map(denyWriteHomeLabel);
 }
 
 // 数据目录里命令能写的：Lead 的临时目录和轻子 agent 的目录。别的（账本、配置、密钥、会话、备份）都不能写。
@@ -191,6 +218,8 @@ export interface SandboxPolicyInput {
   dataDir?: string;
   env?: Record<string, string | undefined>;
   home?: string;
+  // 按哪个系统定边界，缺省是这个进程所在的系统。测试用它固定系统。
+  platform?: NodeJS.Platform;
 }
 
 export interface SandboxSecret {
@@ -277,6 +306,150 @@ function gitWriteRules(writable: readonly string[]): { allow: string[]; deny: st
   return { allow: [...allow], deny: [...deny] };
 }
 
+// Linux 上 home 里各个仓库的 .git/hooks 和 .git/config（2026-12-18，工单 #789）。
+// macOS 的沙箱（sandbox-exec）认 **\/.git/hooks 这样的通配，home 下任何仓库都挡住。Linux 的沙箱是 bubblewrap，只认具体路径：
+// sandbox-runtime 在 Linux 上直接丢掉写路径里的通配（它的 stripWriteGlobs），自己只在命令的工作目录往下 3 层里找。
+// 不补的话，沙箱里的命令能往 home 下别的仓库写钩子，用户下次在沙箱外跑 git 时它就执行了，等于逃出沙箱。
+// 所以 Linux 上先找出 home 下的仓库（有 .git 目录的目录），每个仓库的 .git/hooks 和 .git/config 写成具体路径。
+// 找的范围有上限（LINUX_REPO_SCAN_*）：更深的、扫描以后才建的仓库挡不住，这一点写进了 README 的 Linux 一节。
+// 结果按 home 缓存 LINUX_REPO_SCAN_TTL_MS，过期以后 sandboxPolicyAsync 在后台重扫。
+export const LINUX_REPO_SCAN_MAX_DEPTH = 6;
+export const LINUX_REPO_SCAN_MAX_DIRS = 50_000;
+export const LINUX_REPO_SCAN_TTL_MS = 5 * 60_000;
+// 不往里找的目录：包管理器的缓存和依赖目录，里面没有用户会在沙箱外跑 git 的仓库，而且很大。
+const REPO_SCAN_SKIP: ReadonlySet<string> = new Set([
+  "node_modules", ".cache", ".npm", ".pnpm-store", ".yarn", ".cargo", ".rustup", ".gradle", ".m2", ".nvm", ".pyenv",
+  ".venv", "venv", "__pycache__", ".tox", ".mypy_cache", "go", ".local/share/Trash", ".local/share/containers",
+  ".local/share/flatpak", ".var", "snap", ".steam",
+]);
+const repoScanCache = new Map<string, { repos: string[]; scannedAt: number }>();
+
+function skipRepoScan(home: string, dir: string, name: string): boolean {
+  if (name === ".git") return true;
+  if (REPO_SCAN_SKIP.has(name)) return true;
+  const rel = relative(home, join(dir, name));
+  return REPO_SCAN_SKIP.has(rel);
+}
+
+/** home 下有 .git 目录的目录（同步，有上限）。不跟软链接。 */
+export function scanHomeGitRepos(home: string): string[] {
+  const root = resolve(home);
+  const repos: string[] = [];
+  let visited = 0;
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+  while (queue.length && visited < LINUX_REPO_SCAN_MAX_DIRS) {
+    const { dir, depth } = queue.shift()!;
+    visited += 1;
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name === ".git") repos.push(dir);
+      else if (depth < LINUX_REPO_SCAN_MAX_DEPTH && !skipRepoScan(root, dir, entry.name)) queue.push({ dir: join(dir, entry.name), depth: depth + 1 });
+    }
+  }
+  return repos.sort();
+}
+
+// 用 find 扫的时限：超时就用已经找到的（和目录数的上限一样，扫不全的部分挡不住，见上）。
+export const LINUX_REPO_SCAN_TIMEOUT_MS = 20_000;
+const REPO_SCAN_SKIP_PATHS = [...REPO_SCAN_SKIP].filter((entry) => entry.includes("/"));
+const REPO_SCAN_SKIP_NAMES = [...REPO_SCAN_SKIP].filter((entry) => !entry.includes("/"));
+
+/**
+ * find 的参数：和 scanHomeGitRepos 找同样的仓库。不跟软链接，跳过 REPO_SCAN_SKIP，找到 .git 目录就打印、不往里走。
+ * 仓库最深在 LINUX_REPO_SCAN_MAX_DEPTH 层，它的 .git 在下一层。
+ */
+export function homeGitRepoFindArgs(root: string): string[] {
+  const skipNames = REPO_SCAN_SKIP_NAMES.flatMap((name, index) => [...(index ? ["-o"] : []), "-name", name]);
+  const skipPaths = REPO_SCAN_SKIP_PATHS.flatMap((path) => ["-o", "-path", join(root, path)]);
+  return [
+    root, "-mindepth", "1", "-maxdepth", String(LINUX_REPO_SCAN_MAX_DEPTH + 1),
+    "-type", "d", "-name", ".git", "-print", "-prune",
+    "-o", "-type", "d", "(", ...skipNames, ...skipPaths, ")", "-prune",
+  ];
+}
+
+/** find 打印的 .git 目录换成仓库目录，排好序。 */
+export function reposFromFindOutput(stdout: string): string[] {
+  return stdout.split("\n").filter((line) => line.endsWith("/.git")).map((line) => dirname(line)).sort();
+}
+
+/**
+ * scanHomeGitRepos 的异步版：daemon 构建沙箱策略以前扫好。扫描在子进程里跑（find），不占 daemon 的主线程和 libuv 线程池。
+ * 没有 find 时退回到进程内的异步遍历。
+ */
+export async function warmHomeGitRepos(home: string, now: number = Date.now()): Promise<void> {
+  const root = resolve(home);
+  const cached = repoScanCache.get(root);
+  if (cached && now - cached.scannedAt < LINUX_REPO_SCAN_TTL_MS) return;
+  const found = await findHomeGitRepos(root);
+  repoScanCache.set(root, { repos: found ?? await walkHomeGitRepos(root), scannedAt: now });
+}
+
+/** 用 find 找 home 下的仓库。find 起不来时返回 null；没扫完（超时、有读不了的目录）时返回已经找到的。 */
+async function findHomeGitRepos(root: string): Promise<string[] | null> {
+  try {
+    const { stdout } = await execFileAsync("find", homeGitRepoFindArgs(root), {
+      timeout: LINUX_REPO_SCAN_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, encoding: "utf8",
+    });
+    return reposFromFindOutput(stdout);
+  } catch (error) {
+    const failed = error as NodeJS.ErrnoException & { stdout?: string };
+    if (failed.code === "ENOENT") return null;
+    // find 遇到读不了的目录时退出码是 1，超时时被杀掉：两种情况都用它已经打印的。
+    return reposFromFindOutput(failed.stdout ?? "");
+  }
+}
+
+/** 进程内的异步遍历（没有 find 时）。和 scanHomeGitRepos 一样的范围和上限。 */
+async function walkHomeGitRepos(root: string): Promise<string[]> {
+  const { readdir } = await import("node:fs/promises");
+  const repos: string[] = [];
+  let visited = 0;
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+  while (queue.length && visited < LINUX_REPO_SCAN_MAX_DIRS) {
+    const { dir, depth } = queue.shift()!;
+    visited += 1;
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name === ".git") repos.push(dir);
+      else if (depth < LINUX_REPO_SCAN_MAX_DEPTH && !skipRepoScan(root, dir, entry.name)) queue.push({ dir: join(dir, entry.name), depth: depth + 1 });
+    }
+  }
+  return repos.sort();
+}
+
+/** 缓存里 home 下的仓库；没扫过时同步扫一次。 */
+function homeGitRepos(home: string): string[] {
+  const root = resolve(home);
+  const cached = repoScanCache.get(root);
+  if (cached) return cached.repos;
+  const repos = scanHomeGitRepos(root);
+  repoScanCache.set(root, { repos, scannedAt: Date.now() });
+  return repos;
+}
+
+/** 测试用：清掉仓库扫描的缓存。 */
+export function resetHomeGitRepoCacheForTests(): void {
+  repoScanCache.clear();
+}
+
+/** Linux 上挡写的具体路径：home 下每个仓库的 .git/hooks 和 .git/config（见上）。 */
+export function linuxRepoDenyWrite(home: string): string[] {
+  return homeGitRepos(home).flatMap((repo) => [join(repo, ".git", "hooks"), join(repo, ".git", "config")]);
+}
+
 /** 先放行的域名：缺省的，加上用户在 PLC_SANDBOX_EXTRA_DOMAINS 里补的。 */
 export function sandboxAllowedDomains(env: Record<string, string | undefined> = process.env): string[] {
   const extra = (env[SANDBOX_EXTRA_DOMAINS_ENV] ?? "").split(",").map((domain) => domain.trim()).filter(Boolean);
@@ -345,6 +518,8 @@ export function sandboxTempDirs(): string[] {
 
 export function sandboxPolicy(input: SandboxPolicyInput): SandboxPolicy {
   const home = input.home ?? homedir();
+  const platform = input.platform ?? process.platform;
+  const linux = platform === "linux";
   const dataDir = input.dataDir ?? installedDataDir(home);
   const env = input.env ?? process.env;
   // 能写整个 home（见文件头），加上 home 以外的这次运行的目录（例如别的盘上的仓库）。
@@ -359,12 +534,16 @@ export function sandboxPolicy(input: SandboxPolicyInput): SandboxPolicy {
   return {
     role: input.role,
     allowWrite: [...new Set([resolve(home), ...writable, ...git.allow, ...sandboxTempDirs()])],
+    // Linux 的沙箱不认写路径的通配（见 linuxRepoDenyWrite）：通配的条目去掉，换成 home 下各个仓库的具体路径。
     denyWrite: [...new Set([
-      ...git.deny, ...SANDBOX_DENY_WRITE_HOME.map((path) => join(home, path)), ...dataDirDenyWrite(dataDir),
+      ...git.deny,
+      ...sandboxDenyWriteHome(platform).filter((path) => !linux || !path.includes("*")).map((path) => join(home, path)),
+      ...(linux ? linuxRepoDenyWrite(home) : []),
+      ...dataDirDenyWrite(dataDir),
       ...homePathDirs(env, resolve(home)),
     ].map(realPath))],
     denyRead: [
-      ...SANDBOX_DENY_READ_HOME.map((path) => join(home, path)),
+      ...sandboxDenyReadHome(platform).map((path) => join(home, path)),
       ...DATA_DIR_DENY_READ.map((path) => join(dataDir, path)),
     ].map(realPath),
     allowedDomains: sandboxAllowedDomains(env),
@@ -457,7 +636,10 @@ export async function warmSandboxTrustBundle(): Promise<void> {
 
 /** 构建沙箱策略之前先异步备好它要的 git 目录和根证书，再构建（sandboxPolicy 读的都是缓存）。 */
 export async function sandboxPolicyAsync(input: SandboxPolicyInput): Promise<SandboxPolicy> {
-  await Promise.all([warmGitDirs(input.writable), warmSandboxTrustBundle()]);
+  const linux = (input.platform ?? process.platform) === "linux";
+  await Promise.all([
+    warmGitDirs(input.writable), warmSandboxTrustBundle(), ...(linux ? [warmHomeGitRepos(input.home ?? homedir())] : []),
+  ]);
   return sandboxPolicy(input);
 }
 
@@ -588,4 +770,49 @@ export function sandboxToolNote(policy: SandboxPolicy, writableNote: string): st
   }
   if (policy.allowUnixSockets.length) lines.push("能用用户的 ssh-agent：git 经 SSH 推送自己的分支不用审批（读不到私钥）。");
   return lines.join("\n");
+}
+
+// Linux 上沙箱要的命令（2026-12-18，工单 #789）。sandbox-runtime 和 Claude Code 在 Linux 上都用 bubblewrap 隔离、socat 把
+// 代理接进隔离的网络、ripgrep 找要挡的路径。少一个就没有沙箱：命令不跑，原因写明（不退回没有沙箱的执行）。
+// which：sandbox-runtime 用系统的 which 命令找 bwrap、socat 和 rg（它的 utils/which.js）。没有 which 时它把三个都当成没装，
+// 沙箱不跑。archlinux 的基础镜像和精简安装没有 which（2026-12-21 CI）；Debian、Ubuntu 的 debianutils 是必装包，总有。
+// aptPackage：apt 上包名不同时写它。
+export const LINUX_SANDBOX_COMMANDS: ReadonlyArray<{ command: string; packageName: string; aptPackage?: string }> = [
+  { command: "bwrap", packageName: "bubblewrap" },
+  { command: "socat", packageName: "socat" },
+  { command: "rg", packageName: "ripgrep" },
+  { command: "which", packageName: "which", aptPackage: "debianutils" },
+];
+
+/** PATH 里能执行的 command 的路径，找不到时为 null。不起进程。 */
+export function findOnPath(command: string, env: Record<string, string | undefined> = process.env): string | null {
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue;
+    const candidate = join(dir, command);
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+      return candidate;
+    } catch {
+      // 看下一个目录。
+    }
+  }
+  return null;
+}
+
+/**
+ * 这台机器上沙箱缺的东西。能用时为 null；不能用时是一句给人和 agent 看的话，写明缺什么、怎么装。
+ * macOS 用系统自带的 sandbox-exec，这里不查。只按系统判断，装法里列出常见的两种包管理器。
+ */
+export function sandboxDependencyProblem(
+  platform: NodeJS.Platform = process.platform,
+  find: (command: string) => string | null = (command) => findOnPath(command),
+): string | null {
+  if (platform !== "linux") return null;
+  const missing = LINUX_SANDBOX_COMMANDS.filter((entry) => find(entry.command) === null);
+  if (!missing.length) return null;
+  const packages = missing.map((entry) => entry.packageName).join(" ");
+  const aptPackages = missing.map((entry) => entry.aptPackage ?? entry.packageName).join(" ");
+  return `Linux 上的沙箱缺 ${missing.map((entry) => `${entry.command}（${entry.packageName}）`).join("、")}，命令不会在沙箱外跑。`
+    + `装上它们再重试：Debian、Ubuntu 用 sudo apt-get install -y ${aptPackages}；Arch 系用 sudo pacman -S --needed ${packages}；`
+    + "或者重新运行安装脚本 install.sh";
 }

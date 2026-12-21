@@ -7,6 +7,8 @@
 //     post（缺省，你的笔记 #47）评审 agent 自己发到这个 PR；return 只交回，由 Lead 处理；
 //   - 固定护栏，按用户确认的规则写。
 // 检出 PR 的代码由工作区那一边负责（create_task 的 review_pull_request，另一个分支）：这里不 fetch、不 checkout。
+import { defaultDataDirLabel } from "@pi-lead-child/core";
+
 export interface PullRequestRef {
   owner: string;
   repo: string;
@@ -41,10 +43,16 @@ export function findPullRequestRef(text: string): PullRequestRef | null {
 }
 
 // 用户确认的规则（2026-10-19），原样写进每一张 PR 评审工单。
+// 数据目录按系统写（core 的 defaultDataDirLabel）：macOS 上是 ~/Library/Application Support/Bytezard Lead。
+const DATA_DIR = defaultDataDirLabel();
+// 命令里的写法：路径里有空格时把 ~/ 后面的部分加引号。
+const DATA_DIR_SHELL = (file: string) => DATA_DIR.startsWith("~/") && DATA_DIR.includes(" ")
+  ? `~/"${DATA_DIR.slice(2)}/${file}"`
+  : `${DATA_DIR}/${file}`;
 export const PR_REVIEW_GUARDRAILS = [
-  "- 可以只读查看 ~/Library/Application Support/Bytezard Lead/ 下的 logs、runtime-events、sessions，可以用 `sqlite3 -readonly ~/\"Library/Application Support/Bytezard Lead/plc.db\"` 查询。",
-  "- 不能写 plc.db，不能改配置（~/Library/Application Support/Bytezard Lead/config.json，以及 Codex、Claude Code、pi 自己的配置）。",
-  "- 不能读凭证：~/Library/Application Support/Bytezard Lead/cli-credential.json、.env、*.pem、*.key、各 CLI 的登录文件（例如 ~/.codex/auth.json）、Keychain。",
+  `- 可以只读查看 ${DATA_DIR}/ 下的 logs、runtime-events、sessions，可以用 \`sqlite3 -readonly ${DATA_DIR_SHELL("plc.db")}\` 查询。`,
+  `- 不能写 plc.db，不能改配置（${DATA_DIR}/config.json，以及 Codex、Claude Code、pi 自己的配置）。`,
+  `- 不能读凭证：${DATA_DIR}/cli-credential.json、.env、*.pem、*.key、各 CLI 的登录文件（例如 ~/.codex/auth.json）、Keychain。`,
 ] as const;
 
 /** post 时缺省能提交的结论：COMMENT 和要求改动（你的笔记 #47）。APPROVE 只在 Lead 按你的话要了时加。 */

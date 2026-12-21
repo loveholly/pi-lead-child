@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { chmodSync, mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { Item } from "./types.js";
-import { installedDataDir } from "./pre-rename.js";
+import { defaultDataDirLabel, installedDataDir } from "./pre-rename.js";
 
 // 向上找 monorepo 的根：第一个声明了 workspaces 的 package.json 所在的目录（可测纯函数）。
 // 各包自己的 package.json 没有 workspaces，所以会被跳过。找不到抛错。
@@ -536,7 +536,7 @@ export function buildChildPrompt(t: Pick<Item, "id" | "title" | "brief" | "body"
       "- 集成/E2E 测试的普通 fixture 必须通过 begin_planning/create_work_plan 挂到当前工单下，并传 required=false 避免自动派发；禁止通过 Companion 用户 HTTP 批量创建顶层工单。只有明确验证根工单语义时才能用 create_e2e_root_fixture，且每个 Run 最多 1 个。",
       "- 手动提交 delegation Checkpoint 时必须给出 related_ticket_ids；Coordinator 创建/完成子工单时也会记录确定性的系统 Checkpoint。",
       "- 调研类任务：用 web_fetch 抓取真实网页/文档,产出必须基于并引用检索到的来源,禁止凭记忆编造。",
-      "- PLC 的数据目录（~/Library/Application Support/Bytezard Lead/）可以读，用来排查问题：日志、runtime-events、sessions，以及用 sqlite3 -readonly 查 plc.db。不能写 plc.db 和 config.json，也不能改它们的设置（例如连接的写入策略）：要改设置，用 notify_lead 或 request_approval 交给用户在设置页改。写库会被拒绝，并会通知用户。不要打印或复制环境变量、凭证文件里的密钥。",
+      `- PLC 的数据目录（${defaultDataDirLabel()}/）可以读，用来排查问题：日志、runtime-events、sessions，以及用 sqlite3 -readonly 查 plc.db。不能写 plc.db 和 config.json，也不能改它们的设置（例如连接的写入策略）：要改设置，用 notify_lead 或 request_approval 交给用户在设置页改。写库会被拒绝，并会通知用户。不要打印或复制环境变量、凭证文件里的密钥。`,
       // #546（2026-11-25）：轻子 agent 在沙箱里用 gh，报证书错误，什么都没做就交了 review。
       SANDBOX_GITHUB_RULE,
       NOT_DONE_RULE,

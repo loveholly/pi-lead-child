@@ -6,8 +6,26 @@ import { join } from "node:path";
 import { RUNTIME_COMPONENTS, type RuntimeComponent } from "@pi-lead-child/supervisor";
 
 export const PRODUCT = "bytezard-lead";
-// 只出 Apple 芯片版（设计文档第 9 节决定 1）。
+// macOS 只出 Apple 芯片版（设计文档第 9 节决定 1）。
 export const SUPPORTED_ARCH = "arm64";
+// Linux 的运行包（工单 #789）：x64 和 arm64。架构名和 Node 的 process.arch 一样，supervisor 按它核对（release.ts 的 releaseReadiness）。
+export const LINUX_ARCHES = ["x64", "arm64"] as const;
+export type PackPlatform = "darwin" | "linux";
+export type PackArch = typeof SUPPORTED_ARCH | typeof LINUX_ARCHES[number];
+export interface PackTarget { platform: PackPlatform; arch: PackArch }
+export const DARWIN_TARGET: PackTarget = { platform: "darwin", arch: SUPPORTED_ARCH };
+
+/**
+ * 附件名里的平台和架构：macOS 照旧只写 arm64（App 的更新按这个名字找），Linux 写 linux-<架构>。
+ */
+export function targetSuffix(target: PackTarget = DARWIN_TARGET): string {
+  return target.platform === "linux" ? `linux-${target.arch}` : target.arch;
+}
+
+/** 挂在 release 上的清单的文件名：macOS 是 manifest.json（App 的更新读它），Linux 是 manifest-linux-<架构>.json，不覆盖它。 */
+export function manifestFileName(target: PackTarget = DARWIN_TARGET): string {
+  return target.platform === "linux" ? `manifest-${targetSuffix(target)}.json` : MANIFEST_FILE;
+}
 export const RELEASE_SCHEMA = 1;
 export const MANIFEST_SCHEMA = 1;
 export const RELEASE_FILE = "release.json";
@@ -38,7 +56,8 @@ const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 const NODE_VERSION = /^\d+\.\d+\.\d+$/;
 
 export interface PackArgs {
-  arch: typeof SUPPORTED_ARCH;
+  platform: PackPlatform;
+  arch: PackArch;
   version: string;
   repository: string;
   out: string | null;
@@ -48,12 +67,12 @@ export interface PackArgs {
 export class UsageError extends Error {}
 
 export const PACK_USAGE =
-  "用法：node --import tsx scripts/desktop/pack-runtime.ts --arch arm64 --version <x.y.z> --repository <owner/repo> [--out <目录>] [--node-dist-url <https 地址>]";
+  "用法：node --import tsx scripts/desktop/pack-runtime.ts [--platform darwin|linux] --arch arm64|x64 --version <x.y.z> --repository <owner/repo> [--out <目录>] [--node-dist-url <https 地址>]";
 
 /** 解析 pack-runtime.ts 的命令行参数。参数不对时抛 UsageError，消息写明哪一个不对。 */
 export function parsePackArgs(argv: readonly string[]): PackArgs {
   const values = new Map<string, string>();
-  const known = new Set(["--arch", "--version", "--repository", "--out", "--node-dist-url"]);
+  const known = new Set(["--platform", "--arch", "--version", "--repository", "--out", "--node-dist-url"]);
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i]!;
     if (!known.has(flag)) throw new UsageError(`不认识的参数 ${flag}`);
@@ -63,9 +82,14 @@ export function parsePackArgs(argv: readonly string[]): PackArgs {
     values.set(flag, value);
     i += 1;
   }
+  const platform = values.get("--platform") ?? "darwin";
+  if (platform !== "darwin" && platform !== "linux") throw new UsageError(`--platform 只接受 darwin 或 linux，收到 ${platform}`);
   const arch = values.get("--arch");
   if (arch === undefined) throw new UsageError("缺少 --arch");
-  if (arch !== SUPPORTED_ARCH) throw new UsageError(`--arch 只接受 ${SUPPORTED_ARCH}，收到 ${arch}`);
+  if (platform === "darwin" && arch !== SUPPORTED_ARCH) throw new UsageError(`--arch 只接受 ${SUPPORTED_ARCH}，收到 ${arch}`);
+  if (platform === "linux" && !(LINUX_ARCHES as readonly string[]).includes(arch)) {
+    throw new UsageError(`Linux 的 --arch 只接受 ${LINUX_ARCHES.join("、")}，收到 ${arch}`);
+  }
   const version = values.get("--version");
   if (version === undefined) throw new UsageError("缺少 --version");
   assertVersion(version);
@@ -76,7 +100,7 @@ export function parsePackArgs(argv: readonly string[]): PackArgs {
   }
   const nodeDistUrl = values.get("--node-dist-url") ?? null;
   if (nodeDistUrl !== null) assertHttpUrl(nodeDistUrl, "--node-dist-url");
-  return { arch, version, repository, out: values.get("--out") ?? null, nodeDistUrl };
+  return { platform, arch: arch as PackArch, version, repository, out: values.get("--out") ?? null, nodeDistUrl };
 }
 
 export function assertVersion(version: string): void {
@@ -118,15 +142,15 @@ export function parseNodeVersionFile(text: string): string {
   return version;
 }
 
-export function runtimeArchiveName(version: string): string {
+export function runtimeArchiveName(version: string, target: PackTarget = DARWIN_TARGET): string {
   assertVersion(version);
-  return `${PRODUCT}-runtime-${version}-${SUPPORTED_ARCH}.tar.gz`;
+  return `${PRODUCT}-runtime-${version}-${targetSuffix(target)}.tar.gz`;
 }
 
 /** 源码映射的附件名（设计第 7.5.7 节）：不进运行包，查问题时下载。 */
-export function sourceMapArchiveName(version: string): string {
+export function sourceMapArchiveName(version: string, target: PackTarget = DARWIN_TARGET): string {
   assertVersion(version);
-  return `${PRODUCT}-sourcemaps-${version}-${SUPPORTED_ARCH}.tar.gz`;
+  return `${PRODUCT}-sourcemaps-${version}-${targetSuffix(target)}.tar.gz`;
 }
 
 // 组成（设计第 7.5.1 节）：变了要不要重启服务，由 supervisor 的 update-kind.ts 按这里算的哈希判断。
@@ -181,7 +205,7 @@ export interface ReleaseManifest {
   schema: typeof RELEASE_SCHEMA;
   product: typeof PRODUCT;
   version: string;
-  arch: typeof SUPPORTED_ARCH;
+  arch: PackArch;
   node: string;
   schemaVersion: number;
   sourceTree: string;
@@ -194,13 +218,13 @@ export interface ReleaseManifest {
 
 export function releaseManifest(o: {
   version: string; node: string; schemaVersion: number; sourceTree: string; builtAt: Date;
-  repository: string; files: Record<string, string>; components: Record<RuntimeComponent, string>;
+  repository: string; files: Record<string, string>; components: Record<RuntimeComponent, string>; arch?: PackArch;
 }): ReleaseManifest {
   return {
     schema: RELEASE_SCHEMA,
     product: PRODUCT,
     version: o.version,
-    arch: SUPPORTED_ARCH,
+    arch: o.arch ?? SUPPORTED_ARCH,
     node: o.node,
     schemaVersion: o.schemaVersion,
     sourceTree: o.sourceTree,
@@ -218,7 +242,7 @@ export interface UpdateManifest {
   schema: typeof MANIFEST_SCHEMA;
   product: typeof PRODUCT;
   version: string;
-  arch: typeof SUPPORTED_ARCH;
+  arch: PackArch;
   node: string;
   schemaVersion: number;
   sourceTree: string;

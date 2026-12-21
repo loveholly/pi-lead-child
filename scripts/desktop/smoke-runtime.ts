@@ -13,6 +13,12 @@ try {
   const result = await smokeRuntime({ runtimeDir: resolve(runtimeDir), log: (line) => console.log(`[smoke-runtime] ${line}`) });
   console.log(JSON.stringify(result));
 } catch (error) {
-  console.error(`[smoke-runtime] 冒烟失败：${error instanceof Error ? error.message : String(error)}`);
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`[smoke-runtime] 冒烟失败：${message}`);
+  // GitHub Actions 上再写一条注释（annotation）：注释不用登录也能经 API 读到，作业日志要登录才能看。
+  if (process.env.GITHUB_ACTIONS === "true") {
+    const escaped = message.slice(0, 6_000).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+    console.log(`::error title=smoke-runtime::${escaped}`);
+  }
   process.exit(1);
 }

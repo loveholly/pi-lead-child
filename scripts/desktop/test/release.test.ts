@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import {
   buildNumber, componentOf, dmgName, hashComponents, hashFiles, localVersion, parseNodeVersionFile, parsePackArgs, releaseManifest,
-  runtimeArchiveName, sha256File, updateManifest, UsageError, withDmg,
+  manifestFileName, runtimeArchiveName, sha256File, sourceMapArchiveName, updateManifest, UsageError, withDmg,
 } from "../lib/release.js";
 
 const components = { node: "1".repeat(64), node_modules: "2".repeat(64), service: "3".repeat(64), web: "4".repeat(64), cli: "5".repeat(64) };
@@ -13,7 +13,7 @@ const valid = ["--arch", "arm64", "--version", "1.3.0", "--repository", "acme/x"
 
 describe("parsePackArgs", () => {
   it("accepts arm64 with a version and a repository", () => {
-    expect(parsePackArgs(valid)).toEqual({ arch: "arm64", version: "1.3.0", repository: "acme/x", out: null, nodeDistUrl: null });
+    expect(parsePackArgs(valid)).toEqual({ platform: "darwin", arch: "arm64", version: "1.3.0", repository: "acme/x", out: null, nodeDistUrl: null });
     expect(parsePackArgs([...valid, "--out", "/tmp/o", "--node-dist-url", "https://mirror.example.com/node"]))
       .toMatchObject({ out: "/tmp/o", nodeDistUrl: "https://mirror.example.com/node" });
     expect(parsePackArgs(["--arch", "arm64", "--version", "1.3.0-rc.1", "--repository", "acme/x"]).version).toBe("1.3.0-rc.1");
@@ -163,3 +163,22 @@ describe("version and build number", () => {
   });
 });
 
+
+// 工单 #789：Linux 的运行包。macOS 的名字和参数不变。
+describe("Linux bundles", () => {
+  it("accepts --platform linux with x64 or arm64, and only those", () => {
+    expect(parsePackArgs(["--platform", "linux", ...valid.map((v) => (v === "arm64" ? "x64" : v))]))
+      .toMatchObject({ platform: "linux", arch: "x64" });
+    expect(parsePackArgs(["--platform", "linux", ...valid])).toMatchObject({ platform: "linux", arch: "arm64" });
+    expect(() => parsePackArgs(["--platform", "linux", "--arch", "ia32", "--version", "1.3.0", "--repository", "acme/x"])).toThrow(/Linux 的 --arch/);
+    expect(() => parsePackArgs(["--platform", "windows", ...valid])).toThrow(/--platform 只接受/);
+  });
+
+  it("names the archives and the manifest by platform, keeping the macOS names", () => {
+    expect(runtimeArchiveName("1.3.0")).toBe("bytezard-lead-runtime-1.3.0-arm64.tar.gz");
+    expect(runtimeArchiveName("1.3.0", { platform: "linux", arch: "x64" })).toBe("bytezard-lead-runtime-1.3.0-linux-x64.tar.gz");
+    expect(sourceMapArchiveName("1.3.0", { platform: "linux", arch: "arm64" })).toBe("bytezard-lead-sourcemaps-1.3.0-linux-arm64.tar.gz");
+    expect(manifestFileName()).toBe("manifest.json");
+    expect(manifestFileName({ platform: "linux", arch: "x64" })).toBe("manifest-linux-x64.json");
+  });
+});

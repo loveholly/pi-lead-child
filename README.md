@@ -237,7 +237,7 @@ The daemon runs on your computer. A supervisor keeps it alive and restarts it wh
 ### Where Hermes is stronger
 
 - **It connects to more places.** Telegram, Discord, WhatsApp, Signal, and email. pi-lead-child connects only to Slack now.
-- **It runs in more places.** Local, Docker, SSH, and several cloud sandboxes. pi-lead-child runs only on your Mac.
+- **It runs in more places.** Local, Docker, SSH, and several cloud sandboxes. pi-lead-child runs only on your Mac or on a Linux machine.
 - **It grows its own skills.** After a complex task, Hermes writes the procedure as a skill and improves it the next time.
 - **Its task board is more complete.** The Hermes Kanban has dependencies, automatic dispatch, and retries on failure. It is close to our tickets.
 - **It is more mature.** It has a larger community, more model choices, and fuller documentation.
@@ -273,13 +273,65 @@ xattr -dr com.apple.quarantine "/Applications/Bytezard Lead.app"
 ```
 <!-- install-guide:en:end -->
 
-The dmg is on the [Releases](../../releases/latest) page of this repository. To build from source instead, see the next section.
+The dmg is on the [Releases](../../releases/latest) page of this repository. To build from source instead, see Quick start below.
+
+
+## Install on Linux
+
+On Linux you install the daemon and the `plc` command. There is no desktop app yet: you use the web page that the daemon serves, or your phone. Bundles exist for x86_64 (`x64`) and ARM64 (`arm64`). The `release-linux` workflow installs them on Ubuntu 24.04 and in an Arch Linux container. The install script is written for distributions that use apt-get, pacman or dnf, for example Debian, Omarchy and Fedora. Linux support is new: if something does not work, run `verify-linux-host.sh` (see below) and send the report.
+
+1. Download three files: `bytezard-lead-runtime-<version>-linux-x64.tar.gz`, `manifest-linux-x64.json` and `install-linux.sh`. The download also has `verify-linux-host.sh`, a check script. On an ARM64 machine, use the `linux-arm64` files.
+2. Run the install script as your own user, not as root:
+
+   ```sh
+   bash install-linux.sh --install-deps --archive bytezard-lead-runtime-<version>-linux-x64.tar.gz --manifest manifest-linux-x64.json
+   ```
+
+3. Run `plc daemon status`. Open the gateway address that it shows, and scan the code with your phone to pair it.
+
+The files are on the [Releases](../../releases/latest) page when a release has Linux files. If it does not have them yet, open the latest successful run of the `release-linux` workflow on the Actions page and download the `linux-x64` or `linux-arm64` artifact.
+
+The install script does these steps:
+
+- It checks for `bubblewrap`, `socat`, `ripgrep`, `which`, `git` and `curl`. The sandbox looks up its tools with `which`; a minimal Arch install does not have it. If all of them are installed, it does not use sudo. If some are missing, `--install-deps` installs them with apt-get, pacman or dnf, and sudo asks for your password. Without `--install-deps`, the script prints the install command for apt-get, pacman and dnf, and stops.
+- libsecret's `secret-tool` is optional. When it is missing, `--install-deps` installs it too (with sudo). Without it, the vault key is kept in a file with mode 0600.
+- It checks the bundle against the SHA-256 in the manifest, unpacks it to `~/.local/share/bytezard-lead/runtime/versions/<version>/` and runs its self-check.
+- It starts the systemd user service `bytezard-lead.service` and turns on linger, so the service runs after you log out and starts at boot.
+- It links `~/.local/bin/plc`.
+
+To upgrade, run the same command with the new bundle. You can leave out `--install-deps`. Your data and settings in `~/.local/share/bytezard-lead/` stay. The script backs up the ledger first. If the new version does not start, the script restores the backup and starts the previous version again. To remove the service, run `bash install-linux.sh --uninstall`. Your data stays.
+
+### If the sandbox does not start on Linux
+
+Fairy and the executors run commands in a bubblewrap sandbox. Commands never run outside the sandbox. If bubblewrap cannot start, the command fails and the message says why.
+
+- If `bwrap`, `socat` or `rg` is missing, install `bubblewrap socat ripgrep` with your package manager.
+- On Ubuntu 23.10 and later, AppArmor blocks user namespaces by default. Run these commands to allow them:
+
+  ```sh
+  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+  echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-bytezard-lead-userns.conf
+  ```
+
+`plc doctor` shows the sandbox packages, the service and where your secrets are kept. To report a problem, run `bash verify-linux-host.sh` (it is in the same download). It only reads, and it prints one report about the system, the sandbox, the service and the logs. It masks your home path, user name, host name, addresses and keys.
+
+### Service, logs and secrets on Linux
+
+- Service: `systemctl --user status bytezard-lead.service`. Logs: `~/.local/share/bytezard-lead/logs/`. In a container without a systemd user instance, the script starts a background process instead. After a reboot, run `plc daemon start`.
+- Secrets: with a desktop session (GNOME Keyring, KWallet), the vault key is kept in the Secret Service. Without one, it is kept in a file with mode 0600 in the data folder, and `plc doctor` says so. To keep a key such as `AM_API_KEY` in the Secret Service, run `secret-tool store --label dev-secret:AM_API_KEY service dev-secret:AM_API_KEY account "$USER"`, or write it in the `env` section of `~/.local/share/bytezard-lead/config.json`.
+
+### What Linux does not have yet
+
+- There is no desktop app: no tray icon, no desktop notifications, no one-click update, and the "open file" action is not available.
+- The sandbox blocks the `.git/hooks` and `.git/config` of each repository that it finds in your home folder, down to 6 levels. bubblewrap cannot match a pattern such as "every repository". A repository that is deeper, or that was made in the last 5 minutes, is not blocked.
+- The sandbox cannot give an executor your ssh-agent. The daemon pushes the ticket branches for them.
+- The Hindsight memory service is not tested on Linux. The default memory (SQLite) works.
 
 ---
 
 ## Quick start
 
-You need macOS and Node 24.
+You need macOS or Linux, and Node 24. On Linux, the sandbox also needs `bubblewrap`, `socat` and `ripgrep`.
 
 ```bash
 npm install

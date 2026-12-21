@@ -271,7 +271,20 @@ describe("lifecycle, reminder, workspace and milestone actions through the daemo
   }, 30_000);
 
   it("starts, unconfirms and cleans an isolated worktree from both entries through the same operations", async () => {
-    const { owner, call } = await boot();
+    // daemon 的第一次工作区扫描在第一拍轮询时跑（缺省启动后 3 秒），之后一小时一次。它会清理「工单已结束、worktree 已释放」
+    // 的工作区，正是下面 releasedWorktree() 造的那种。执行 Run 结束得快时，这些工作区在第一次扫描之前就有了，扫描先把它们
+    // 归档，测试里的清理就拿到 archived（2026-12-21 Linux CI，时过时不过）。轮询改成 100 毫秒：第一次扫描在启动后马上跑完，
+    // 下一次在一小时以后，下面的清理只由测试自己触发。
+    const pollMs = process.env.PLC_NOTICE_POLL_MS;
+    process.env.PLC_NOTICE_POLL_MS = "100";
+    let booted: Awaited<ReturnType<typeof boot>>;
+    try {
+      booted = await boot();
+    } finally {
+      if (pollMs === undefined) delete process.env.PLC_NOTICE_POLL_MS;
+      else process.env.PLC_NOTICE_POLL_MS = pollMs;
+    }
+    const { owner, call } = booted;
     // 开始执行：页面和 Lead（spawn_child 的执行者）都调宿主的 startRun，真的拉起一个 child。
     const clicked = createItem(db, { title: "页面上开始", brief: "b", createdBy: "user" });
     const spawned = createItem(db, { title: "Lead 开始", brief: "b", createdBy: "user" });

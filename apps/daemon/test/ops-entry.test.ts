@@ -130,7 +130,17 @@ describe("the ops entry", () => {
     expect((await ops(["desktop-install", "--root", join(dir, "runtime", "current"), "--locale", "fr"])).code).toBe(2);
   }, OPS_RUN_MS);
 
-  it("stops desktop-install in the first step when the root is not <install root>/current, and says so in JSON", async () => {
+  // 桌面版只有 macOS 版：Linux 上 desktop-install 一开始就拒绝，说明 Linux 上用哪些命令，什么都不写（工单 #789）。
+  it.runIf(process.platform === "linux")("refuses desktop-install on Linux before any step, and names the Linux commands", async () => {
+    const result = await ops(["desktop-install", "--root", join(dir, "somewhere else"), "--progress-json"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("只在 macOS 上用");
+    expect(result.stdout.trim()).toBe("");
+    expect(existsSync(join(dir, "runtime", "install-state.json"))).toBe(false);
+  }, OPS_RUN_MS);
+
+  // Linux 上它在这一步之前就拒绝了（上一条用例）。
+  it.skipIf(process.platform === "linux")("stops desktop-install in the first step when the root is not <install root>/current, and says so in JSON", async () => {
     const result = await ops(["desktop-install", "--root", join(dir, "somewhere else"), "--progress-json"]);
     expect(result.code).toBe(1);
     const events = result.stdout.trim().split("\n").map((line) => JSON.parse(line) as { step: string; state: string; code?: string });
