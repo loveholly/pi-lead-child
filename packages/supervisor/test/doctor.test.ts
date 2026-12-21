@@ -25,6 +25,8 @@ const okProbes: DoctorProbes = {
   webFresh: () => true,
   fts5Available: () => true,
   nodeVersion: () => "v22.1.0",
+  // 文案按 macOS 断言；CI 跑在 Linux 上，所以写明系统。
+  platform: "darwin",
 };
 
 describe("runDoctor: the gateway's exposed address", () => {
@@ -593,6 +595,7 @@ describe("doctor on Linux", () => {
   it("names the systemd unit and reports the sandbox packages and the secret store", async () => {
     const checks = await runDoctor({
       ...okProbes,
+      platform: "linux",
       serviceName: "systemd user unit",
       sandboxProblem: () => "Linux 上的沙箱缺 bwrap（bubblewrap），命令不会在沙箱外跑。",
       secretStore: () => "file",
@@ -611,5 +614,49 @@ describe("doctor on Linux", () => {
     const checks = await runDoctor(okProbes);
     expect(checks.find((check) => check.name === "launchd job")).toBeTruthy();
     expect(checks.some((check) => check.name === "沙箱依赖" || check.name === "凭证存储")).toBe(false);
+  });
+});
+
+// 工单 #801：凭证类检查的存储名字和写入命令来自平台层。Linux 上不提 Keychain 和 keychain-secrets.sh。
+describe("doctor's credential checks per platform", () => {
+  const linux: DoctorProbes = { ...okProbes, platform: "linux", serviceName: "systemd user unit", secretStore: () => "secret-service" };
+  const check = (checks: DoctorCheck[], name: string) => checks.find((c) => c.name.includes(name))!;
+
+  it("keeps the macOS wording: Keychain and the keychain-secrets script", async () => {
+    const missing = check(await runDoctor({ ...okProbes, resolveKey: () => null }), "TYPESAFE");
+    expect(missing.detail).toBe("设置页、config.json 和 Keychain 里都没有。没有 key 时 SmartModel 用 Lead 的 LLM 兜底");
+    expect(missing.fix).toBe("bash ~/.agents/skills/keychain-secrets/keychain-secrets.sh set TYPESAFE_API_KEY");
+    expect(check(await runDoctor({ ...okProbes, resolveKey: () => "shell" }), "TYPESAFE").detail)
+      .toBe("只在当前 shell 的环境变量里（例如 ~/.zshrc）。launchd 起的 daemon 读不到它，SmartModel 用 Lead 的 LLM 兜底");
+    const keychain = await runDoctor({ ...okProbes, resolveKey: () => "keychain" });
+    expect(check(keychain, "AM_API_KEY").detail).toBe("来源: keychain");
+    expect(check(keychain, "TAVILY").detail).toBe("来源: keychain");
+    expect(check(await runDoctor({ ...okProbes, resolveKey: () => null }), "AM_API_KEY").fix).toMatch(/env 段（launchd 环境不含 shell 变量）$/);
+    const half = check(await runDoctor({ ...okProbes, resolveKey: (key) => (key === "PLC_SLACK_APP_TOKEN" ? "keychain" : key === "PLC_SLACK_USER_TOKEN" ? "shell" : null) }), "Slack 通道");
+    expect(half.detail).toBe(
+      "PLC_SLACK_USER_TOKEN 只在当前 shell 的环境变量里（launchd 起的 daemon 读不到）。两个令牌都有时才启用 Slack 通道。在设置页保存的马上生效；放进 Keychain 的要重启 daemon",
+    );
+  });
+
+  it("names Secret Service and gives the secret-tool command on Linux", async () => {
+    const missing = check(await runDoctor({ ...linux, resolveKey: () => null }), "TYPESAFE");
+    expect(missing.detail).toBe("设置页、config.json 和 Secret Service 里都没有。没有 key 时 SmartModel 用 Lead 的 LLM 兜底");
+    expect(missing.fix).toBe('secret-tool store --label "dev-secret:TYPESAFE_API_KEY" service dev-secret:TYPESAFE_API_KEY account "$USER"');
+    expect(check(await runDoctor({ ...linux, resolveKey: () => "shell" }), "TYPESAFE").detail).toMatch(/systemd 起的 daemon 读不到它/);
+    const stored = await runDoctor({ ...linux, resolveKey: () => "keychain" });
+    expect(check(stored, "TYPESAFE")).toMatchObject({ ok: true, detail: "来源: Secret Service" });
+    expect(check(stored, "AM_API_KEY").detail).toBe("来源: Secret Service");
+    expect(check(stored, "Slack 通道").detail).toContain("来源: Secret Service、Secret Service");
+    const half = check(await runDoctor({ ...linux, resolveKey: (key) => (key === "PLC_SLACK_APP_TOKEN" ? "keychain" : null) }), "Slack 通道");
+    expect(half.detail).toContain("放进 Secret Service 的要重启 daemon");
+    expect(half.fix).toBe(
+      '在设置 → 消息通道里填上 PLC_SLACK_USER_TOKEN；或者 secret-tool store --label "dev-secret:PLC_SLACK_USER_TOKEN" service dev-secret:PLC_SLACK_USER_TOKEN account "$USER"，再重启 daemon',
+    );
+    // 整份输出：任何来源组合下都不提 Keychain、keychain-secrets 或 launchd 环境。
+    for (const source of [null, "shell", "keychain", "broken", "config", "settings"] as const) {
+      const out = formatChecks(await runDoctor({ ...linux, resolveKey: (key) => (key === "PLC_SLACK_APP_TOKEN" ? "keychain" : source) }));
+      expect(out).not.toMatch(/keychain/i);
+      expect(out).not.toMatch(/launchd (环境|起的)/);
+    }
   });
 });

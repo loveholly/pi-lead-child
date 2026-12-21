@@ -3,7 +3,8 @@ import Database from "better-sqlite3";
 import { existsSync, readFileSync, statSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
-  channelSecretVaultName, envConfigPath, loadEnvConfig, resolveEnvSpec, SLACK_APP_TOKEN_ENV, SLACK_USER_TOKEN_ENV, type EnvSpec,
+  channelSecretVaultName, credentialStore, envConfigPath, loadEnvConfig, resolveEnvSpec, serviceManagerName,
+  SLACK_APP_TOKEN_ENV, SLACK_USER_TOKEN_ENV, type CredentialStore, type EnvSpec,
 } from "@pi-lead-child/core";
 import { LATEST_SCHEMA_VERSION, SCHEMA_MIGRATION_VERSIONS, type Db } from "@pi-lead-child/store";
 import { loadAishConn } from "@pi-lead-child/store";
@@ -61,10 +62,17 @@ export interface DoctorProbes {
   releaseMode?(): boolean;
   // 网关在回环之外的那个地址的状态（daemon 的 status 里有）。只监听回环或 daemon 没在运行时为 null。
   gatewayExposure?(): Promise<GatewayExposureStatus | null>;
+  // 按哪个系统给凭证类检查的文案（凭证存储的名字、写入命令、管 daemon 的系统服务）。缺席时是当前系统（工单 #801）。
+  platform?: NodeJS.Platform;
 }
 
 export async function runDoctor(p: DoctorProbes): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [];
+  const platform = p.platform ?? process.platform;
+  // resolveKey 的 "keychain" 指系统凭证存储：macOS 的 Keychain、Linux 的 Secret Service。
+  const store = credentialStore(platform);
+  const services = serviceManagerName(platform);
+  const source = (key: KeySource) => (key === "keychain" ? store.sourceTag : key);
   const alive = await p.daemonAlive();
   checks.push({
     name: "daemon 活性", ok: alive, detail: alive ? "sock 可达" : "无响应",
@@ -82,18 +90,18 @@ export async function runDoctor(p: DoctorProbes): Promise<DoctorCheck[]> {
   checks.push(release
     ? {
       name: "凭证 AM_API_KEY（可选）", ok: am === "broken" ? false : am === null ? null : true,
-      detail: am === "broken" ? "config.json 有条目但无法解析（检查 value/fromEnv 拼写）" : am ? `来源: ${am}` : "未配置，发布模式下不需要",
+      detail: am === "broken" ? "config.json 有条目但无法解析（检查 value/fromEnv 拼写）" : am ? `来源: ${source(am)}` : "未配置，发布模式下不需要",
       fix: am === "broken" ? "检查 config.json 里 AM_API_KEY 条目的 value/fromEnv 拼写" : undefined,
     }
     : {
       name: "凭证 AM_API_KEY", ok: am !== null && am !== "broken",
-      detail: am === "broken" ? "config.json 有条目但无法解析（检查 value/fromEnv 拼写）" : am ? `来源: ${am}` : "未配置",
-      fix: am !== null && am !== "broken" ? undefined : `写入 ${envConfigPath()} 的 env 段（launchd 环境不含 shell 变量）`,
+      detail: am === "broken" ? "config.json 有条目但无法解析（检查 value/fromEnv 拼写）" : am ? `来源: ${source(am)}` : "未配置",
+      fix: am !== null && am !== "broken" ? undefined : `写入 ${envConfigPath()} 的 env 段（${services} 环境不含 shell 变量）`,
     });
   const tv = p.resolveKey("TAVILY_API_KEY");
   checks.push({
     name: "凭证 TAVILY_API_KEY（可选）", ok: tv !== null && tv !== "broken" ? true : tv === "broken" ? false : null,
-    detail: tv === "broken" ? "config.json 有条目但无法解析（检查 value/fromEnv 拼写）" : tv ? `来源: ${tv}` : "未配置，web_search 不可用",
+    detail: tv === "broken" ? "config.json 有条目但无法解析（检查 value/fromEnv 拼写）" : tv ? `来源: ${source(tv)}` : "未配置，web_search 不可用",
     fix: tv === "broken" ? "检查 config.json 里 TAVILY_API_KEY 条目的 value/fromEnv 拼写" : undefined,
   });
   // 可选：没有它时 SmartModel 退回 Lead 的 LLM（Haiku），只算 –。
@@ -103,10 +111,10 @@ export async function runDoctor(p: DoctorProbes): Promise<DoctorCheck[]> {
     ok: ts === "broken" ? false : ts === null || ts === "shell" ? null : true,
     detail: ts === "broken" ? "config.json 有条目但无法解析（检查 value/fromEnv 拼写）"
       : ts === "settings" ? "来源: 设置页（保险库）"
-      : ts === "shell" ? "只在当前 shell 的环境变量里（例如 ~/.zshrc）。launchd 起的 daemon 读不到它，SmartModel 用 Lead 的 LLM 兜底"
-      : ts ? `来源: ${ts}` : "设置页、config.json 和 Keychain 里都没有。没有 key 时 SmartModel 用 Lead 的 LLM 兜底",
+      : ts === "shell" ? `只在当前 shell 的环境变量里（例如 ~/.zshrc）。${services} 起的 daemon 读不到它，SmartModel 用 Lead 的 LLM 兜底`
+      : ts ? `来源: ${source(ts)}` : `设置页、config.json 和 ${store.name} 里都没有。没有 key 时 SmartModel 用 Lead 的 LLM 兜底`,
     fix: ts === "broken" ? "检查 config.json 里 TYPESAFE_API_KEY 条目的 value/fromEnv 拼写"
-      : ts === null || ts === "shell" ? "bash ~/.agents/skills/keychain-secrets/keychain-secrets.sh set TYPESAFE_API_KEY" : undefined,
+      : ts === null || ts === "shell" ? store.setCommand("TYPESAFE_API_KEY") : undefined,
   });
   const perms = p.configPerms();
   checks.push({
@@ -119,7 +127,7 @@ export async function runDoctor(p: DoctorProbes): Promise<DoctorCheck[]> {
     name: release ? "aish 网关（可选）" : "aish 网关", ok: aish ? true : null,
     detail: aish ? "凭证已持久化" : release ? "未接，发布模式下不需要" : "未接 Slack（可选）",
   });
-  checks.push(slackChannelCheck(p.resolveKey(SLACK_APP_TOKEN_ENV), p.resolveKey(SLACK_USER_TOKEN_ENV)));
+  checks.push(slackChannelCheck(p.resolveKey(SLACK_APP_TOKEN_ENV), p.resolveKey(SLACK_USER_TOKEN_ENV), store, services));
   const connections = (p.connections?.() ?? []).filter((connection) => connection.status !== "disconnected");
   const broken = connections.filter((connection) => connection.status === "needs_reauth");
   const degraded = connections.filter((connection) => connection.status === "degraded");
@@ -239,24 +247,24 @@ function eventLogCheck(s: EventLogStatus): DoctorCheck {
 }
 
 type KeySource = ReturnType<DoctorProbes["resolveKey"]>;
-const KEYCHAIN_SET = "bash ~/.agents/skills/keychain-secrets/keychain-secrets.sh set";
 
 // 令牌从哪里来（给人看，不显示值）。daemon 的取法：设置页存进保险库的 → daemon 专用的环境变量（launchd 起的 daemon
-// 从 config.json 的 env 段拿到）→ Keychain。
+// 从 config.json 的 env 段拿到）→ 系统凭证存储（macOS 的 Keychain、Linux 的 Secret Service）。
 const SOURCE_LABELS: Record<string, string> = {
-  settings: "设置页", keychain: "Keychain", config: "环境变量（config.json 的 env）", env: "环境变量",
+  settings: "设置页", config: "环境变量（config.json 的 env）", env: "环境变量",
 };
-const sourceLabel = (source: KeySource) => (source ? SOURCE_LABELS[source] ?? source : "");
+const sourceLabel = (source: KeySource, store: CredentialStore) =>
+  (source === "keychain" ? store.name : source ? SOURCE_LABELS[source] ?? source : "");
 
 // Slack 通道（slack-takeover 工单 02；slack-settings 工单 S1 加了设置页）：两个令牌都有时 daemon 用 Socket Mode 接 Slack。
 // 只说名字和来源，不显示值。只在当前 shell 的环境变量里不算有：launchd 起的 daemon 读不到。两个都没有时只是 –（可选）；
 // 配了一半是 ✗。设置页里保存的马上生效；Keychain、config.json 里改的要重启 daemon。
-function slackChannelCheck(app: KeySource, user: KeySource): DoctorCheck {
+function slackChannelCheck(app: KeySource, user: KeySource, store: CredentialStore, services: string): DoctorCheck {
   const name = "Slack 通道";
   const keys: Array<[string, KeySource]> = [[SLACK_APP_TOKEN_ENV, app], [SLACK_USER_TOKEN_ENV, user]];
   const usable = (source: KeySource) => source !== null && source !== "broken" && source !== "shell";
   if (keys.every(([, source]) => usable(source))) {
-    return { name, ok: true, detail: `两个令牌都有（来源: ${sourceLabel(app)}、${sourceLabel(user)}），daemon 用 Socket Mode 接上 Slack` };
+    return { name, ok: true, detail: `两个令牌都有（来源: ${sourceLabel(app, store)}、${sourceLabel(user, store)}），daemon 用 Socket Mode 接上 Slack` };
   }
   if (keys.every(([, source]) => source === null)) {
     return {
@@ -265,14 +273,14 @@ function slackChannelCheck(app: KeySource, user: KeySource): DoctorCheck {
     };
   }
   const problems = keys.flatMap(([key, source]) => source === null ? [`缺 ${key}`]
-    : source === "shell" ? [`${key} 只在当前 shell 的环境变量里（launchd 起的 daemon 读不到）`]
+    : source === "shell" ? [`${key} 只在当前 shell 的环境变量里（${services} 起的 daemon 读不到）`]
     : source === "broken" ? [`${key} 在 config.json 里的条目无法解析（检查 value/fromEnv 拼写）`]
     : []);
   const missing = keys.filter(([, source]) => !usable(source)).map(([key]) => key);
   return {
     name, ok: false,
-    detail: `${problems.join("；")}。两个令牌都有时才启用 Slack 通道。在设置页保存的马上生效；放进 Keychain 的要重启 daemon`,
-    fix: `在设置 → 消息通道里填上 ${missing.join("、")}；或者 ${missing.map((key) => `${KEYCHAIN_SET} ${key}`).join("；")}，再重启 daemon`,
+    detail: `${problems.join("；")}。两个令牌都有时才启用 Slack 通道。在设置页保存的马上生效；放进 ${store.name} 的要重启 daemon`,
+    fix: `在设置 → 消息通道里填上 ${missing.join("、")}；或者 ${missing.map((key) => store.setCommand(key)).join("；")}，再重启 daemon`,
   };
 }
 
