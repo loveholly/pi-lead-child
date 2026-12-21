@@ -13,24 +13,6 @@ files:
   - package.json
 # 壳没有原生依赖。运行包里的 better-sqlite3 跑在运行包自带的 Node 上，不跑在 Electron 上（第 8.1 节）。
 npmRebuild: false
-# App 带的运行包：先在仓库根运行 scripts/desktop/pack-runtime.ts，它把 bytezard-lead-runtime-<版本>-arm64.tar.gz 写到 out/。
-# 壳在 Resources/runtime/ 里找它（desktop/src/runtime-bundle.ts 的 findBundledRuntime）。
-extraResources:
-  - from: ../out
-    to: runtime
-    filter:
-      - bytezard-lead-runtime-*-arm64.tar.gz
-  # 后台服务的启动器（工单 #541，desktop/src/agent-boot.ts）：launchd 拉起 App 的程序，它在 Contents/Resources/ 里找这个文件。
-  # 放在 asar 外面：App 的程序当 Node 用时，从普通文件 require 最稳。
-  - from: dist/agent-boot.cjs
-    to: agent-boot.cjs
-# SMAppService 要的 plist（工单 #541，desktop/src/app-service.ts）：必须在 Contents/Library/LaunchAgents/ 下面。
-extraFiles:
-  - from: assets/LaunchAgents
-    to: Library/LaunchAgents
-  # 后台服务的启动器（desktop/native/service-launcher.c，desktop/scripts/build.mjs 编）：plist 的 BundleProgram。
-  - from: dist/service-launcher
-    to: MacOS/service-launcher
 # electron-builder 先按 mac.identity 做 ad-hoc 签名，再运行这个钩子：有发版证书时（环境变量里的 p12）用它重新签整个 App，
 # 让签名要求固定为「标识 + 证书」，App 更新以后 macOS 的隐私授权不丢（工单 #541，scripts/sign-app.cjs）。
 # 本机构建没有证书时留着 ad-hoc 并打印警告；发版流程设了 BYTEZARD_REQUIRE_CODESIGN=1，没有证书就失败。
@@ -40,6 +22,25 @@ mac:
     - target: dmg
       arch:
         - arm64
+  # 只有 macOS 的 App 带运行包、后台服务的启动器和 plist（Linux 的服务由 install-linux.sh 装，工单 #810）。
+  # App 带的运行包：先在仓库根运行 scripts/desktop/pack-runtime.ts，它把 bytezard-lead-runtime-<版本>-arm64.tar.gz 写到 out/。
+  # 壳在 Resources/runtime/ 里找它（desktop/src/runtime-bundle.ts 的 findBundledRuntime）。
+  extraResources:
+    - from: ../out
+      to: runtime
+      filter:
+        - bytezard-lead-runtime-*-arm64.tar.gz
+    # 后台服务的启动器（工单 #541，desktop/src/agent-boot.ts）：launchd 拉起 App 的程序，它在 Contents/Resources/ 里找这个文件。
+    # 放在 asar 外面：App 的程序当 Node 用时，从普通文件 require 最稳。
+    - from: dist/agent-boot.cjs
+      to: agent-boot.cjs
+  # SMAppService 要的 plist（工单 #541，desktop/src/app-service.ts）：必须在 Contents/Library/LaunchAgents/ 下面。
+  extraFiles:
+    - from: assets/LaunchAgents
+      to: Library/LaunchAgents
+    # 后台服务的启动器（desktop/native/service-launcher.c，desktop/scripts/build.mjs 编）：plist 的 BundleProgram。
+    - from: dist/service-launcher
+      to: MacOS/service-launcher
   category: public.app-category.productivity
   # App 图标「π 水母」（用户 2026-11-05 选定）。原稿和生成脚本在 docs/design/app-icon/。
   icon: assets/AppIcon.icns
@@ -68,3 +69,22 @@ dmg:
       y: 150
       type: link
       path: /Applications
+# Linux 的桌面端（工单 #810）：和 macOS 同一份主进程和网页，打成 tar.gz，x64 和 arm64 各一个（release-linux.yml 在各自
+# 架构的 runner 上打）。选 tar.gz 不选 AppImage：AppImage 要 FUSE 2，Ubuntu 24.04 和 Arch（Omarchy）缺省都没装；
+# install-linux.sh 已经按「解到 versions/<版本>、换 current 软链接、起不来就换回去」管运行包，桌面端照样管，
+# 应用菜单的 .desktop 文件和图标也由它写（scripts/linux/install.sh）。不打 deb 或 pacman 包：那要 sudo，
+# 并且每个发行版一套。附件名带 linux-，和 macOS、Android 的不重名。
+# 不带运行包：Linux 的后台服务由 install-linux.sh 装成 systemd 用户服务，App 只连它（desktop/src/linux-service.ts）。
+linux:
+  target:
+    - target: tar.gz
+  # 可执行文件 resources/../bytezard-lead；.desktop 文件的 Exec 和 ~/.local/bin/bytezard-lead 都指向它。
+  executableName: bytezard-lead
+  artifactName: bytezard-lead-desktop-${version}-linux-${arch}.${ext}
+  icon: assets/linux-icon.png
+  category: Office
+  synopsis: Bytezard Lead
+  # 窗口图标（desktop/src/platform.ts 的 windowIcon）和应用菜单的图标（install-linux.sh 装到 hicolor/512x512）。
+  extraResources:
+    - from: assets/linux-icon.png
+      to: icon.png

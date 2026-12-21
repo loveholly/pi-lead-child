@@ -286,7 +286,7 @@ The dmg is on the [Releases](../../releases/latest) page of this repository. To 
 
 ## Install on Linux
 
-On Linux you install the daemon and the `plc` command. There is no desktop app yet: you use the web page that the daemon serves, or your phone. Bundles exist for x86_64 (`x64`) and ARM64 (`arm64`). The `release-linux` workflow installs them on Ubuntu 24.04 and in an Arch Linux container. The install script is written for distributions that use apt-get, pacman or dnf, for example Debian, Omarchy and Fedora. Linux support is new: if something does not work, run `verify-linux-host.sh` (see below) and send the report.
+On Linux you install the daemon, the `plc` command and the desktop app. The desktop app is the same Electron app as on macOS: it opens in its own window and connects to the daemon. You can also use the web page that the daemon serves, or your phone. Bundles exist for x86_64 (`x64`) and ARM64 (`arm64`). The `release-linux` workflow installs them on Ubuntu 24.04 and in an Arch Linux container. The install script is written for distributions that use apt-get, pacman or dnf, for example Debian, Omarchy and Fedora. Linux support is new: if something does not work, run `verify-linux-host.sh` (see below) and send the report.
 
 Run the install script as your own user, not as root. It uses sudo only to install system packages.
 
@@ -297,7 +297,7 @@ curl -fsSLO https://github.com/loveholly/pi-lead-child/releases/latest/download/
 bash install-linux.sh --repository loveholly/pi-lead-child --install-deps
 ```
 
-The script picks the `x64` or `arm64` bundle for your machine. It downloads `manifest-linux-<arch>.json` and the bundle from the latest release, and checks the bundle against the SHA-256 in the manifest. To install a given version, add `--version <x.y.z>`, for example `--version 1.20.0` (no `v`).
+The script picks the `x64` or `arm64` bundle for your machine. It downloads `manifest-linux-<arch>.json`, the bundle and the desktop app from the latest release, and checks both against the SHA-256 in the manifest. To install a given version, add `--version <x.y.z>`, for example `--version 1.20.0` (no `v`).
 
 A release gets its Linux files some minutes after it is published: the `release-linux` workflow builds and tests them first. If the download fails with 404, wait and try again, or install an earlier version with `--version`.
 
@@ -305,19 +305,22 @@ A release gets its Linux files some minutes after it is published: the `release-
 
 Use this way on a machine without network access, or when you want to check the files first.
 
-1. On the [Releases](../../releases/latest) page, download three files: `bytezard-lead-runtime-<version>-linux-x64.tar.gz`, `manifest-linux-x64.json` and `install-linux.sh`. On an ARM64 machine, use the `linux-arm64` files. The release also has `verify-linux-host.sh`, a check script.
+1. On the [Releases](../../releases/latest) page, download four files into one folder: `bytezard-lead-runtime-<version>-linux-x64.tar.gz`, `bytezard-lead-desktop-<version>-linux-x64.tar.gz`, `manifest-linux-x64.json` and `install-linux.sh`. On an ARM64 machine, use the `linux-arm64` files. The release also has `verify-linux-host.sh`, a check script.
 2. Run the install script:
 
    ```sh
    bash install-linux.sh --install-deps --archive bytezard-lead-runtime-<version>-linux-x64.tar.gz --manifest manifest-linux-x64.json
    ```
 
-`--install-deps` needs the network for the package manager. On a machine without network access, install the system packages first (see below), then leave out `--install-deps`. If you leave out `--manifest`, the script does not check the SHA-256 of the bundle.
+The script finds the desktop app next to the bundle through the manifest. `--install-deps` needs the network for the package manager. On a machine without network access, install the system packages first (see below), then leave out `--install-deps`. If you leave out `--manifest`, the script does not check the SHA-256 of the bundle, and you give the desktop app with `--desktop <file>`.
 
 ### After the install
 
-1. Run `plc doctor`. It shows the sandbox packages, the service and where your secrets are kept.
-2. Run `plc daemon status`. Open the gateway address that it shows, and scan the code with your phone to pair it.
+1. Open **Bytezard Lead** from the app menu of your desktop (GNOME Activities, KDE menu, or the Omarchy app launcher). You can also run `bytezard-lead` in a terminal. The window connects to the service. If the service is stopped, the app starts it.
+2. Run `plc doctor`. It shows the sandbox packages, the service and where your secrets are kept.
+3. To pair your phone, run `plc daemon status`. Open the gateway address that it shows, and scan the code with your phone.
+
+If the app shows "The Bytezard Lead service is not installed", run the install script (see above). If the window does not open on Ubuntu, allow user namespaces (see "If the sandbox does not start on Linux" below): the window's sandbox needs them, the same as the command sandbox.
 
 If the shell does not find `plc`, add `~/.local/bin` to your `PATH`. The script prints the command for this.
 
@@ -349,14 +352,17 @@ The script also checks that bubblewrap can create a user namespace. If it cannot
 - It checks the bundle against the SHA-256 in the manifest, unpacks it to `~/.local/share/bytezard-lead/runtime/versions/<version>/` and runs its self-check.
 - It backs up the ledger, then starts the systemd user service `bytezard-lead.service`. It turns on linger, so the service runs after you log out and starts at boot.
 - It links `~/.local/bin/plc`.
+- It unpacks the desktop app to `~/.local/share/bytezard-lead/desktop/versions/<version>/` before it changes anything. After the service runs, it switches to the new app and writes the app menu entry (`~/.local/share/applications/bytezard-lead.desktop`), its icon, and the `~/.local/bin/bytezard-lead` link.
 
-Options: `--no-service` starts a background process instead of the systemd user service. `--no-linger` does not turn on linger; the service then stops when you log out. Run `bash install-linux.sh --help` for the full list.
+The desktop app is a `.tar.gz`, not an AppImage. An AppImage needs FUSE 2, which Ubuntu 24.04 and Arch do not install by default. With a plain archive, the script manages the app the same way as the service: it keeps the previous version and goes back to it.
+
+Options: `--no-service` starts a background process instead of the systemd user service. `--no-linger` does not turn on linger; the service then stops when you log out. `--no-desktop` does not install or change the desktop app. Run `bash install-linux.sh --help` for the full list.
 
 The data folder is `~/.local/share/bytezard-lead/`. If `PLC_DATA_DIR` is set, the script uses that folder. If `XDG_DATA_HOME` is set, it uses `$XDG_DATA_HOME/bytezard-lead`.
 
 ### Upgrade on Linux
 
-Linux has no one-click update. To upgrade, download the newest `install-linux.sh` and run the install again:
+Linux has no one-click update. To upgrade the service and the desktop app, download the newest `install-linux.sh` and run the install again:
 
 ```sh
 curl -fsSLO https://github.com/loveholly/pi-lead-child/releases/latest/download/install-linux.sh
@@ -365,7 +371,7 @@ bash install-linux.sh --repository loveholly/pi-lead-child
 
 With downloaded files, run the `--archive ... --manifest ...` command with the new files. You can leave out `--install-deps` when the packages are already installed.
 
-Your data and settings in the data folder stay. The script backs up the ledger first. If the new version does not start, the script restores the backup and starts the previous version again. It keeps the previous version and deletes older ones.
+Your data and settings in the data folder stay. The script backs up the ledger first. If the new version does not start, the script restores the backup and starts the previous version again; the desktop app also stays at its previous version. It keeps the previous version and deletes older ones. Close the app and open it again to use the new version.
 
 ### Uninstall on Linux
 
@@ -373,7 +379,7 @@ Your data and settings in the data folder stay. The script backs up the ledger f
 bash install-linux.sh --uninstall
 ```
 
-This stops and removes the systemd user service, and removes the `~/.local/bin/plc` link. Your data stays in `~/.local/share/bytezard-lead/`. To remove the data and the installed versions too, delete that folder. The install turned on linger for your user; to turn it off, run `loginctl disable-linger`.
+This stops and removes the systemd user service, removes the desktop app with its app menu entry and icon, and removes the `~/.local/bin/plc` and `~/.local/bin/bytezard-lead` links. Your data stays in `~/.local/share/bytezard-lead/`. To remove the data and the installed versions too, delete that folder. The install turned on linger for your user; to turn it off, run `loginctl disable-linger`.
 
 ### If the sandbox does not start on Linux
 
@@ -398,7 +404,7 @@ Fairy and the executors run commands in a bubblewrap sandbox. Commands never run
 
 ### What Linux does not have yet
 
-- There is no desktop app: no tray icon, no desktop notifications, no one-click update, and the "open file" action is not available.
+- The desktop app has no tray icon and no one-click update (the install script updates it). It shows desktop notifications only while it is open. The "open file" action is not available.
 - The sandbox blocks the `.git/hooks` and `.git/config` of each repository that it finds in your home folder, down to 6 levels. bubblewrap cannot match a pattern such as "every repository". A repository that is deeper, or that was made in the last 5 minutes, is not blocked.
 - The sandbox cannot give an executor your ssh-agent. The daemon pushes the ticket branches for them.
 - The Hindsight memory service is not tested on Linux. The default memory (SQLite) works.

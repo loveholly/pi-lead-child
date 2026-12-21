@@ -53,9 +53,11 @@ describe("packaging", () => {
     expect(pkg.productName).toBe("Bytezard Lead");
   });
 
-  it("builds only arm64, with an ad-hoc signature and no Hardened Runtime", () => {
-    expect(builder).toMatch(/arch:\n\s+- arm64\n/);
-    expect(builder).not.toMatch(/x64|universal/);
+  // macOS 只出 arm64。Linux 一段（工单 #810）由 release-linux 按架构各打一次，不在 mac 一段里。
+  it("builds only arm64 for macOS, with an ad-hoc signature and no Hardened Runtime", () => {
+    const mac = builder.slice(builder.indexOf("\nmac:\n"), builder.indexOf("\ndmg:\n"));
+    expect(mac).toMatch(/arch:\n\s+- arm64\n/);
+    expect(mac).not.toMatch(/x64|universal/);
     expect(line("identity")).toBe('"-"');
     expect(line("hardenedRuntime")).toBe("false");
     expect(line("npmRebuild")).toBe("false");

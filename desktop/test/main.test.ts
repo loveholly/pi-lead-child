@@ -27,6 +27,9 @@ class Emitter {
 class FakeContents extends Emitter {
   url = "";
   sent: Array<{ channel: string; value: unknown }> = [];
+  async capturePage() {
+    return { toPNG: () => Buffer.from("png") };
+  }
   openHandler: ((details: { url: string }) => { action: string; overrideBrowserWindowOptions?: unknown }) | null = null;
   send(channel: string, value: unknown) {
     this.sent.push({ channel, value });
@@ -71,6 +74,9 @@ function fakeElectron(o: { packaged?: boolean; inApplications?: boolean; languag
     setTitle(title: string) {
       this.title = title;
     }
+    getTitle() {
+      return this.title;
+    }
     isDestroyed() {
       return false;
     }
@@ -111,6 +117,7 @@ function fakeElectron(o: { packaged?: boolean; inApplications?: boolean; languag
     moveToApplicationsFolder: vi.fn(() => true),
     setAboutPanelOptions: vi.fn(),
     quit: vi.fn(),
+    exit: vi.fn(),
   });
   const electron = {
     app,
@@ -172,24 +179,33 @@ function progress(stage: InstallProgress["stage"], extra: Partial<InstallProgres
   };
 }
 
-function setup(o: Parameters<typeof fakeElectron>[0] & { install?: ShellOptions["runInstall"]; dataDir?: string; createUpdater?: ShellOptions["createUpdater"] } = {}) {
+function setup(o: Parameters<typeof fakeElectron>[0] & {
+  install?: ShellOptions["runInstall"]; dataDir?: string; createUpdater?: ShellOptions["createUpdater"];
+  platform?: ShellOptions["platform"]; connectService?: ShellOptions["connectService"]; env?: NodeJS.ProcessEnv;
+} = {}) {
   const subscribeNotifications = vi.fn((_options: Parameters<NonNullable<ShellOptions["subscribeNotifications"]>>[0]) => ({ stop: vi.fn() }));
   const dataDir = o.dataDir ?? join(tempDir("plc-desktop-main-"), "Application Support", "Bytezard Lead");
   const distDir = join(tempDir("plc-desktop-dist-"), "dist");
   const fake = fakeElectron(o);
   const runInstall = vi.fn(o.install ?? (async () => progress("ready")));
+  const connectService = vi.fn(o.connectService ?? (async () => progress("ready")));
   const collectDiagnostics = vi.fn(async () => "doctor output\n");
+  const exit = vi.fn();
   startShell(fake.electron, {
     distDir,
     runtimeDir: join(distDir, "..", "runtime"),
-    env: { PLC_DATA_DIR: dataDir },
+    env: { PLC_DATA_DIR: dataDir, ...o.env },
     runInstall,
     collectDiagnostics,
     subscribeNotifications,
+    // 测试缺省按 macOS 走（CI 在 Linux 上跑），Linux 的测试明写 platform: "linux"。
+    platform: o.platform ?? "darwin",
+    connectService,
+    exit,
     ...(o.createUpdater ? { createUpdater: o.createUpdater } : {}),
   });
   const installPageUrl = pathToFileURL(join(distDir, "renderer", "install.html")).href;
-  return { ...fake, dataDir, distDir, runInstall, collectDiagnostics, installPageUrl, subscribeNotifications };
+  return { ...fake, dataDir, distDir, runInstall, connectService, collectDiagnostics, installPageUrl, subscribeNotifications, exit };
 }
 
 describe("startShell", () => {
@@ -673,5 +689,110 @@ describe("desktop notifications", () => {
     const next = setup({ notifications: true, dataDir });
     await next.ready();
     expect(next.subscribeNotifications).not.toHaveBeenCalled();
+  });
+
+  // 工单 #810：Linux 用同一份主进程，差别来自 platform.ts。服务由 install-linux.sh 装好，App 只连它。
+  describe("on Linux", () => {
+    it("connects to the installed service instead of unpacking, without the Applications check or the self-update", async () => {
+      const createUpdater = vi.fn();
+      const shell = setup({ platform: "linux", packaged: true, inApplications: false, createUpdater });
+      await shell.ready();
+      expect(shell.connectService).toHaveBeenCalledTimes(1);
+      expect(shell.connectService.mock.calls[0]![0]).toMatchObject({ locale: "en", paths: { dataDir: shell.dataDir } });
+      expect(shell.runInstall).not.toHaveBeenCalled();
+      expect(shell.app.moveToApplicationsFolder).not.toHaveBeenCalled();
+      expect(createUpdater).not.toHaveBeenCalled();
+      expect(shell.windows[0]!.loaded.at(-1)).toEqual({ kind: "url", target: "http://127.0.0.1:47130/" });
+    });
+
+    it("uses the data folder that install-linux.sh uses when PLC_DATA_DIR is not set", async () => {
+      const home = tempDir("plc-desktop-linux-home-");
+      const fake = fakeElectron();
+      startShell(fake.electron, {
+        distDir: join(home, "dist"), runtimeDir: join(home, "runtime"), env: {}, home, platform: "linux",
+        connectService: async () => progress("ready"), subscribeNotifications: () => ({ stop: () => {} }),
+      });
+      expect(fake.app.setPath).toHaveBeenCalledWith("userData", join(home, ".local", "share", "bytezard-lead", "shell"));
+    });
+
+    it("shows the service error with retry, logs and diagnostics, and tries again on retry", async () => {
+      const failed = progress("failed", { error: { code: "service_not_installed", message: "not installed" } });
+      const shell = setup({ platform: "linux", connectService: async () => failed });
+      await shell.ready();
+      const view = shell.windows[0]!.webContents.lastView();
+      expect(view.error).toBe("not installed");
+      expect(view.actions.map((action) => action.id)).toEqual(["retry", "logs", "diagnostics"]);
+      await shell.invoke(IPC.act, shell.installPageUrl, "retry");
+      expect(shell.connectService).toHaveBeenCalledTimes(2);
+    });
+
+    it("puts Check for Updates in the Help menu and points to install-linux.sh", async () => {
+      const shell = setup({ platform: "linux", packaged: true });
+      await shell.ready();
+      const template = (shell.electron.Menu.setApplicationMenu as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)![0] as Array<{ role?: string; submenu?: Array<{ role?: string; label?: string }> }>;
+      expect(template.map((menu) => menu.role)).toEqual(["fileMenu", "editMenu", "viewMenu", "help"]);
+      expect(JSON.stringify(template)).not.toMatch(/services|hideOthers/);
+      shell.menuItem("Check for Updates…")!.click!();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(shell.dialog.showMessageBox.mock.calls.at(-1)!.at(-1)).toMatchObject({ message: "On Linux, install-linux.sh updates Bytezard Lead." });
+    });
+
+    it("subscribes to the daemon's notifications without the macOS confirmation", async () => {
+      const shell = setup({ platform: "linux", notifications: true });
+      await shell.ready();
+      expect(shell.subscribeNotifications).toHaveBeenCalledTimes(1);
+      expect(shell.windows[0]!.loaded.at(-1)).toEqual({ kind: "url", target: "http://127.0.0.1:47130/" });
+    });
+
+    it("gives the window the packaged icon, for the task bar", async () => {
+      const shell = setup({ platform: "linux", packaged: true });
+      expect(shell.windows).toHaveLength(0);
+      await shell.ready();
+      expect((shell.windows[0]!.options as { icon?: string }).icon).toBeUndefined();
+      const withIcon = setup({ platform: "linux", packaged: true });
+      writeFileSync(join(withIcon.distDir, "..", "icon.png"), "png");
+      await withIcon.ready();
+      expect((withIcon.windows[0]!.options as { icon?: string }).icon).toBe(join(withIcon.distDir, "..", "icon.png"));
+    });
+  });
+
+  // 工单 #810：CI 在 xvfb 里启动打包好的 App，用这个模式证明它能启动、能连上服务，并截图。
+  describe("the start smoke test", () => {
+    it("writes the result and a screenshot after the gateway page loads, then exits with 0", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const out = tempDir("plc-desktop-smoke-");
+        const shell = setup({ platform: "linux", env: { BYTEZARD_SHELL_SMOKE: out } });
+        const ready = shell.ready();
+        await vi.advanceTimersByTimeAsync(10_000);
+        await ready;
+        expect(shell.exit).toHaveBeenCalledWith(0);
+        const result = JSON.parse(readFileSync(join(out, "result.json"), "utf8")) as Record<string, unknown>;
+        expect(result).toMatchObject({ outcome: "gateway", gatewayUrl: "http://127.0.0.1:47130", url: "http://127.0.0.1:47130/", error: null });
+        expect(readFileSync(join(out, "window.png"), "utf8")).toBe("png");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("exits with 3 and keeps the install page when the service is not there", async () => {
+      const out = tempDir("plc-desktop-smoke-");
+      const failed = progress("failed", { error: { code: "service_not_installed", message: "not installed" } });
+      const shell = setup({ platform: "linux", env: { BYTEZARD_SHELL_SMOKE: out }, connectService: async () => failed });
+      await shell.ready();
+      await vi.waitFor(() => expect(shell.exit).toHaveBeenCalledWith(3));
+      const result = JSON.parse(readFileSync(join(out, "result.json"), "utf8")) as { outcome: string; error: { code: string }; url: string };
+      expect(result.outcome).toBe("install_page");
+      expect(result.error.code).toBe("service_not_installed");
+      expect(result.url).toBe(shell.installPageUrl);
+      expect(existsSync(join(out, "window.png"))).toBe(true);
+    });
+
+    it("does nothing special without the variable, or with a relative path", async () => {
+      const shell = setup({ platform: "linux", env: { BYTEZARD_SHELL_SMOKE: "relative/dir" } });
+      await shell.ready();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(shell.exit).not.toHaveBeenCalled();
+    });
   });
 });

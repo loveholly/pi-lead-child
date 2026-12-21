@@ -46,7 +46,7 @@ describe("the install page", () => {
     expect([...root.querySelectorAll("li")].map((li) => [li.dataset.step, li.dataset.state, li.textContent])).toEqual([
       ["unpack", "done", "Copy the program filesDone"],
       ["service", "running", "Set up the background serviceIn progress"],
-      ["start", "pending", "Start the service (on a busy Mac, this can take several minutes)Waiting"],
+      ["start", "pending", "Start the service (on a busy computer, this can take several minutes)Waiting"],
     ]);
     expect(root.querySelector(".detail")?.textContent).toBe("Setting up the background service.");
     expect(root.querySelector(".notice")?.textContent).toContain("added a background item. This is normal");

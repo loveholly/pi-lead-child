@@ -4,6 +4,10 @@
 // 装好以后，用户还没确认过这一份 App 的通知能显示时，先请用户发一条测试通知确认（notification-check.ts，设计第 8.6 节）。
 // 打包好的 App 每天检查一次新版，网页里点「更新」就换成新版并重开（updater.ts）。App 菜单里也能马上检查一次。
 //
+// macOS 和 Linux 共用这一份（工单 #810）。两个系统的差别（服务怎么来、要不要移到「应用程序」、更新、通知确认、菜单）
+// 都在 platform.ts，这里按它分支，不写散落的系统判断。Linux 的服务由 install-linux.sh 装好，App 只连它（linux-service.ts）。
+// 设了 BYTEZARD_SHELL_SMOKE 时做启动冒烟：连上以后截图、写结果、退出（smoke.ts）。
+//
 // Electron 由 index.ts 传进来，单元测试换成假的（desktop/test/main.test.ts），所以这里只 import electron 的类型。
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,6 +18,7 @@ import { aboutText, displayVersion, shellAbout } from "./build-info.js";
 import { collectDiagnostics as realCollectDiagnostics, runInstall as realRunInstall, type InstallProgress } from "./install.js";
 import { installView, isInstallAction, type InstallScreen, type InstallView, type NotificationCheckPhase } from "./install-view.js";
 import { readLeadName, rememberLeadName } from "./lead-name.js";
+import { connectLinuxService as realConnectLinuxService } from "./linux-service.js";
 import { pickLocale } from "./locale.js";
 import {
   appBuildIdentity,
@@ -24,8 +29,10 @@ import {
 } from "./notification-check.js";
 import { subscribeDesktopNotifications as realSubscribeNotifications, type DesktopNotifications } from "./notifications.js";
 import { shellPaths } from "./paths.js";
+import { shellPlatform, shellPlatformId, type ShellPlatformId } from "./platform.js";
 import { findBundledRuntime, installedVersion, needsUnpack, unpackRuntime } from "./runtime-bundle.js";
 import { shellMessages } from "./shell.messages.js";
+import { SMOKE_EXIT, smokeDir, writeSmokeResult } from "./smoke.js";
 import { execFile as realExecFile } from "./process.js";
 import { pairingHeaders, readShellPairingKey } from "./shell-pairing.js";
 import { appBundleOf, createUpdater as realCreateUpdater, UPDATE_TICK_MS, type ShellUpdateStatus, type Updater } from "./updater.js";
@@ -68,6 +75,12 @@ export interface ShellOptions {
   /** App 的可执行文件（process.execPath）：从它找到签名文件，算这一份 App 的标识；也从它找到要换掉的 .app。 */
   execPath?: string;
   createUpdater?: typeof realCreateUpdater;
+  /** 哪个系统的做法（platform.ts）。缺省按 process.platform。 */
+  platform?: ShellPlatformId;
+  /** Linux：连 install-linux.sh 装好的服务（linux-service.ts）。 */
+  connectService?: typeof realConnectLinuxService;
+  /** 冒烟结束时退出 App（缺省 app.exit）。 */
+  exit?: (code: number) => void;
 }
 
 function originOf(url: string): string | null {
@@ -88,10 +101,17 @@ function readOrNull(path: string): string | null {
 
 export function startShell(electron: ShellElectron, options: ShellOptions): void {
   const { app, BrowserWindow, ipcMain, shell, clipboard, Menu, session, Notification, dialog } = electron;
-  const paths = shellPaths(options.env ?? process.env, options.home);
+  const env = options.env ?? process.env;
+  const platform = shellPlatform(options.platform ?? shellPlatformId(process.platform));
+  const paths = shellPaths(env, options.home, platform.id);
   // 后台服务由这份 App 用 SMAppService 注册（工单 #541）。从仓库运行时没有，照旧写 plist。
-  // 测试的假 electron 没有 getLoginItemSettings 时也当作没有。
-  const appService = typeof app.getLoginItemSettings === "function" ? electronAppService(app, app.isPackaged) : null;
+  // 测试的假 electron 没有 getLoginItemSettings 时也当作没有。Linux 的服务不由 App 装，也没有。
+  const appService = platform.service === "bundled" && typeof app.getLoginItemSettings === "function"
+    ? electronAppService(app, app.isPackaged)
+    : null;
+  const connectService = options.connectService ?? realConnectLinuxService;
+  const smoke = smokeDir(env);
+  const exit = options.exit ?? ((code: number) => app.exit(code));
   const runInstall = options.runInstall ?? realRunInstall;
   const collectDiagnostics = options.collectDiagnostics ?? realCollectDiagnostics;
   const subscribeNotifications = options.subscribeNotifications ?? realSubscribeNotifications;
@@ -129,6 +149,8 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
   let testNotification: ElectronModule.Notification | null = null;
   // 一键更新：只有打包好的 App 才有（ready 以后建）。
   let updater: Updater | null = null;
+  // 冒烟：网关网页加载完的那一次 loadURL。
+  let gatewayLoad: Promise<void> | null = null;
 
   // App 的图标（electron-builder 放在 Resources/icon.icns）：解包时设成后台程序的访达图标（runtime-bundle.ts 的 setAgentIcon）。
   // 没打包时没有。
@@ -211,10 +233,11 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["http://*/*"] }, (details, callback) => {
       callback({ requestHeaders: pairingHeaders(details.requestHeaders, details.url, origin, key) });
     });
-    void window.loadURL(`${gatewayOrigin}/`);
+    gatewayLoad = window.loadURL(`${gatewayOrigin}/`);
+    void gatewayLoad.catch(() => {});
   };
 
-  const notificationsConfirmed = () => isNotificationConfirmed(paths.notificationCheckFile);
+  const notificationsConfirmed = () => !platform.confirmNotifications || isNotificationConfirmed(paths.notificationCheckFile);
 
   // App 开着时由它发桌面通知（设计第 8.6 节路径 A），但只在用户确认过这一份 App 的通知能显示以后。
   // 没确认时不订阅，daemon 照旧用 osascript 发：Electron 报了 show，系统也可能不显示，通知不能这样丢掉。
@@ -271,25 +294,29 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     note.show();
   };
 
-  const install = async (forceUnpack: boolean) => {
-    if (installing) return;
+  const install = async (forceUnpack: boolean): Promise<InstallProgress | null> => {
+    if (installing) return null;
     installing = true;
     status = null;
     try {
-      const progress = await runInstall(
-        { paths, bundled: findBundledRuntime(options.runtimeDir), locale, log: logInstall, icon: appIcon(), appService },
-        (next) => {
-          lastProgress = next;
-          screen = { kind: "progress", progress: next };
-          pushView();
-        },
-        { forceUnpack },
-      );
+      const onProgress = (next: InstallProgress) => {
+        lastProgress = next;
+        screen = { kind: "progress", progress: next };
+        pushView();
+      };
+      const progress = platform.service === "installed"
+        ? await connectService({ paths, locale, log: logInstall }, onProgress)
+        : await runInstall(
+          { paths, bundled: findBundledRuntime(options.runtimeDir), locale, log: logInstall, icon: appIcon(), appService },
+          onProgress,
+          { forceUnpack },
+        );
       lastProgress = progress;
       screen = { kind: "progress", progress };
       pushView();
       refreshAboutPanel();
       if (progress.stage === "ready" && progress.gatewayUrl) afterInstall(progress.gatewayUrl);
+      return progress;
     } finally {
       installing = false;
     }
@@ -341,6 +368,8 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
   };
 
   const createWindow = () => {
+    // Linux 的窗口图标（任务栏、Alt-Tab）。macOS 用 .app 的图标。
+    const windowIcon = platform.windowIcon(join(options.runtimeDir, ".."), app.isPackaged);
     const win = new BrowserWindow({
       width: 1280,
       height: 840,
@@ -349,6 +378,7 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
       title: leadName,
       show: false,
       webPreferences: webPreferences(),
+      ...(windowIcon ? { icon: windowIcon } : {}),
     });
     win.once("ready-to-show", () => win.show());
     guardContents(win.webContents);
@@ -396,6 +426,10 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     const m = shellMessages(locale).update;
     const show = (options: ElectronModule.MessageBoxOptions) =>
       (window && !window.isDestroyed() ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options));
+    if (!platform.selfUpdate) {
+      await show({ type: "info", message: m.linuxInstaller, detail: m.linuxInstallerDetail, buttons: [m.ok] });
+      return;
+    }
     if (!updater) {
       await show({ type: "info", message: m.notInstalled, buttons: [m.ok] });
       return;
@@ -441,39 +475,22 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     locale = pickLocale(app.getPreferredSystemLanguages());
     leadName = readLeadName(paths.leadNameFile);
     refreshAboutPanel();
-    // 只用系统的菜单角色：菜单里的 App 名来自 Info.plist（Bytezard Lead），没有 Electron 缺省菜单里的帮助链接。
-    // App 菜单照 appMenu 角色的顺序写出来，在「关于」下面加「检查更新…」（用户 2026-11-05）。
-    Menu.setApplicationMenu(Menu.buildFromTemplate([
-      {
-        label: app.name,
-        submenu: [
-          { role: "about" },
-          { label: shellMessages(locale).update.menu, click: () => void checkForUpdates() },
-          { type: "separator" },
-          { role: "services" },
-          { type: "separator" },
-          { role: "hide" },
-          { role: "hideOthers" },
-          { role: "unhide" },
-          { type: "separator" },
-          { role: "quit" },
-        ],
-      },
-      { role: "editMenu" },
-      { role: "viewMenu" },
-      { role: "windowMenu" },
-    ]));
+    // 菜单按系统的习惯（platform.ts）：两边都有「检查更新…」。
+    Menu.setApplicationMenu(Menu.buildFromTemplate(platform.menu(
+      { appName: app.name, checkForUpdates: shellMessages(locale).update.menu },
+      () => void checkForUpdates(),
+    )));
     window = createWindow();
     // isSupported() 让 Electron 建好通知的 presenter，它在这时向系统申请通知授权：第一次打开 App 时 macOS 弹权限卡。
     // daemon 还没起来时，订阅会隔一会儿重连。
     notificationsSupported = Notification.isSupported();
     appBuild = appBuildIdentity({ packaged: app.isPackaged, execPath: options.execPath ?? process.execPath, version: app.getVersion() });
     startNotifications();
-    if (app.isPackaged) {
+    if (app.isPackaged && platform.selfUpdate) {
       const execPath = options.execPath ?? process.execPath;
       updater = createUpdater({
         paths,
-        env: options.env ?? process.env,
+        env,
         currentVersion: app.getVersion(),
         appBundle: appBundleOf(execPath),
         fetch: (url, init) => electron.net.fetch(url, init),
@@ -500,13 +517,37 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     }
     await window.loadFile(installPage);
     // 不在「应用程序」里时先请用户移过去（设计第 4.2 节第 1 步）。开发时（electron .）不检查。
-    if (app.isPackaged && !app.isInApplicationsFolder()) {
+    if (app.isPackaged && platform.requiresApplicationsFolder && !app.isInApplicationsFolder()) {
       screen = { kind: "move", error: null };
       pushView();
       return;
     }
-    await install(false);
+    if (!smoke) {
+      await install(false);
+      return;
+    }
+    // 冒烟：等不到结果也要退出，CI 不能挂在这里。
+    const timer = setTimeout(() => {
+      void writeSmokeResult(smoke, smokeBase("timeout", null, lastProgress?.error ?? null), window).finally(() => exit(SMOKE_EXIT.timeout));
+    }, 240_000);
+    const progress = await install(false);
+    if (progress?.stage === "ready" && gatewayLoad) {
+      await gatewayLoad.catch(() => {});
+      // 网关的网页是单页应用：加载完以后再等它画出第一屏。
+      await new Promise((resolve) => setTimeout(resolve, 8_000));
+      clearTimeout(timer);
+      await writeSmokeResult(smoke, smokeBase("gateway", progress.gatewayUrl, null), window);
+      exit(SMOKE_EXIT.gateway);
+      return;
+    }
+    clearTimeout(timer);
+    await writeSmokeResult(smoke, smokeBase("install_page", null, progress?.error ?? null), window);
+    exit(SMOKE_EXIT.installPage);
   });
+
+  function smokeBase(outcome: "gateway" | "install_page" | "timeout", gatewayUrl: string | null, error: { code: string; message: string } | null) {
+    return { outcome, gatewayUrl, error, platform: process.platform, version: app.getVersion() };
+  }
 }
 
 /** 开发时（没有打包）运行包在仓库根的 out/（scripts/desktop/pack-runtime.ts 的输出）；打包后在 Resources/runtime。 */
