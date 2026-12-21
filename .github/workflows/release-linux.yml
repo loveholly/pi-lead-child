@@ -1,13 +1,19 @@
-# Linux 的运行包、安装和最小任务（工单 #789），发版时把运行包挂到 release 上。四组 job：
-# - package：在 Linux 上打 x64 和 arm64 的运行包（scripts/desktop/pack-runtime.ts --platform linux），跑运行包的冒烟测试，
-#   把 tar.gz、manifest-linux-<架构>.json、scripts/linux/install.sh 和 scripts/linux/e2e/verify-host.sh 存成 workflow 的产物。
-# - install-ubuntu：在 ubuntu-24.04 上按 README 的步骤装（install.sh 用 apt-get 装依赖），systemd 用户单元常驻，
-#   派一个最小任务（pi 执行者，模型是本机的假模型 scripts/linux/e2e/fake-model.mjs，不要密钥），
-#   再升级到下一个版本（数据要在），最后装一个起不来的版本，看它回滚到上一个版本。
+# Linux 的运行包、桌面端、安装和最小任务（工单 #789、#810），发版时把它们挂到 release 上。四组 job：
+# - package：在 Linux 上打 x64 和 arm64 的运行包（scripts/desktop/pack-runtime.ts --platform linux），跑运行包的冒烟测试；
+#   用 macOS 那一份 Electron 壳（desktop/）打桌面端的 tar.gz，记进 manifest-linux-<架构>.json（大小和 SHA-256），
+#   在 xvfb 里启动它一次（没装服务，应停在安装页，scripts/linux/e2e/desktop-smoke.sh），截图存成 desktop-smoke-<架构>；
+#   把两个 tar.gz、manifest、scripts/linux/install.sh 和 scripts/linux/e2e/verify-host.sh 存成 workflow 的产物。
+# - install-ubuntu：x64（ubuntu-24.04）和 arm64（ubuntu-24.04-arm）各跑一次。按 README 的步骤装（install.sh 用 apt-get
+#   装依赖），systemd 用户单元常驻，应用菜单里有桌面端的入口；停掉服务后从入口的 Exec 在 xvfb 里打开桌面端，它要把服务
+#   拉起来并打开网关的网页（截图）；派一个最小任务（pi 执行者，模型是本机的假模型 scripts/linux/e2e/fake-model.mjs，
+#   不要密钥）；再带着 manifest 升级运行包和桌面端（数据要在，桌面端换到新版本）；装一个起不来的版本，运行包和桌面端都
+#   留在上一个版本；最后卸载，菜单入口要一起去掉。
+#
+# 下载会偶尔断（2026-12-21 PR 上 npm ci 的 ECONNRESET）：npm ci 失败时隔一会儿重试，共 3 次；apt-get 带 Acquire::Retries。
 # - install-arch：在 archlinux 容器（特权）里跑 install.sh（pacman 装依赖）并启动 daemon，再派同样的最小任务。
 #   容器里没有 systemd 用户实例，install 退回后台进程（ops install 写明原因）。
-# - publish：只在发版时跑（release 发布，或 workflow_dispatch 填了 tag）。前三组都通过后，把两个架构的 tar.gz、
-#   manifest-linux-<架构>.json、install-linux.sh 和 verify-linux-host.sh 上传到这个 tag 的 release。
+# - publish：只在发版时跑（release 发布，或 workflow_dispatch 填了 tag）。前三组都通过后，把两个架构的运行包和桌面端
+#   tar.gz、manifest-linux-<架构>.json、install-linux.sh 和 verify-linux-host.sh 上传到这个 tag 的 release。
 #
 # 和 release-macos、release-android 一起发版（docs/desktop/release-notes-template.md）：
 # - release 由仓库所有者在 GitHub 上发布，三个 workflow 都由同一个 release published 事件触发，都只往这个 release 上传，
@@ -93,7 +99,13 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          for attempt in 1 2 3; do
+            npm ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning title=npm ci failed::attempt $attempt of 3 failed; trying again in 20 s"
+            sleep 20
+          done
 
       - name: Build
         run: npm run build && npm run build:web
@@ -104,10 +116,59 @@ jobs:
       - name: Smoke-test the runtime bundle
         run: node --import tsx scripts/desktop/smoke-runtime.ts out/runtime
 
+      # 桌面端：和 macOS 同一份壳（desktop/），electron-builder 打成 tar.gz（desktop/desktop-builder.yml 的 linux 一段）。
+      # electron 的 postinstall 从 GitHub 下载 Electron：和上面一样，失败时重试。
+      - name: Install the shell dependencies
+        working-directory: desktop
+        run: |
+          for attempt in 1 2 3; do
+            npm ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning title=npm ci failed::attempt $attempt of 3 failed; trying again in 20 s"
+            sleep 20
+          done
+
+      - name: Set the app version, the build number and the commit
+        working-directory: desktop
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npm pkg set "buildInfo.build=$(date -u +%Y%m%d%H%M)" "buildInfo.commit=$GITHUB_SHA"
+
+      - name: Build the desktop app
+        working-directory: desktop
+        run: npm run dist -- --linux tar.gz "--$ARCH" --publish never
+
+      - name: Add the desktop app to manifest-linux-<arch>.json (install-linux.sh checks it)
+        run: node --import tsx scripts/desktop/add-linux-desktop.ts --manifest "out/manifest-linux-${ARCH}.json" --desktop "out/desktop/bytezard-lead-desktop-${VERSION}-linux-${ARCH}.tar.gz"
+
+      # 这里没装服务：App 要能启动、画出窗口，停在「服务没装」的安装页。连服务、拉起服务在 install-ubuntu 里测。
+      # Ubuntu 24.04 的 AppArmor 不让普通用户建用户命名空间，Chromium 的沙箱要它（install.sh 也提示同一个改法）。
+      - name: The desktop app starts (xvfb, no service installed)
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends xvfb xauth x11-utils dbus imagemagick \
+            libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6 libnotify4 libatk-bridge2.0-0t64
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          mkdir -p "$RUNNER_TEMP/desktop-app"
+          tar -xzf "out/desktop/bytezard-lead-desktop-${VERSION}-linux-${ARCH}.tar.gz" -C "$RUNNER_TEMP/desktop-app"
+          program="$(find "$RUNNER_TEMP/desktop-app" -maxdepth 2 -type f -name bytezard-lead | head -n 1)"
+          PLC_DATA_DIR="$RUNNER_TEMP/desktop-data" bash scripts/linux/e2e/desktop-smoke.sh "$program" "$RUNNER_TEMP/desktop-smoke" install_page
+          grep -q '"code": "service_not_installed"' "$RUNNER_TEMP/desktop-smoke/result.json"
+
+      - name: Keep the desktop screenshot
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-smoke-${{ matrix.arch }}
+          path: ${{ runner.temp }}/desktop-smoke
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Collect the installable files
         run: |
           mkdir -p dist-linux
           cp "out/bytezard-lead-runtime-${VERSION}-linux-${ARCH}.tar.gz" "out/manifest-linux-${ARCH}.json" dist-linux/
+          cp "out/desktop/bytezard-lead-desktop-${VERSION}-linux-${ARCH}.tar.gz" dist-linux/
           cp scripts/linux/install.sh dist-linux/install-linux.sh
           cp scripts/linux/e2e/verify-host.sh dist-linux/verify-linux-host.sh
           ls -l dist-linux
@@ -122,18 +183,28 @@ jobs:
 
   install-ubuntu:
     needs: [package]
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - name: Check out (for the end-to-end scripts)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Fetch the x64 bundle
+      - name: Fetch the bundle of this architecture
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-x64
+          name: linux-${{ matrix.arch }}
           path: dist-linux
 
       # Ubuntu 23.10 起 AppArmor 不让普通用户建用户命名空间，bubblewrap 建不了沙箱。install.sh 会检查并给出这条改法。
@@ -163,8 +234,8 @@ jobs:
       - name: Install as the README says (apt-get installs the packages)
         run: |
           bash dist-linux/install-linux.sh --install-deps \
-            --archive dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz \
-            --manifest dist-linux/manifest-linux-x64.json 2>&1 | tee "$RUNNER_TEMP/evidence/install.log"
+            --archive dist-linux/bytezard-lead-runtime-*-linux-"$ARCH".tar.gz \
+            --manifest "dist-linux/manifest-linux-$ARCH.json" 2>&1 | tee "$RUNNER_TEMP/evidence/install.log"
 
       - name: The daemon runs under systemd
         run: |
@@ -173,6 +244,30 @@ jobs:
           systemctl --user is-active bytezard-lead.service
           ~/.local/bin/plc daemon status | tee "$RUNNER_TEMP/evidence/daemon-status.txt"
           ~/.local/bin/plc doctor | tee "$RUNNER_TEMP/evidence/doctor.txt" || true
+
+      # install-linux.sh 从 manifest 找到旁边的桌面端，核对 SHA-256，装好应用菜单的入口和图标。
+      - name: The app menu has Bytezard Lead
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y -q --no-install-recommends desktop-file-utils xvfb xauth x11-utils dbus imagemagick \
+            libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6 libnotify4 libatk-bridge2.0-0t64
+          entry=~/.local/share/applications/bytezard-lead.desktop
+          { echo "## menu entry"; cat "$entry"; } | tee "$RUNNER_TEMP/evidence/desktop.txt"
+          desktop-file-validate "$entry"
+          test -s ~/.local/share/icons/hicolor/512x512/apps/bytezard-lead.png
+          test -x ~/.local/share/bytezard-lead/desktop/current/bytezard-lead
+          grep -q "SHA-256 of the desktop app matches the manifest" "$RUNNER_TEMP/evidence/install.log"
+
+      # 和用户从应用菜单打开一样：取入口的 Exec 运行。服务先停掉，App 要把它拉起来，再打开网关的网页，截图。
+      - name: The desktop app starts the stopped service and opens the gateway (xvfb)
+        run: |
+          systemctl --user stop bytezard-lead.service
+          program="$(sed -n 's/^Exec="\(.*\)"$/\1/p' ~/.local/share/applications/bytezard-lead.desktop)"
+          test -x "$program"
+          bash scripts/linux/e2e/desktop-smoke.sh "$program" "$RUNNER_TEMP/evidence/desktop" gateway 2>&1 \
+            | tee -a "$RUNNER_TEMP/evidence/desktop.txt"
+          systemctl --user is-active bytezard-lead.service
+          ~/.local/bin/plc daemon status
 
       # 和用户在自己机器上跑的是同一份检查脚本；装好以后它不该报任何问题。
       - name: Host report (verify-linux-host.sh)
@@ -185,14 +280,25 @@ jobs:
           ~/.local/share/bytezard-lead/runtime/current/bin/lead-agent scripts/linux/e2e/minimal-task.mjs --timeout 600 \
             2>&1 | tee "$RUNNER_TEMP/evidence/minimal-task.log"
 
-      - name: Upgrade to a newer version and keep the data
+      # 和 README 的升级一样带着 manifest：运行包和桌面端都按 SHA-256 核对，桌面端也换到新版本，菜单入口还在。
+      - name: Upgrade the service and the desktop app to a newer version and keep the data
         run: |
           before="$(readlink ~/.local/share/bytezard-lead/runtime/current)"
+          desktop_before="$(readlink ~/.local/share/bytezard-lead/desktop/current)"
           tickets_before="$(~/.local/bin/plc list -v all | wc -l)"
-          bash scripts/linux/e2e/repack.sh dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz "$RUNNER_TEMP/upgrade" 0.0.2-ci.upgrade
+          bash scripts/linux/e2e/repack.sh dist-linux/bytezard-lead-runtime-*-linux-"$ARCH".tar.gz "$RUNNER_TEMP/upgrade" 0.0.2-ci.upgrade
+          bash scripts/linux/e2e/repack-desktop.sh dist-linux/bytezard-lead-desktop-*-linux-"$ARCH".tar.gz "$RUNNER_TEMP/upgrade" 0.0.2-ci.upgrade
           bash dist-linux/install-linux.sh \
-            --archive "$RUNNER_TEMP/upgrade/bytezard-lead-runtime-0.0.2-ci.upgrade-linux-x64.tar.gz" 2>&1 | tee "$RUNNER_TEMP/evidence/upgrade.log"
+            --archive "$RUNNER_TEMP/upgrade/bytezard-lead-runtime-0.0.2-ci.upgrade-linux-$ARCH.tar.gz" \
+            --manifest "$RUNNER_TEMP/upgrade/manifest-linux-$ARCH.json" 2>&1 | tee "$RUNNER_TEMP/evidence/upgrade.log"
           after="$(readlink ~/.local/share/bytezard-lead/runtime/current)"
+          desktop_after="$(readlink ~/.local/share/bytezard-lead/desktop/current)"
+          echo "desktop current: $desktop_before -> $desktop_after" | tee -a "$RUNNER_TEMP/evidence/upgrade.log"
+          grep -q "SHA-256 of the desktop app matches the manifest" "$RUNNER_TEMP/evidence/upgrade.log"
+          test "$desktop_after" = "versions/0.0.2-ci.upgrade"
+          test -d ~/.local/share/bytezard-lead/desktop/"$desktop_before"
+          test -x ~/.local/share/bytezard-lead/desktop/current/bytezard-lead
+          desktop-file-validate ~/.local/share/applications/bytezard-lead.desktop
           tickets_after="$(~/.local/bin/plc list -v all | wc -l)"
           echo "current: $before -> $after; ticket list lines: $tickets_before -> $tickets_after" | tee -a "$RUNNER_TEMP/evidence/upgrade.log"
           # 依赖都在时，脚本不调 sudo、不跑包管理器。
@@ -204,9 +310,11 @@ jobs:
 
       - name: A version that does not start is rolled back
         run: |
-          bash scripts/linux/e2e/repack.sh dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz "$RUNNER_TEMP/broken" 0.0.3-ci.broken --break
+          bash scripts/linux/e2e/repack.sh dist-linux/bytezard-lead-runtime-*-linux-"$ARCH".tar.gz "$RUNNER_TEMP/broken" 0.0.3-ci.broken --break
+          bash scripts/linux/e2e/repack-desktop.sh dist-linux/bytezard-lead-desktop-*-linux-"$ARCH".tar.gz "$RUNNER_TEMP/broken" 0.0.3-ci.broken
           if bash dist-linux/install-linux.sh \
-            --archive "$RUNNER_TEMP/broken/bytezard-lead-runtime-0.0.3-ci.broken-linux-x64.tar.gz" > "$RUNNER_TEMP/evidence/rollback.log" 2>&1; then
+            --archive "$RUNNER_TEMP/broken/bytezard-lead-runtime-0.0.3-ci.broken-linux-$ARCH.tar.gz" \
+            --manifest "$RUNNER_TEMP/broken/manifest-linux-$ARCH.json" > "$RUNNER_TEMP/evidence/rollback.log" 2>&1; then
             cat "$RUNNER_TEMP/evidence/rollback.log"
             echo "the broken version was installed without a rollback" >&2
             exit 1
@@ -214,7 +322,20 @@ jobs:
           cat "$RUNNER_TEMP/evidence/rollback.log"
           grep -q "rolled back: 0.0.2-ci.upgrade is running again" "$RUNNER_TEMP/evidence/rollback.log"
           test "$(readlink ~/.local/share/bytezard-lead/runtime/current)" = "versions/0.0.2-ci.upgrade"
+          # 服务起不来：桌面端也留在上一个版本，新解的那份删掉。
+          grep -q "the desktop app stays at 0.0.2-ci.upgrade" "$RUNNER_TEMP/evidence/rollback.log"
+          test "$(readlink ~/.local/share/bytezard-lead/desktop/current)" = "versions/0.0.2-ci.upgrade"
+          test ! -e ~/.local/share/bytezard-lead/desktop/versions/0.0.3-ci.broken
           ~/.local/bin/plc daemon status
+
+      - name: Uninstall removes the app menu entry and the desktop app
+        run: |
+          bash dist-linux/install-linux.sh --uninstall 2>&1 | tee -a "$RUNNER_TEMP/evidence/desktop.txt"
+          test ! -e ~/.local/share/applications/bytezard-lead.desktop
+          test ! -e ~/.local/share/icons/hicolor/512x512/apps/bytezard-lead.png
+          test ! -e ~/.local/bin/bytezard-lead
+          test ! -e ~/.local/share/bytezard-lead/desktop
+          if systemctl --user is-active --quiet bytezard-lead.service; then echo "the service still runs" >&2; exit 1; fi
 
       # 把证据的最后几行写成注释（annotation）：注释不用登录也能经 API 读到，作业日志和产物要登录才能看。
       # 通过时是 notice（工单里贴的实测证据从这里取），失败时是 error。一个步骤最多 10 条同类注释，这里的文件不超过 10 个。
@@ -242,7 +363,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: evidence-ubuntu
+          name: evidence-ubuntu-${{ matrix.arch }}
           path: ${{ runner.temp }}/evidence
           if-no-files-found: warn
           retention-days: 14
@@ -308,6 +429,8 @@ jobs:
         shell: sudo -u plcuser -H bash --noprofile --norc -eo pipefail {0}
         run: |
           for command in bwrap socat rg git secret-tool; do command -v "$command"; done | tee evidence/packages.txt
+          test -f ~/.local/share/applications/bytezard-lead.desktop
+          test -x ~/.local/share/bytezard-lead/desktop/current/bytezard-lead
           ~/.local/bin/plc daemon status | tee evidence/daemon-status.txt
           ~/.local/bin/plc doctor | tee evidence/doctor.txt || true
 
@@ -380,7 +503,7 @@ jobs:
           name: linux-arm64
           path: dist-linux/arm64
 
-      # 两个产物里的 install-linux.sh 和 verify-linux-host.sh 一样，传 x64 那份。
+      # 两个产物里的 install-linux.sh 和 verify-linux-host.sh 一样，传 x64 那份。桌面端的 tar.gz 每个架构一份。
       # release 不存在时不建（release 由仓库所有者发布，见文件开头），写一条警告就结束；查 release 的其他错误照常失败。
       - name: Upload to the release
         env:
@@ -399,6 +522,8 @@ jobs:
             "dist-linux/x64/manifest-linux-x64.json" \
             "dist-linux/arm64/bytezard-lead-runtime-${VERSION}-linux-arm64.tar.gz" \
             "dist-linux/arm64/manifest-linux-arm64.json" \
+            "dist-linux/x64/bytezard-lead-desktop-${VERSION}-linux-x64.tar.gz" \
+            "dist-linux/arm64/bytezard-lead-desktop-${VERSION}-linux-arm64.tar.gz" \
             "dist-linux/x64/install-linux.sh" \
             "dist-linux/x64/verify-linux-host.sh" \
             --clobber --repo "$GITHUB_REPOSITORY"

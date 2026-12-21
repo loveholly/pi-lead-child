@@ -228,9 +228,63 @@ describe("release-linux workflow", () => {
 
   it("does not share an asset name with the macOS or the Android release", () => {
     const linuxNames = [...uploadStep.run!.matchAll(/dist-linux\/(?:x64|arm64)\/([^"]+)"/g)].map((match) => match[1]!);
-    expect(linuxNames).toHaveLength(6);
+    expect(linuxNames).toHaveLength(8);
     for (const name of linuxNames) expect(name).toMatch(/linux/);
     expect(SOURCE).not.toMatch(/linux/);
+  });
+});
+
+// 工单 #810：Linux 的桌面端和 macOS 用同一份壳（desktop/），每个架构打一个 tar.gz，记进 manifest，启动冒烟以后才收进产物。
+describe("release-linux desktop app", () => {
+  const pkg = linux.jobs.package!;
+  const at = (pattern: RegExp) => pkg.steps.findIndex((step) => pattern.test(step.run ?? ""));
+
+  it("builds the desktop app from the macOS shell for each architecture and records it in the manifest", () => {
+    const build = pkg.steps.find((step) => step.name === "Build the desktop app")!;
+    expect(build["working-directory"]).toBe("desktop");
+    expect(build.run).toBe('npm run dist -- --linux tar.gz "--$ARCH" --publish never');
+    const add = at(/scripts\/desktop\/add-linux-desktop\.ts --manifest "out\/manifest-linux-\$\{ARCH\}\.json" --desktop "out\/desktop\/bytezard-lead-desktop-\$\{VERSION\}-linux-\$\{ARCH\}\.tar\.gz"$/);
+    const smoke = at(/desktop-smoke\.sh "\$program" "\$RUNNER_TEMP\/desktop-smoke" install_page/);
+    const collect = pkg.steps.findIndex((step) => step.name === "Collect the installable files");
+    expect(pkg.steps.indexOf(build)).toBeGreaterThan(at(/smoke-runtime\.ts/));
+    expect(add).toBeGreaterThan(pkg.steps.indexOf(build));
+    expect(smoke).toBeGreaterThan(add);
+    expect(collect).toBeGreaterThan(smoke);
+    expect(pkg.steps[collect]!.run).toContain('cp "out/desktop/bytezard-lead-desktop-${VERSION}-linux-${ARCH}.tar.gz" dist-linux/');
+  });
+
+  it("opens the app from its menu entry on Ubuntu, where it starts the stopped service, and removes the entry on uninstall", () => {
+    const ubuntu = linux.jobs["install-ubuntu"]!;
+    const names = ubuntu.steps.map((step) => step.name);
+    const open = ubuntu.steps.find((step) => step.name === "The desktop app starts the stopped service and opens the gateway (xvfb)")!;
+    expect(open.run).toContain("systemctl --user stop bytezard-lead.service");
+    expect(open.run).toContain("desktop-smoke.sh \"$program\" \"$RUNNER_TEMP/evidence/desktop\" gateway");
+    expect(open.run).toMatch(/systemctl --user is-active bytezard-lead\.service/);
+    expect(names.indexOf("The app menu has Bytezard Lead")).toBeLessThan(names.indexOf(open.name));
+    const uninstall = ubuntu.steps.find((step) => step.name === "Uninstall removes the app menu entry and the desktop app")!;
+    expect(uninstall.run).toContain("test ! -e ~/.local/share/applications/bytezard-lead.desktop");
+  });
+
+  // 返工（PR #159）：Ubuntu 的安装和桌面冒烟在两个架构上都跑；升级带着 manifest 和桌面包，桌面端也要换到新版本。
+  it("installs and opens the app on x64 and arm64, and upgrades and rolls back the desktop app with the service", () => {
+    const ubuntu = linux.jobs["install-ubuntu"]! as Job & { strategy: { matrix: { include: Array<{ arch: string; runner: string }> } } };
+    expect(ubuntu.strategy.matrix.include).toEqual([{ arch: "x64", runner: "ubuntu-24.04" }, { arch: "arm64", runner: "ubuntu-24.04-arm" }]);
+    expect(ubuntu["runs-on"]).toBe("${{ matrix.runner }}");
+    expect(JSON.stringify(ubuntu.steps)).not.toMatch(/linux-x64/);
+    const upgrade = ubuntu.steps.find((step) => step.name?.startsWith("Upgrade the service and the desktop app"))!;
+    expect(upgrade.run).toContain("scripts/linux/e2e/repack-desktop.sh");
+    expect(upgrade.run).toContain('--manifest "$RUNNER_TEMP/upgrade/manifest-linux-$ARCH.json"');
+    expect(upgrade.run).toContain('test "$desktop_after" = "versions/0.0.2-ci.upgrade"');
+    const rollback = ubuntu.steps.find((step) => step.name === "A version that does not start is rolled back")!;
+    expect(rollback.run).toContain('test "$(readlink ~/.local/share/bytezard-lead/desktop/current)" = "versions/0.0.2-ci.upgrade"');
+  });
+
+  it("tries npm ci three times, so one dropped download does not fail the release", () => {
+    const installs = pkg.steps.filter((step) => /npm ci/.test(step.run ?? ""));
+    expect(installs).toHaveLength(2);
+    for (const step of installs) {
+      expect(step.run, step.name).toMatch(/for attempt in 1 2 3; do\n\s+npm ci && break/);
+    }
   });
 });
 
@@ -260,7 +314,7 @@ exit 0
     return { code: result.status ?? -1, calls, stdout: result.stdout };
   }
 
-  it("uploads the six Linux files to an existing release and replaces old copies", () => {
+  it("uploads the eight Linux files to an existing release and replaces old copies", () => {
     const result = upload({ code: 0, output: '{"tagName":"v1.20.0"}' });
     expect(result.code).toBe(0);
     expect(result.calls).toHaveLength(2);
@@ -270,6 +324,8 @@ exit 0
       "dist-linux/x64/manifest-linux-x64.json",
       "dist-linux/arm64/bytezard-lead-runtime-1.20.0-linux-arm64.tar.gz",
       "dist-linux/arm64/manifest-linux-arm64.json",
+      "dist-linux/x64/bytezard-lead-desktop-1.20.0-linux-x64.tar.gz",
+      "dist-linux/arm64/bytezard-lead-desktop-1.20.0-linux-arm64.tar.gz",
       "dist-linux/x64/install-linux.sh",
       "dist-linux/x64/verify-linux-host.sh",
       "--clobber --repo acme/x",

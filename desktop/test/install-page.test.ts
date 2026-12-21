@@ -46,7 +46,7 @@ describe("the install page", () => {
     expect([...root.querySelectorAll("li")].map((li) => [li.dataset.step, li.dataset.state, li.textContent])).toEqual([
       ["unpack", "done", "Copy the program filesDone"],
       ["service", "running", "Set up the background serviceIn progress"],
-      ["start", "pending", "Start the service (on a busy Mac, this can take several minutes)Waiting"],
+      ["start", "pending", "Start the service (on a busy computer, this can take several minutes)Waiting"],
     ]);
     expect(root.querySelector(".detail")?.textContent).toBe("Setting up the background service.");
     expect(root.querySelector(".notice")?.textContent).toContain("added a background item. This is normal");
@@ -99,7 +99,7 @@ describe("the install page", () => {
       backgroundNotice: false,
       error: { code: "launchd_bootstrap_failed", message: "The background service could not start." },
     });
-    const { root, act } = draw(installView({ kind: "progress", progress: failed }, { leadName: "Paimon", locale: "zh" }));
+    const { root, act } = draw(installView({ kind: "progress", progress: failed }, { leadName: "Nina", locale: "zh" }));
     expect(document.documentElement.lang).toBe("zh-CN");
     expect(root.querySelector("[role=alert]")?.textContent).toBe("The background service could not start.");
     const buttons = [...root.querySelectorAll("button")];
@@ -122,12 +122,12 @@ describe("the install page", () => {
 
   it("disables the buttons while the diagnostics are collected", () => {
     const failed = progress({ stage: "failed", error: { code: "x", message: "m" } });
-    const { root } = draw(installView({ kind: "progress", progress: failed }, { leadName: "Paimon", locale: "en", busy: true }));
+    const { root } = draw(installView({ kind: "progress", progress: failed }, { leadName: "Nina", locale: "en", busy: true }));
     expect([...root.querySelectorAll("button")].every((button) => button.disabled)).toBe(true);
   });
 
   it("asks to move the App before it installs anything", () => {
-    const { root } = draw(installView({ kind: "move", error: null }, { leadName: "Paimon", locale: "en" }));
+    const { root } = draw(installView({ kind: "move", error: null }, { leadName: "Nina", locale: "en" }));
     expect(root.querySelector("h1")?.textContent).toBe("Move Bytezard Lead to Applications");
     expect(root.querySelectorAll("li")).toHaveLength(0);
     expect([...root.querySelectorAll("button")].map((button) => button.dataset.action)).toEqual(["move"]);

@@ -5,6 +5,7 @@ import { tempDir } from "@pi-lead-child/core/testing";
 import {
   buildNumber, componentOf, dmgName, hashComponents, hashFiles, localVersion, parseNodeVersionFile, parsePackArgs, releaseManifest,
   manifestFileName, runtimeArchiveName, sha256File, sourceMapArchiveName, updateManifest, UsageError, withDmg,
+  linuxDesktopName, withLinuxDesktop,
 } from "../lib/release.js";
 
 const components = { node: "1".repeat(64), node_modules: "2".repeat(64), service: "3".repeat(64), web: "4".repeat(64), cli: "5".repeat(64) };
@@ -138,6 +139,36 @@ describe("the dmg in manifest.json", () => {
     expect(() => withDmg(manifest, { file: "bytezard-lead-1.2.0-arm64.dmg", size: 9, sha256: "c".repeat(64) })).toThrow(/1\.3\.0/);
     expect(() => withDmg(manifest, { file: "bytezard-lead-1.3.0-arm64.dmg", size: 0, sha256: "c".repeat(64) })).toThrow();
     expect(() => withDmg(manifest, { file: "bytezard-lead-1.3.0-arm64.dmg", size: 9, sha256: "xyz" })).toThrow();
+  });
+});
+
+// Linux 的桌面端（工单 #810）：install-linux.sh 按 manifest-linux-<架构>.json 里的 desktop 下载和校验。
+describe("the Linux desktop app in manifest-linux-<arch>.json", () => {
+  const manifest = {
+    schema: 1, product: "bytezard-lead", version: "1.21.0", arch: "x64", node: "24.22.2", schemaVersion: 63,
+    sourceTree: "a".repeat(40), builtAt: "2026-12-21T00:00:00.000Z",
+    runtime: { file: "bytezard-lead-runtime-1.21.0-linux-x64.tar.gz", size: 3, sha256: "b".repeat(64) },
+    components,
+  } as const;
+  const desktop = { file: "bytezard-lead-desktop-1.21.0-linux-x64.tar.gz", size: 9, sha256: "c".repeat(64) };
+
+  it("adds the desktop archive of the same version and architecture after the runtime", () => {
+    expect(linuxDesktopName("1.21.0", "arm64")).toBe("bytezard-lead-desktop-1.21.0-linux-arm64.tar.gz");
+    const next = withLinuxDesktop(manifest, desktop);
+    expect(next.desktop).toEqual(desktop);
+    // install-linux.sh takes the first "file" and "sha256" as the runtime's: the desktop entry must come after it.
+    const text = JSON.stringify(next, null, 2);
+    expect(text.indexOf('"file"')).toBe(text.indexOf(`"file": "${manifest.runtime.file}"`));
+    expect(text.indexOf('  "desktop": {')).toBeGreaterThan(text.indexOf('  "runtime": {'));
+    expect(withLinuxDesktop(next, { ...desktop, size: 10 }).desktop?.size).toBe(10);
+  });
+
+  it("refuses another version or architecture, a macOS manifest, an empty file and a bad hash", () => {
+    expect(() => withLinuxDesktop(manifest, { ...desktop, file: "bytezard-lead-desktop-1.20.0-linux-x64.tar.gz" })).toThrow(/1\.21\.0/);
+    expect(() => withLinuxDesktop(manifest, { ...desktop, file: "bytezard-lead-desktop-1.21.0-linux-arm64.tar.gz" })).toThrow();
+    expect(() => withLinuxDesktop({ ...manifest, arch: "arm64", runtime: { ...manifest.runtime, file: "bytezard-lead-runtime-1.21.0-arm64.tar.gz" } }, desktop)).toThrow();
+    expect(() => withLinuxDesktop(manifest, { ...desktop, size: 0 })).toThrow();
+    expect(() => withLinuxDesktop(manifest, { ...desktop, sha256: "xyz" })).toThrow();
   });
 });
 

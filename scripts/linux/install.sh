@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Install, upgrade or uninstall Bytezard Lead (pi-lead-child) on Linux.
 #
-#   bash install.sh --archive bytezard-lead-runtime-<version>-linux-<arch>.tar.gz [--manifest manifest-linux-<arch>.json] [--install-deps]
+#   bash install.sh --archive bytezard-lead-runtime-<version>-linux-<arch>.tar.gz [--manifest manifest-linux-<arch>.json]
+#                   [--desktop bytezard-lead-desktop-<version>-linux-<arch>.tar.gz] [--install-deps]
 #   bash install.sh --repository <owner>/<repo> [--version <x.y.z>] [--install-deps]
 #   bash install.sh --uninstall
 #
@@ -20,6 +21,11 @@
 #   5. If the new version does not start, it restores the ledger backup, points current back at the
 #      previous version and starts that again.
 #   6. Links ~/.local/bin/plc to the installed plc.
+#   7. Installs the desktop app (the same Electron app as on macOS, ticket #810) when the release has one: it checks the
+#      app against the SHA-256 in the manifest, unpacks it to <data dir>/desktop/versions/<version>/ before anything
+#      changes, points <data dir>/desktop/current at it only after the service runs, and writes the app menu entry
+#      ($XDG_DATA_HOME/applications/bytezard-lead.desktop, the icon) and ~/.local/bin/bytezard-lead. If the service does
+#      not start, the app stays at the previous version too. --uninstall removes the menu entry and the app.
 #
 # The data dir (<data dir> above) is $PLC_DATA_DIR, or $XDG_DATA_HOME/bytezard-lead, or
 # ~/.local/share/bytezard-lead. An upgrade keeps everything in it: the ledger, config.json, sessions, logs.
@@ -37,7 +43,7 @@ die() { printf '[install] error: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
 Usage:
-  install.sh --archive <runtime.tar.gz> [--manifest <manifest.json>] [options]
+  install.sh --archive <runtime.tar.gz> [--manifest <manifest.json>] [--desktop <desktop.tar.gz>] [options]
   install.sh --repository <owner/repo> [--version <x.y.z>] [options]
   install.sh --uninstall
 
@@ -45,6 +51,7 @@ Options:
   --install-deps  install missing system packages with apt-get, pacman or dnf (uses sudo)
   --no-service    do not install the systemd user unit; start a background process instead
   --no-linger     do not turn on systemd linger (the service then stops when you log out)
+  --no-desktop    do not install or update the desktop app and its app menu entry
   -h, --help      show this help
 
 Without --install-deps, the script never calls sudo. If a package is missing, it prints the
@@ -54,6 +61,8 @@ EOF
 
 ARCHIVE=""
 MANIFEST=""
+DESKTOP_ARCHIVE=""
+NO_DESKTOP=0
 REPOSITORY=""
 VERSION=""
 INSTALL_DEPS=0
@@ -65,6 +74,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --archive) ARCHIVE="${2:-}"; shift 2 ;;
     --manifest) MANIFEST="${2:-}"; shift 2 ;;
+    --desktop) DESKTOP_ARCHIVE="${2:-}"; shift 2 ;;
+    --no-desktop) NO_DESKTOP=1; shift ;;
     --repository) REPOSITORY="${2:-}"; shift 2 ;;
     --version) VERSION="${2:-}"; shift 2 ;;
     --install-deps) INSTALL_DEPS=1; shift ;;
@@ -95,6 +106,34 @@ else
 fi
 INSTALL_ROOT="$DATA_DIR/runtime"
 BIN_DIR="$HOME_DIR/.local/bin"
+# The desktop app: its versions live next to the runtime's. The app menu entry and the icon go where the desktop looks
+# for them ($XDG_DATA_HOME, not the data dir: PLC_DATA_DIR can be anywhere).
+DESKTOP_ROOT="$DATA_DIR/desktop"
+if [ -n "${XDG_DATA_HOME:-}" ] && [ "${XDG_DATA_HOME#/}" != "$XDG_DATA_HOME" ]; then
+  XDG_DATA_DIR="$XDG_DATA_HOME"
+else
+  XDG_DATA_DIR="$HOME_DIR/.local/share"
+fi
+MENU_ENTRY="$XDG_DATA_DIR/applications/$PRODUCT.desktop"
+MENU_ICON="$XDG_DATA_DIR/icons/hicolor/512x512/apps/$PRODUCT.png"
+# electron-builder's linux.executableName (desktop/desktop-builder.yml).
+DESKTOP_BIN="$PRODUCT"
+
+refresh_menu() {
+  # Menus read the folders themselves; these caches only make them notice sooner. Both are optional.
+  if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q "$XDG_DATA_DIR/applications" 2>/dev/null || true; fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -q -t "$XDG_DATA_DIR/icons/hicolor" 2>/dev/null || true; fi
+}
+
+remove_desktop_app() {
+  local removed=0
+  if [ -e "$MENU_ENTRY" ] || [ -e "$MENU_ICON" ]; then removed=1; fi
+  rm -f "$MENU_ENTRY" "$MENU_ICON"
+  if [ -L "$BIN_DIR/$DESKTOP_BIN" ]; then rm -f "$BIN_DIR/$DESKTOP_BIN"; fi
+  rm -rf "$DESKTOP_ROOT"
+  refresh_menu
+  [ "$removed" = "0" ] || say "removed the desktop app and its app menu entry"
+}
 
 ops() {
   # ops <root> <command> [args...]: run the daemon's ops entry with the bundle's own Node.
@@ -107,6 +146,7 @@ if [ "$UNINSTALL" = "1" ]; then
     ops "$INSTALL_ROOT/current" uninstall || warn "ops uninstall failed; continuing"
   fi
   rm -f "$BIN_DIR/plc"
+  remove_desktop_app
   say "uninstalled. Your data is still in $DATA_DIR; delete that folder to remove it."
   exit 0
 fi
@@ -223,6 +263,7 @@ if command -v bwrap >/dev/null 2>&1; then
     say "bubblewrap can create a sandbox"
   else
     warn "bubblewrap cannot create a user namespace on this system. Sandboxed commands will fail (they never run unsandboxed)."
+    warn "The desktop app needs user namespaces too (for the sandbox of its window): it does not open until this is fixed."
     warn "On Ubuntu 23.10 and later, AppArmor blocks this by default. Fix (needs admin rights):"
     warn "  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
     warn "  echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-bytezard-lead-userns.conf"
@@ -238,6 +279,13 @@ manifest_value() {
   # manifest_value <file> <key>: the first string value of "key" in a pretty-printed manifest.
   sed -n "s/^ *\"$2\": \"\\([^\"]*\\)\".*/\\1/p" "$1" | head -n 1
 }
+
+manifest_desktop_value() {
+  # manifest_desktop_value <file> <key>: the string value of "key" in the manifest's top-level "desktop" object.
+  sed -n "/^  \"desktop\": {/,/^  }/s/^ *\"$2\": \"\\([^\"]*\\)\".*/\\1/p" "$1" | head -n 1
+}
+
+DESKTOP_NAME_RE="^$PRODUCT-desktop-([0-9A-Za-z.-]+)-linux-$ARCH\\.tar\\.gz\$"
 
 if [ -n "$REPOSITORY" ]; then
   [[ "$REPOSITORY" =~ $REPOSITORY_RE ]] || die "--repository must be owner/repo"
@@ -255,6 +303,13 @@ if [ -n "$REPOSITORY" ]; then
   say "downloading $file"
   curl -fSL --proto '=https' -o "$WORK/$file" "$base/$file"
   ARCHIVE="$WORK/$file"
+  desktop_file="$(manifest_desktop_value "$MANIFEST" file)"
+  if [ "$NO_DESKTOP" = "0" ] && [ -n "$desktop_file" ]; then
+    [[ "$desktop_file" =~ $DESKTOP_NAME_RE ]] || die "the manifest names an unexpected desktop app file: $desktop_file"
+    say "downloading $desktop_file"
+    curl -fSL --proto '=https' -o "$WORK/$desktop_file" "$base/$desktop_file"
+    DESKTOP_ARCHIVE="$WORK/$desktop_file"
+  fi
 fi
 
 [ -n "$ARCHIVE" ] || { usage >&2; die "give --archive or --repository"; }
@@ -273,6 +328,49 @@ if [ -n "$MANIFEST" ]; then
   say "SHA-256 matches the manifest"
 else
   warn "no --manifest given: the bundle's SHA-256 is not checked"
+fi
+
+# The desktop app: given with --desktop, downloaded above, or named in the manifest and lying next to the bundle.
+# A release without one (before ticket #810) installs the service only.
+if [ "$NO_DESKTOP" = "1" ]; then
+  DESKTOP_ARCHIVE=""
+  say "--no-desktop: the desktop app and its app menu entry are not changed"
+else
+  desktop_file=""
+  [ -z "$MANIFEST" ] || desktop_file="$(manifest_desktop_value "$MANIFEST" file)"
+  if [ -z "$DESKTOP_ARCHIVE" ] && [ -n "$desktop_file" ]; then
+    if [ -f "$(dirname "$ARCHIVE")/$desktop_file" ]; then
+      DESKTOP_ARCHIVE="$(dirname "$ARCHIVE")/$desktop_file"
+    else
+      warn "the manifest names the desktop app $desktop_file, but it is not next to the bundle: the desktop app is not installed or updated"
+    fi
+  fi
+  if [ -z "$DESKTOP_ARCHIVE" ] && [ -z "$desktop_file" ]; then
+    say "no desktop app given: the service is installed without it"
+  fi
+fi
+
+DESKTOP_VERSION=""
+if [ -n "$DESKTOP_ARCHIVE" ]; then
+  [ -f "$DESKTOP_ARCHIVE" ] || die "no such file: $DESKTOP_ARCHIVE"
+  desktop_name="$(basename "$DESKTOP_ARCHIVE")"
+  if ! [[ "$desktop_name" =~ $DESKTOP_NAME_RE ]]; then
+    case "$desktop_name" in
+      "$PRODUCT"-desktop-*-linux-*.tar.gz) die "$desktop_name is for another CPU architecture; this machine needs linux-$ARCH" ;;
+      *) die "$desktop_name is not a Linux desktop app archive ($PRODUCT-desktop-<version>-linux-$ARCH.tar.gz)" ;;
+    esac
+  fi
+  DESKTOP_VERSION="${BASH_REMATCH[1]}"
+  [[ "$DESKTOP_VERSION" =~ $VERSION_RE ]] || die "$desktop_name has no valid version"
+  if [ -n "$MANIFEST" ] && [ "$desktop_name" = "$(manifest_desktop_value "$MANIFEST" file)" ]; then
+    expected="$(manifest_desktop_value "$MANIFEST" sha256)"
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "the manifest has no desktop app sha256"
+    actual="$(sha256sum "$DESKTOP_ARCHIVE" | cut -d' ' -f1)"
+    [ "$actual" = "$expected" ] || die "SHA-256 of $desktop_name is $actual, the manifest says $expected"
+    say "SHA-256 of the desktop app matches the manifest"
+  else
+    warn "the manifest does not name $desktop_name: its SHA-256 is not checked"
+  fi
 fi
 
 tar -xzf "$ARCHIVE" -C "$WORK" ./release.json
@@ -309,6 +407,82 @@ if ! ops "$NEW_DIR" selfcheck >"$WORK/selfcheck.json"; then
 fi
 say "self-check passed"
 
+# The desktop app is unpacked now, before anything changes; desktop/current moves only after the service runs.
+DESKTOP_DIR=""
+DESKTOP_PREVIOUS=""
+DESKTOP_EXTRACTED=0
+if [ -n "$DESKTOP_VERSION" ]; then
+  DESKTOP_DIR="$DESKTOP_ROOT/versions/$DESKTOP_VERSION"
+  if [ -L "$DESKTOP_ROOT/current" ]; then
+    DESKTOP_PREVIOUS="$(basename "$(readlink "$DESKTOP_ROOT/current")")"
+  fi
+  if [ -x "$DESKTOP_DIR/$DESKTOP_BIN" ] && [ "$DESKTOP_PREVIOUS" = "$DESKTOP_VERSION" ]; then
+    say "desktop app $DESKTOP_VERSION is already installed; writing its app menu entry again"
+  else
+    mkdir -p "$DESKTOP_ROOT/versions"
+    rm -rf "$DESKTOP_DIR.partial" "$DESKTOP_DIR.flat"
+    mkdir -p "$DESKTOP_DIR.partial"
+    if ! tar -xzf "$DESKTOP_ARCHIVE" -C "$DESKTOP_DIR.partial"; then
+      rm -rf "$DESKTOP_DIR.partial"
+      [ "$EXTRACTED" = "0" ] || rm -rf "$NEW_DIR"
+      die "could not unpack the desktop app $DESKTOP_VERSION; nothing was changed"
+    fi
+    # electron-builder's tar.gz holds one top folder (bytezard-lead-desktop-<version>-linux-<arch>/): take its content.
+    top="$(find "$DESKTOP_DIR.partial" -mindepth 1 -maxdepth 1)"
+    if [ ! -e "$DESKTOP_DIR.partial/$DESKTOP_BIN" ] && [ -n "$top" ] && [ "$(printf '%s\n' "$top" | wc -l)" -eq 1 ] && [ -d "$top" ]; then
+      mv "$top" "$DESKTOP_DIR.flat"
+      rmdir "$DESKTOP_DIR.partial"
+      mv "$DESKTOP_DIR.flat" "$DESKTOP_DIR.partial"
+    fi
+    if [ ! -x "$DESKTOP_DIR.partial/$DESKTOP_BIN" ] || [ ! -f "$DESKTOP_DIR.partial/resources/app.asar" ]; then
+      rm -rf "$DESKTOP_DIR.partial"
+      [ "$EXTRACTED" = "0" ] || rm -rf "$NEW_DIR"
+      die "the desktop app archive has no $DESKTOP_BIN program or no resources/app.asar; nothing was changed"
+    fi
+    rm -rf "$DESKTOP_DIR"
+    mv "$DESKTOP_DIR.partial" "$DESKTOP_DIR"
+    DESKTOP_EXTRACTED=1
+    say "unpacked the desktop app $DESKTOP_VERSION to $DESKTOP_DIR"
+  fi
+fi
+
+# desktop_exec_arg <path>: the path as one quoted argument of a desktop entry's Exec key (Desktop Entry spec). Paths
+# with a character that needs escaping there are refused; the app still starts from ~/.local/bin.
+desktop_exec_arg() {
+  case "$1" in
+    *[\"\`\$\\]*|*$'\n'*) return 1 ;;
+  esac
+  printf '"%s"' "$1"
+}
+
+install_desktop_app() {
+  ln -sfn "versions/$DESKTOP_VERSION" "$DESKTOP_ROOT/current.new"
+  mv -Tf "$DESKTOP_ROOT/current.new" "$DESKTOP_ROOT/current"
+  local program="$DESKTOP_ROOT/current/$DESKTOP_BIN" exec_arg
+  mkdir -p "$BIN_DIR"
+  ln -sfn "$program" "$BIN_DIR/$DESKTOP_BIN"
+  if ! exec_arg="$(desktop_exec_arg "$program")"; then
+    warn "the path $program has a character that a menu entry cannot hold; start the app with $BIN_DIR/$DESKTOP_BIN"
+    return 0
+  fi
+  mkdir -p "$(dirname "$MENU_ENTRY")" "$(dirname "$MENU_ICON")"
+  if [ -f "$DESKTOP_ROOT/current/resources/icon.png" ]; then
+    cp "$DESKTOP_ROOT/current/resources/icon.png" "$MENU_ICON.new"
+    mv -f "$MENU_ICON.new" "$MENU_ICON"
+  fi
+  # StartupWMClass: Electron's X11 window class is the product name. On Wayland the app id is the entry's file name.
+  {
+    printf '%s\n' "[Desktop Entry]" "Type=Application" "Version=1.5" "Name=Bytezard Lead" "GenericName=Personal assistant"
+    printf '%s\n' "Comment=Your assistant and its tickets"
+    printf 'Exec=%s\n' "$exec_arg"
+    printf 'TryExec=%s\n' "$program"
+    printf '%s\n' "Icon=$PRODUCT" "Terminal=false" "Categories=Office;ProjectManagement;" "StartupNotify=true" "StartupWMClass=Bytezard Lead"
+  } > "$MENU_ENTRY.new"
+  mv -f "$MENU_ENTRY.new" "$MENU_ENTRY"
+  refresh_menu
+  say "desktop app $DESKTOP_VERSION: open Bytezard Lead from the app menu, or run $DESKTOP_BIN"
+}
+
 # ── 4. back up, switch, start ──
 BACKUP=""
 if [ -f "$DATA_DIR/plc.db" ] && [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$NEW_VERSION" ]; then
@@ -344,11 +518,20 @@ stop_service() {
 install_args=(install --root "$INSTALL_ROOT/current")
 [ "$NO_SERVICE" = "0" ] || install_args+=(--no-service)
 
+# drop_new_desktop: the service did not start, so the desktop app stays at its previous version too.
+drop_new_desktop() {
+  if [ "$DESKTOP_EXTRACTED" = "1" ] && [ "$DESKTOP_VERSION" != "$DESKTOP_PREVIOUS" ]; then
+    rm -rf "$DESKTOP_DIR"
+    warn "the desktop app stays at ${DESKTOP_PREVIOUS:-no version} (it did not switch to $DESKTOP_VERSION)"
+  fi
+}
+
 switch_current "$NEW_VERSION"
 if ops "$INSTALL_ROOT/current" "${install_args[@]}"; then
   say "Bytezard Lead $NEW_VERSION is running"
 else
   warn "version $NEW_VERSION did not start. Logs: $DATA_DIR/logs/ and $DATA_DIR/supervisor.log"
+  drop_new_desktop
   if [ -z "$PREVIOUS" ] || [ ! -d "$INSTALL_ROOT/versions/$PREVIOUS" ] || [ "$PREVIOUS" = "$NEW_VERSION" ]; then
     die "there is no earlier version to go back to"
   fi
@@ -367,9 +550,10 @@ else
   die "the rollback to $PREVIOUS did not start either. The ledger backup is $BACKUP. Run: plc doctor"
 fi
 
-# ── 5. plc on PATH, linger, old versions ──
+# ── 5. plc on PATH, the desktop app, linger, old versions ──
 mkdir -p "$BIN_DIR"
 ln -sfn "$INSTALL_ROOT/current/bin/plc" "$BIN_DIR/plc"
+[ -z "$DESKTOP_VERSION" ] || install_desktop_app
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) warn "$BIN_DIR is not on your PATH. Add it, for example: echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bashrc" ;;
@@ -393,5 +577,13 @@ for dir in "$INSTALL_ROOT"/versions/*; do
   case "$name" in "$NEW_VERSION"|"$PREVIOUS") continue ;; esac
   rm -rf "$dir"
 done
+if [ -n "$DESKTOP_VERSION" ]; then
+  for dir in "$DESKTOP_ROOT"/versions/*; do
+    [ -d "$dir" ] || continue
+    name="$(basename "$dir")"
+    case "$name" in "$DESKTOP_VERSION"|"$DESKTOP_PREVIOUS") continue ;; esac
+    rm -rf "$dir"
+  done
+fi
 
 say "done. Next: plc daemon status (shows the gateway address to pair your phone), plc doctor"

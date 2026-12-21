@@ -33,6 +33,21 @@ describe("shellPaths", () => {
     if (process.platform === "darwin") expect(shellPaths(process.env, process.env.HOME).dataDir).toBe(dataDir());
   });
 
+  // 工单 #810：Linux 的桌面端连 install-linux.sh 装在 XDG 数据目录里的服务。
+  it("uses the same default data folder as core on Linux, with and without XDG_DATA_HOME", () => {
+    expect(shellPaths({}, "/home/alice", "linux").dataDir).toBe(defaultDataDir("/home/alice", "linux", {}));
+    expect(shellPaths({}, "/home/alice", "linux").dataDir).toBe("/home/alice/.local/share/bytezard-lead");
+    const xdg = { XDG_DATA_HOME: "/data/alice" };
+    expect(shellPaths(xdg, "/home/alice", "linux").dataDir).toBe(defaultDataDir("/home/alice", "linux", xdg));
+    // A relative XDG_DATA_HOME is ignored (XDG Base Directory spec), as in core and install-linux.sh.
+    const relative = { XDG_DATA_HOME: "data" };
+    expect(shellPaths(relative, "/home/alice", "linux").dataDir).toBe(defaultDataDir("/home/alice", "linux", relative));
+    expect(shellPaths({ PLC_DATA_DIR: "/srv/plc" }, "/home/alice", "linux").daemonSocket).toBe("/srv/plc/plc.sock");
+    if (process.platform === "linux" && !process.env.PLC_DATA_DIR) {
+      expect(shellPaths(process.env, process.env.HOME, "linux").dataDir).toBe(dataDir());
+    }
+  });
+
   it("looks at the same launchd plist as the supervisor", () => {
     expect(SUPERVISOR_LABEL).toBe(LAUNCHD_LABEL);
     expect(APP_SERVICE_LABEL).toBe(SUPERVISOR_APP_SERVICE_LABEL);

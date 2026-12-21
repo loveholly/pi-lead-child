@@ -194,7 +194,7 @@ App 第一次打开时只显示一个安装进度页，没有选项。普通用�
 
 ```
 ┌──────────────────────────────────────────┐
-│  Paimon                                  │  ← 窗口标题：Lead 名字（这时还读不到配置，用缺省名）
+│  Bytezard Lead                           │  ← 窗口标题：Lead 名字（这时还读不到配置，用产品名）
 │                                          │
 │  正在准备 Bytezard Lead…                  │
 │  ✓ 复制程序文件                           │
@@ -209,7 +209,7 @@ App 第一次打开时只显示一个安装进度页，没有选项。普通用�
 窗口标题用用户配置的 Lead 名字（第 9 节决定 6）：
 
 - Companion 网页把 `document.title` 设成 Lead 名字。Electron 的窗口标题缺省跟随网页标题，壳不另外处理。
-- 安装页还没有网页可读。壳用上次记下的名字；第一次安装时用缺省名 `Paimon`（`packages/protocol/src/lead-profile.ts:14` 的 `DEFAULT_LEAD_NAME`）。
+- 安装页还没有网页可读。壳用上次记下的名字；第一次安装时用产品名 `Bytezard Lead`（`desktop/src/lead-name.ts`；工单 #810 改，以前是 protocol 的缺省 Lead 名）。
 - Dock、菜单栏和「关于」里的 App 名是 Info.plist 里的 `Bytezard Lead`，不跟着 Lead 名字变。
 
 ### 4.2 步骤
@@ -890,7 +890,7 @@ P2-*                       ← 对应的 P1
   - 去 quarantine 用 `execFile("xattr", ["-dr", "com.apple.quarantine", dir])`，不经 shell。
   - 安装进度页按 `desktop-install` 的 JSON 进度显示；失败时有「重试」「查看日志」「复制诊断信息」。
   - 窗口只加载 `status.gatewayUrl`；同源以外的 `https:` 链接交给系统浏览器，其他协议拒绝；`nodeIntegration` 关、`contextIsolation` 开、`sandbox` 开。
-  - 窗口标题是用户配置的 Lead 名字：用户在设置里改了名字，标题跟着变；安装页用上次记下的名字，第一次安装时用 `Paimon`。
+  - 窗口标题是用户配置的 Lead 名字：用户在设置里改了名字，标题跟着变；安装页用上次记下的名字，第一次安装时用产品名 `Bytezard Lead`。
   - 再次打开 App（服务已装好）时，直接打开窗口，不重新安装；运行包版本比已装的新时才解包。
   - 界面文字都在 `*.messages.ts`，有 `en` 和 `zh`，缺省英文；对外文案只用 `Bytezard Lead` 和 Lead 名字。
 - 依赖：P0-3。

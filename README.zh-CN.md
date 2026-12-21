@@ -286,7 +286,7 @@ dmg 在本仓库的 [Releases](../../releases/latest) 页面。要从源码构�
 
 ## 在 Linux 上安装
 
-Linux 上装的是 daemon 和 `plc` 命令行，还没有桌面 App：用 daemon 提供的网页，或者用手机。运行包有 x86_64（`x64`）和 ARM64（`arm64`）两种。`release-linux` workflow 在 Ubuntu 24.04 和 Arch Linux 容器里安装它们。安装脚本按用 apt-get、pacman 或 dnf 的发行版写，例如 Debian、Omarchy、Fedora。Linux 支持是新加的：不好用时，运行 `verify-linux-host.sh`（见下文），把报告发给我们。
+Linux 上装的是 daemon、`plc` 命令行和桌面 App。桌面 App 和 macOS 上的是同一个 Electron App：它在自己的窗口里打开，连本机的 daemon。也可以用 daemon 提供的网页，或者用手机。运行包有 x86_64（`x64`）和 ARM64（`arm64`）两种。`release-linux` workflow 在 Ubuntu 24.04 和 Arch Linux 容器里安装它们。安装脚本按用 apt-get、pacman 或 dnf 的发行版写，例如 Debian、Omarchy、Fedora。Linux 支持是新加的：不好用时，运行 `verify-linux-host.sh`（见下文），把报告发给我们。
 
 用你自己的用户运行安装脚本，不要用 root。脚本只在装系统软件包时用 sudo。
 
@@ -297,7 +297,7 @@ curl -fsSLO https://github.com/loveholly/pi-lead-child/releases/latest/download/
 bash install-linux.sh --repository loveholly/pi-lead-child --install-deps
 ```
 
-脚本按你的机器选 `x64` 或 `arm64` 的运行包。它从最新的 release 下载 `manifest-linux-<架构>.json` 和运行包，按 manifest 里的 SHA-256 核对运行包。要装指定的版本，加 `--version <x.y.z>`，例如 `--version 1.20.0`（不带 `v`）。
+脚本按你的机器选 `x64` 或 `arm64` 的运行包。它从最新的 release 下载 `manifest-linux-<架构>.json`、运行包和桌面 App，按 manifest 里的 SHA-256 核对这两个文件。要装指定的版本，加 `--version <x.y.z>`，例如 `--version 1.20.0`（不带 `v`）。
 
 release 发布以后要过几分钟才有 Linux 文件：`release-linux` workflow 先打包、测试，再上传。下载报 404 时，等一会儿再试，或者用 `--version` 装上一个版本。
 
@@ -305,19 +305,22 @@ release 发布以后要过几分钟才有 Linux 文件：`release-linux` workflo
 
 机器连不上网，或者想先核对文件时，用这种装法。
 
-1. 在 [Releases](../../releases/latest) 页面下载三个文件：`bytezard-lead-runtime-<版本>-linux-x64.tar.gz`、`manifest-linux-x64.json` 和 `install-linux.sh`。ARM64 的机器用 `linux-arm64` 的文件。release 上还有一个检查脚本 `verify-linux-host.sh`。
+1. 在 [Releases](../../releases/latest) 页面把四个文件下载到同一个文件夹：`bytezard-lead-runtime-<版本>-linux-x64.tar.gz`、`bytezard-lead-desktop-<版本>-linux-x64.tar.gz`、`manifest-linux-x64.json` 和 `install-linux.sh`。ARM64 的机器用 `linux-arm64` 的文件。release 上还有一个检查脚本 `verify-linux-host.sh`。
 2. 运行安装脚本：
 
    ```sh
    bash install-linux.sh --install-deps --archive bytezard-lead-runtime-<版本>-linux-x64.tar.gz --manifest manifest-linux-x64.json
    ```
 
-`--install-deps` 要用网络跑包管理器。机器连不上网时，先装好系统软件包（见下文），再去掉 `--install-deps` 运行。不给 `--manifest` 时，脚本不核对运行包的 SHA-256。
+脚本按 manifest 在运行包旁边找到桌面 App。`--install-deps` 要用网络跑包管理器。机器连不上网时，先装好系统软件包（见下文），再去掉 `--install-deps` 运行。不给 `--manifest` 时，脚本不核对运行包的 SHA-256，桌面 App 要用 `--desktop <文件>` 给出。
 
 ### 装好以后
 
-1. 运行 `plc doctor`。它显示沙箱依赖、服务和密钥存在哪里。
-2. 运行 `plc daemon status`，打开它显示的网关地址，用手机扫码配对。
+1. 在桌面的应用菜单里打开 **Bytezard Lead**（GNOME 的「活动」、KDE 的菜单、Omarchy 的应用启动器）。也可以在终端里运行 `bytezard-lead`。窗口会连上服务；服务停着时，App 会把它启动起来。
+2. 运行 `plc doctor`。它显示沙箱依赖、服务和密钥存在哪里。
+3. 要配对手机时，运行 `plc daemon status`，打开它显示的网关地址，用手机扫码。
+
+App 提示「还没有装 Bytezard Lead 的服务」时，运行上面的安装脚本。Ubuntu 上窗口打不开时，放开用户命名空间（见下文「Linux 上沙箱起不来时」）：窗口的沙箱和命令的沙箱一样要用它。
 
 shell 找不到 `plc` 时，把 `~/.local/bin` 加进 `PATH`。脚本会打印要加的命令。
 
@@ -349,14 +352,17 @@ libsecret 的 `secret-tool` 是可选的，软件包是 `libsecret-tools`（apt-
 - 按 manifest 里的 SHA-256 核对运行包，解到 `~/.local/share/bytezard-lead/runtime/versions/<版本>/`，跑运行包的自检。
 - 先备份账本，再启动 systemd 用户服务 `bytezard-lead.service`。它打开 linger：退出登录以后服务照常运行，开机时自动启动。
 - 建 `~/.local/bin/plc` 链接。
+- 在改动任何东西以前，把桌面 App 解到 `~/.local/share/bytezard-lead/desktop/versions/<版本>/`。服务起来以后，换到新的 App，写应用菜单的入口（`~/.local/share/applications/bytezard-lead.desktop`）和图标，建 `~/.local/bin/bytezard-lead` 链接。
 
-选项：`--no-service` 不装 systemd 用户服务，改为启动后台进程。`--no-linger` 不打开 linger，退出登录时服务会停。完整的选项见 `bash install-linux.sh --help`。
+桌面 App 是 `.tar.gz`，不是 AppImage。AppImage 要 FUSE 2，Ubuntu 24.04 和 Arch 默认都没装。用普通的压缩包，脚本就能像管服务一样管 App：保留上一个版本，出问题时换回去。
+
+选项：`--no-service` 不装 systemd 用户服务，改为启动后台进程。`--no-linger` 不打开 linger，退出登录时服务会停。`--no-desktop` 不装也不改桌面 App。完整的选项见 `bash install-linux.sh --help`。
 
 数据目录是 `~/.local/share/bytezard-lead/`。设了 `PLC_DATA_DIR` 时用它；设了 `XDG_DATA_HOME` 时用 `$XDG_DATA_HOME/bytezard-lead`。
 
 ### Linux 上升级
 
-Linux 上没有一键更新。升级时，下载最新的 `install-linux.sh`，再装一次：
+Linux 上没有一键更新。升级服务和桌面 App 时，下载最新的 `install-linux.sh`，再装一次：
 
 ```sh
 curl -fsSLO https://github.com/loveholly/pi-lead-child/releases/latest/download/install-linux.sh
@@ -365,7 +371,7 @@ bash install-linux.sh --repository loveholly/pi-lead-child
 
 用下载好的文件时，用新文件运行 `--archive ... --manifest ...` 那条命令。软件包已经装好时，可以不加 `--install-deps`。
 
-数据目录里的数据和设置都保留。脚本先备份账本；新版本起不来时，它恢复备份，再启动上一个版本。脚本保留上一个版本，删掉更早的版本。
+数据目录里的数据和设置都保留。脚本先备份账本；新版本起不来时，它恢复备份，再启动上一个版本，桌面 App 也留在上一个版本。脚本保留上一个版本，删掉更早的版本。关掉 App 再打开，就用上新版本。
 
 ### Linux 上卸载
 
@@ -373,7 +379,7 @@ bash install-linux.sh --repository loveholly/pi-lead-child
 bash install-linux.sh --uninstall
 ```
 
-这条命令停掉并删除 systemd 用户服务，删掉 `~/.local/bin/plc` 链接。数据还在 `~/.local/share/bytezard-lead/`。要连数据和装好的版本一起删，删掉这个文件夹。安装时给你的用户打开了 linger；要关掉，运行 `loginctl disable-linger`。
+这条命令停掉并删除 systemd 用户服务，删掉桌面 App 和它在应用菜单里的入口、图标，删掉 `~/.local/bin/plc` 和 `~/.local/bin/bytezard-lead` 链接。数据还在 `~/.local/share/bytezard-lead/`。要连数据和装好的版本一起删，删掉这个文件夹。安装时给你的用户打开了 linger；要关掉，运行 `loginctl disable-linger`。
 
 ### Linux 上沙箱起不来时
 
@@ -398,7 +404,7 @@ Fairy 和执行者的命令在 bubblewrap 沙箱里跑，不会在沙箱外跑�
 
 ### Linux 上还没有的
 
-- 没有桌面 App：没有菜单栏图标、桌面通知和一键更新，也不能用「打开文件」。
+- 桌面 App 没有托盘图标，也没有一键更新（用安装脚本更新）。只在 App 开着时显示桌面通知。不能用「打开文件」。
 - 沙箱挡住 home 下 6 层以内找到的每个仓库的 `.git/hooks` 和 `.git/config`。bubblewrap 不认「任何仓库」这样的通配，所以更深的仓库、5 分钟以内新建的仓库挡不住。
 - 沙箱不能把 ssh-agent 交给执行者。工单分支由 daemon 替它们推送。
 - Hindsight 记忆服务没有在 Linux 上测过。默认的记忆（SQLite）能用。

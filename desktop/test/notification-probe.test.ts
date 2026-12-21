@@ -49,9 +49,9 @@ describe("notification probe", () => {
   it("shows one notification titled with the Lead name, records the events and quits", async () => {
     const { app, created, file, result, temp } = await probe({ supported: true });
     expect(app.setPath).toHaveBeenCalledWith("userData", join(temp, "bytezard-lead-notification-probe"));
-    expect(created).toEqual([{ title: "Paimon", body: "这是 Bytezard Lead 的测试通知，可以关掉。" }]);
+    expect(created).toEqual([{ title: "Bytezard Lead", body: "这是 Bytezard Lead 的测试通知，可以关掉。" }]);
     expect(file).toBe(join(temp, NOTIFICATION_PROBE_FILE));
-    expect(result).toMatchObject({ appName: "Bytezard Lead", supported: true, title: "Paimon" });
+    expect(result).toMatchObject({ appName: "Bytezard Lead", supported: true, title: "Bytezard Lead" });
     expect(result.events.map((e) => e.event)).toEqual(["show", "called show()"]);
     expect(app.quit).toHaveBeenCalled();
   });

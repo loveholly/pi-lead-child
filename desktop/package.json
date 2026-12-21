@@ -2,7 +2,9 @@
   "name": "bytezard-lead",
   "productName": "Bytezard Lead",
   "version": "0.0.0",
-  "description": "Bytezard Lead for macOS",
+  "description": "Bytezard Lead desktop app for macOS and Linux",
+  "author": "Bytezard Lead",
+  "desktopName": "bytezard-lead.desktop",
   "private": true,
   "main": "dist/main.cjs",
   "scripts": {

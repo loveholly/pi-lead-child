@@ -251,6 +251,11 @@ export interface UpdateManifest {
   /** 和 release.json 的一样。以后只下载运行包时按它判断（设计第 7.5.9 节）。 */
   components: Record<RuntimeComponent, string>;
   dmg?: { file: string; size: number; sha256: string };
+  /**
+   * Linux 的桌面端（工单 #810）：electron-builder 打的 tar.gz。install-linux.sh 按它下载和校验，放在 runtime 和 components
+   * 后面（脚本按缩进找 "desktop" 这一段，"file"、"sha256" 的第一处仍是运行包的）。
+   */
+  desktop?: { file: string; size: number; sha256: string };
 }
 
 /** dmg 的附件名：desktop-builder.yml 的 artifactName，App 的更新也按这个名字找（desktop/src/updater.ts 的 dmgFileName）。 */
@@ -266,6 +271,25 @@ export function withDmg(manifest: UpdateManifest, dmg: { file: string; size: num
   if (!Number.isSafeInteger(dmg.size) || dmg.size <= 0) throw new Error(`dmg 的大小不对：${dmg.size}`);
   if (!/^[0-9a-f]{64}$/.test(dmg.sha256)) throw new Error("dmg 的 SHA-256 不对");
   return { ...manifest, dmg };
+}
+
+/** Linux 桌面端的附件名：desktop-builder.yml 的 linux.artifactName，install-linux.sh 也按这个样子认。 */
+export function linuxDesktopName(version: string, arch: typeof LINUX_ARCHES[number]): string {
+  assertVersion(version);
+  if (!(LINUX_ARCHES as readonly string[]).includes(arch)) throw new Error(`Linux 桌面端没有 ${arch} 架构`);
+  return `${PRODUCT}-desktop-${version}-linux-${arch}.tar.gz`;
+}
+
+/** 把 Linux 桌面端记进 manifest-linux-<架构>.json。文件名必须是这个版本、这个架构的。 */
+export function withLinuxDesktop(manifest: UpdateManifest, desktop: { file: string; size: number; sha256: string }): UpdateManifest {
+  if (manifest.arch !== "x64" && manifest.arch !== "arm64") throw new Error(`manifest 的架构不对：${manifest.arch}`);
+  if (!manifest.runtime.file.includes("-linux-")) throw new Error(`不是 Linux 的 manifest：${manifest.runtime.file}`);
+  const expected = linuxDesktopName(manifest.version, manifest.arch);
+  if (desktop.file !== expected) throw new Error(`桌面端的文件名要是 ${expected}，收到 ${desktop.file}`);
+  if (!Number.isSafeInteger(desktop.size) || desktop.size <= 0) throw new Error(`桌面端的大小不对：${desktop.size}`);
+  if (!/^[0-9a-f]{64}$/.test(desktop.sha256)) throw new Error("桌面端的 SHA-256 不对");
+  const { desktop: _old, ...rest } = manifest;
+  return { ...rest, desktop };
 }
 
 export function updateManifest(release: ReleaseManifest, archive: { file: string; size: number; sha256: string }): UpdateManifest {

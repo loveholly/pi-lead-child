@@ -10,7 +10,7 @@ export const shellMessages = defineMessages({
       takeover: "Take over the data and settings that are already on this Mac",
       upgrade: "Back up the data and switch to the new version",
       service: "Set up the background service",
-      start: "Start the service (on a busy Mac, this can take several minutes)",
+      start: "Start the service (on a busy computer, this can take several minutes)",
     },
     stepStates: {
       pending: "Waiting",
@@ -56,6 +56,9 @@ export const shellMessages = defineMessages({
       unpackFailed: (reason: string) => `Bytezard Lead could not copy the program files: ${reason}`,
       devNotRunning: "A developer copy of Bytezard Lead is on this Mac, but it does not run. Start it, then try again.",
       installStopped: (reason: string) => `The installation stopped: ${reason}`,
+      // Linux（linux-service.ts）：服务由 install-linux.sh 装，App 只连它、拉起它。
+      linuxNotInstalled: "The Bytezard Lead service is not installed on this computer. Install it with install-linux.sh (see \"Install on Linux\" in the README), then click Try Again.",
+      linuxNotStarted: (reason: string) => `The Bytezard Lead service did not start: ${reason}. Click Show Logs to see why, then click Try Again.`,
       noReason: "no details",
     },
     // 关于窗口的说明一栏（build-info.ts）。
@@ -79,6 +82,8 @@ export const shellMessages = defineMessages({
       noInfo: "Bytezard Lead could not find update information.",
       noInfoDetail: "The latest version can still be building. Try again in a few minutes. If it still fails, download the latest version again.",
       notInstalled: "Only an installed copy of Bytezard Lead can update itself.",
+      linuxInstaller: "On Linux, install-linux.sh updates Bytezard Lead.",
+      linuxInstallerDetail: "Download the newest install-linux.sh and run it again, as \"Upgrade on Linux\" in the README says. It updates the service and this app together.",
       busy: (version: string) => `Bytezard Lead is installing version ${version}. It opens again when the update is done.`,
       applyFailed: (reason: string) => `The update stopped. Bytezard Lead did not change. Details: ${reason}`,
     },
@@ -136,6 +141,8 @@ export const shellMessages = defineMessages({
       unpackFailed: (reason) => `Bytezard Lead 没能复制程序文件：${reason}`,
       devNotRunning: "这台电脑上有一份开发版 Bytezard Lead，但它没有在运行。先启动它，再点重试。",
       installStopped: (reason) => `安装停下了：${reason}`,
+      linuxNotInstalled: "这台电脑上还没有装 Bytezard Lead 的服务。用 install-linux.sh 装好（见 README 的「在 Linux 上安装」），再点重试。",
+      linuxNotStarted: (reason) => `Bytezard Lead 的服务没能启动：${reason}。点「查看日志」看原因，再点重试。`,
       noReason: "没有详情",
     },
     about: {
@@ -157,6 +164,8 @@ export const shellMessages = defineMessages({
       noInfo: "Bytezard Lead 没有找到更新信息。",
       noInfoDetail: "最新版本可能还在构建，过几分钟再试一次。一直不行时，请重新下载最新版本。",
       notInstalled: "只有装好的 Bytezard Lead 才能更新自己。",
+      linuxInstaller: "在 Linux 上，用 install-linux.sh 更新 Bytezard Lead。",
+      linuxInstallerDetail: "下载最新的 install-linux.sh 再运行一次，步骤见 README 的「Linux 上升级」。它会一起更新服务和这个应用。",
       busy: (version) => `Bytezard Lead 正在安装 ${version}，装好以后会重新打开。`,
       applyFailed: (reason) => `更新停下了，Bytezard Lead 没有变。详情：${reason}`,
     },

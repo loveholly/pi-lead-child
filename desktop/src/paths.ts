@@ -1,10 +1,12 @@
 // 壳用到的路径（docs/desktop/macos-desktop-design.md 第 1.1 节）。
 // 壳不 import 后端的包，数据目录的规则在这里照 packages/core/src/config.ts 的 dataDir()、installRoot() 写一份：
-// PLC_DATA_DIR 优先，缺省是 ~/Library/Application Support/Bytezard Lead/。desktop/test/paths.test.ts 拿这里的结果和
+// PLC_DATA_DIR 优先，缺省 macOS 是 ~/Library/Application Support/Bytezard Lead/，Linux 是 $XDG_DATA_HOME/bytezard-lead
+// （缺省 ~/.local/share/bytezard-lead，packages/core 的 defaultDataDir）。desktop/test/paths.test.ts 拿这里的结果和
 // core 的比，改了一处没改另一处会失败。core 在还没迁移的开发机上照旧用改名以前的目录；壳不跟：App 装在新目录里，
 // desktop-install 自动把旧目录的数据搬过来（设计第 12 节）。
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import type { ShellPlatformId } from "./platform-id.js";
 
 /** supervisor 的 launchd label（packages/supervisor 的 LAUNCHD_LABEL；desktop/test/paths.test.ts 核对两处一致）。 */
 export const SUPERVISOR_LABEL = "com.bytezard.plc.supervisor";
@@ -37,8 +39,19 @@ export interface ShellPaths {
   supervisorPlist: string;
 }
 
-export function shellPaths(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): ShellPaths {
-  const dataDir = env.PLC_DATA_DIR ?? join(home, "Library", "Application Support", "Bytezard Lead");
+/** 没设 PLC_DATA_DIR 时的数据目录。和 packages/core 的 defaultDataDir 一样只按系统分，不按发行版分。 */
+export function defaultShellDataDir(platform: ShellPlatformId, env: NodeJS.ProcessEnv, home: string): string {
+  if (platform === "linux") {
+    const xdg = env.XDG_DATA_HOME?.trim();
+    return join(xdg && isAbsolute(xdg) ? xdg : join(home, ".local", "share"), "bytezard-lead");
+  }
+  return join(home, "Library", "Application Support", "Bytezard Lead");
+}
+
+export function shellPaths(
+  env: NodeJS.ProcessEnv = process.env, home: string = homedir(), platform: ShellPlatformId = "darwin",
+): ShellPaths {
+  const dataDir = env.PLC_DATA_DIR ?? defaultShellDataDir(platform, env, home);
   const installRoot = join(dataDir, "runtime");
   const shellUserData = join(dataDir, "shell");
   return {

@@ -14,11 +14,10 @@ const DESKTOP = join(import.meta.dirname, "..");
 const plistXml = readFileSync(join(DESKTOP, "assets", "LaunchAgents", APP_SERVICE_PLIST), "utf8");
 const builder = parse(readFileSync(join(DESKTOP, "desktop-builder.yml"), "utf8")) as {
   productName: string;
-  extraResources: Array<{ from: string; to: string }>;
-  extraFiles: Array<{ from: string; to: string }>;
   afterSign: string;
   electronFuses?: Record<string, boolean>;
-  mac: { extendInfo: Record<string, string> };
+  // 启动器、plist 和启动脚本只进 macOS 的 App（工单 #810：Linux 的包不带）。
+  mac: { extendInfo: Record<string, string>; extraResources: Array<{ from: string; to: string }>; extraFiles: Array<{ from: string; to: string }> };
 };
 
 const value = (key: string) => new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(plistXml)?.[1];
@@ -41,8 +40,8 @@ describe("the plist inside the App", () => {
   });
 
   it("is packed where SMAppService looks for it, next to the boot script, with a local network purpose", () => {
-    expect(builder.extraFiles).toContainEqual({ from: "assets/LaunchAgents", to: "Library/LaunchAgents" });
-    expect(builder.extraResources).toContainEqual({ from: "dist/agent-boot.cjs", to: "agent-boot.cjs" });
+    expect(builder.mac.extraFiles).toContainEqual({ from: "assets/LaunchAgents", to: "Library/LaunchAgents" });
+    expect(builder.mac.extraResources).toContainEqual({ from: "dist/agent-boot.cjs", to: "agent-boot.cjs" });
     expect(builder.mac.extendInfo.NSLocalNetworkUsageDescription).toMatch(/local network/);
     expect(builder.afterSign).toBe("scripts/sign-app.cjs");
     // App 的程序要能当 Node 用（ELECTRON_RUN_AS_NODE）：不能关掉这个 fuse。
@@ -63,7 +62,7 @@ describe("the launcher that launchd starts", () => {
   });
 
   it("is built with fixed flags and packed into Contents/MacOS", () => {
-    expect(builder.extraFiles).toContainEqual({ from: `dist/${SERVICE_LAUNCHER}`, to: `MacOS/${SERVICE_LAUNCHER}` });
+    expect(builder.mac.extraFiles).toContainEqual({ from: `dist/${SERVICE_LAUNCHER}`, to: `MacOS/${SERVICE_LAUNCHER}` });
     expect(build).toContain(`join(dist, "${SERVICE_LAUNCHER}")`);
     // Without these the bytes change with the SDK or carry a temporary file name.
     for (const flag of ["-mmacosx-version-min=13.0", "-Wl,-platform_version,macos,13.0,13.0", "-Wl,-S", "-Wl,-x"]) expect(build).toContain(flag);
