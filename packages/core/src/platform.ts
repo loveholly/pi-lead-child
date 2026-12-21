@@ -45,3 +45,39 @@ export function psAllProcessesArgs(columns: string, options: { wide?: boolean } 
 export function claudeSandboxTmpDir(uid: number, platform: NodeJS.Platform = process.platform): string {
   return platform === "darwin" ? `/private/tmp/claude-${uid}` : `/tmp/claude-${uid}`;
 }
+
+/** 开发密钥在系统凭证存储里的名字：dev-secret:<key>。macOS 的 Keychain 和 Linux 的 Secret Service 用同一个名字。 */
+export function devSecretServiceName(key: string): string {
+  return `dev-secret:${key}`;
+}
+
+/** 系统凭证存储：给人看的名字、来源的简写（doctor 的「来源: …」），以及把一个开发密钥放进去的命令。 */
+export interface CredentialStore {
+  name: string;
+  sourceTag: string;
+  setCommand(key: string): string;
+}
+
+/**
+ * 这台机器的系统凭证存储（工单 #801）。macOS 是 Keychain，用 keychain-secrets 技能的脚本写入。
+ * Linux 是 Secret Service：secret-tool store 从标准输入读值，属性和 daemon 读取时一样（service=dev-secret:<key>、account=当前用户）。
+ */
+export function credentialStore(platform: NodeJS.Platform = process.platform): CredentialStore {
+  if (platform === "darwin") {
+    return {
+      name: "Keychain",
+      sourceTag: "keychain",
+      setCommand: (key) => `bash ~/.agents/skills/keychain-secrets/keychain-secrets.sh set ${key}`,
+    };
+  }
+  return {
+    name: "Secret Service",
+    sourceTag: "Secret Service",
+    setCommand: (key) => `secret-tool store --label "${devSecretServiceName(key)}" service ${devSecretServiceName(key)} account "$USER"`,
+  };
+}
+
+/** 管常驻 daemon 的系统服务：macOS 是 launchd，Linux 是 systemd（用户单元）。 */
+export function serviceManagerName(platform: NodeJS.Platform = process.platform): string {
+  return platform === "darwin" ? "launchd" : "systemd";
+}

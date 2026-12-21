@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { userInfo } from "node:os";
 import { promisify } from "node:util";
-import { secretServiceAvailable, secretToolLookup, secretToolLookupAsync } from "@pi-lead-child/core";
+import { devSecretServiceName, secretServiceAvailable, secretToolLookup, secretToolLookupAsync } from "@pi-lead-child/core";
 
 const execFileAsync = promisify(execFile);
 
@@ -13,7 +13,7 @@ const execFileAsync = promisify(execFile);
 export const KEYCHAIN_ENV_KEYS = ["AM_API_KEY", "TAVILY_API_KEY", "NPM_TOKEN"] as const;
 
 export function keychainServiceName(key: string): string {
-  return `dev-secret:${key}`;
+  return devSecretServiceName(key);
 }
 
 // Linux（工单 #789）：同样的名字存在 Secret Service 里，属性是 service=dev-secret:<key>、account=<用户名>。
