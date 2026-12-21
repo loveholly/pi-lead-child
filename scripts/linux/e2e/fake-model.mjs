@@ -7,10 +7,12 @@
 //   1. no tool result yet       → call bash: write e2e-proof.txt in the work directory (runs in the bubblewrap sandbox)
 //   2. one tool result          → call ticket_update with status review and a completed checkpoint
 //   3. more                     → a short final answer
-// A reviewer (its tools include review_verdict) gets review_verdict pass, then a final answer.
+// A reviewer gets review_verdict pass, then a final answer. The role comes from the prompt (core/src/config.ts writes
+// "独立审查 agent" for a reviewer), not from the tool list: executors also see review_verdict.
 // Every request is written to the log as one JSON line (the last message's role and the tool it answered), for evidence.
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { pathToFileURL } from "node:url";
 
 function flag(name, fallback) {
   const at = process.argv.indexOf(name);
@@ -29,11 +31,28 @@ function toolNames(body) {
   return (body.tools ?? []).map((tool) => tool?.function?.name).filter(Boolean);
 }
 
+// The reviewer's prompt says it is the ticket's independent review agent (packages/core/src/config.ts).
+const REVIEWER_MARK = "独立审查 agent";
+
+/** The text of every system and user message, to tell the role apart. */
+function promptText(messages) {
+  return messages
+    .filter((message) => message.role === "system" || message.role === "user")
+    .map((message) => (typeof message.content === "string"
+      ? message.content
+      : (message.content ?? []).map((part) => part?.text ?? "").join("")))
+    .join("\n");
+}
+
+export function isReviewer(body) {
+  return promptText(body.messages ?? []).includes(REVIEWER_MARK);
+}
+
 /** What the model says next: a tool call or a final text. */
-function nextTurn(body) {
+export function nextTurn(body) {
   const messages = body.messages ?? [];
   const toolResults = messages.filter((message) => message.role === "tool").length;
-  const reviewer = toolNames(body).includes("review_verdict");
+  const reviewer = isReviewer(body);
   if (reviewer) {
     if (toolResults === 0) {
       return { tool: "review_verdict", args: { verdict: "pass", evidence: "Linux end-to-end check: e2e-proof.txt was written by the executor.", criteria: [] } };
@@ -132,6 +151,9 @@ const server = createServer((request, response) => {
   });
 });
 
-server.listen(port, "127.0.0.1", () => {
-  console.log(`fake model listening on http://127.0.0.1:${port}/v1`);
-});
+// Imported by a test: only serve when run as a script.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`fake model listening on http://127.0.0.1:${port}/v1`);
+  });
+}

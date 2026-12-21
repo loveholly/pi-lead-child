@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { sandboxPolicy } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { linuxSandboxBlockers, probeBubblewrap, resetSandboxForTests, sandboxedBashOperations } from "../src/sandbox/bash.js";
+import { BwrapSetupGate, linuxSandboxBlockers, probeBubblewrap, resetSandboxForTests, sandboxedBashOperations } from "../src/sandbox/bash.js";
 
 describe("probeBubblewrap", () => {
   it("does nothing on macOS", () => {
@@ -37,6 +37,38 @@ describe("linuxSandboxBlockers", () => {
 });
 
 // 真的 sandbox-runtime，PATH 里没有 bwrap、socat、rg：命令没跑，报错写明装法。只在 Linux 上有意义。
+// 2026-12-21 CI：别的进程删掉了它刚建的占位文件，bubblewrap 建沙箱时报「Can't get type of source」，命令没有运行。
+// 这一种启动失败的输出被扣住、重跑；命令自己的输出和别的 bwrap 报错照原样交出去。
+describe("BwrapSetupGate", () => {
+  const collect = () => {
+    const out: string[] = [];
+    return { out, gate: new BwrapSetupGate((data) => out.push(data.toString())) };
+  };
+
+  it("holds a mount-source race and tells it apart", () => {
+    const { out, gate } = collect();
+    gate.push(Buffer.from("bwrap: Can't get type of source /home/alice/.config/fish: No such file or directory\n"));
+    expect(out).toEqual([]);
+    expect(gate.isSetupRace()).toBe(true);
+  });
+
+  it("passes other bwrap errors through when flushed, and does not call them a race", () => {
+    const { out, gate } = collect();
+    gate.push(Buffer.from("bwrap: setting up uid map: Permission denied\n"));
+    expect(gate.isSetupRace()).toBe(false);
+    gate.flush();
+    expect(out).toEqual(["bwrap: setting up uid map: Permission denied\n"]);
+  });
+
+  it("forwards a command's own output at once and never holds it", () => {
+    const { out, gate } = collect();
+    gate.push(Buffer.from("hello\n"));
+    gate.push(Buffer.from("bwrap: Can't get type of source /x: No such file or directory\n"));
+    expect(out).toEqual(["hello\n", "bwrap: Can't get type of source /x: No such file or directory\n"]);
+    expect(gate.isSetupRace()).toBe(false);
+  });
+});
+
 describe.runIf(process.platform === "linux")("sandboxed bash without bubblewrap on Linux", () => {
   const savedPath = process.env.PATH;
   afterEach(async () => {

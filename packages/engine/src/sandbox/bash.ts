@@ -164,25 +164,74 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
         throw new Error(`${problem ?? "沙箱不能用"}。命令没有运行（没有沙箱时不跑命令）。换一条路：派子 agent，或者告诉用户。`);
       }
       const config = sandboxRuntimeConfig(current);
-      let wrapped: Awaited<ReturnType<NonNullable<typeof manager>["wrapWithSandboxArgv"]>>;
-      try {
-        wrapped = await manager.wrapWithSandboxArgv(
-          command, SANDBOX_SHELL, { filesystem: config.filesystem } as never, signal, cwd,
-        );
-      } catch (error) {
-        throw explainSpawnFailure(error) ?? error;
-      }
-      // Linux：bubblewrap 给不存在的禁写路径在主机上建空文件当挂载点（例如还没有的 config.json、~/.zshrc）。
-      // sandbox-runtime 要求每条命令结束后调 cleanupAfterCommand 删掉它们，不然主机上会留下空文件。macOS 上不调。
       const linux = process.platform === "linux";
-      const sandbox = manager;
-      try {
-        return await runWrapped(wrapped.argv, cwd, { onData, signal, timeout, env });
-      } finally {
-        if (linux) sandbox.cleanupAfterCommand?.();
+      for (let attempt = 1; ; attempt += 1) {
+        let wrapped: Awaited<ReturnType<NonNullable<typeof manager>["wrapWithSandboxArgv"]>>;
+        try {
+          wrapped = await manager.wrapWithSandboxArgv(
+            command, SANDBOX_SHELL, { filesystem: config.filesystem } as never, signal, cwd,
+          );
+        } catch (error) {
+          throw explainSpawnFailure(error) ?? error;
+        }
+        // Linux：bubblewrap 给不存在的禁写路径在主机上建空文件当挂载点（例如还没有的 config.json、~/.zshrc）。
+        // sandbox-runtime 要求每条命令结束后调 cleanupAfterCommand 删掉它们，不然主机上会留下空文件。macOS 上不调。
+        const sandbox = manager;
+        // Linux 上先扣住以「bwrap: 」开头的输出：可能是下面说的启动竞争，那时命令没有运行，不该把报错交给调用方。
+        const gate = linux ? new BwrapSetupGate(onData) : null;
+        let result: { exitCode: number | null };
+        try {
+          result = await runWrapped(wrapped.argv, cwd, { onData: gate ? (data) => gate.push(data) : onData, signal, timeout, env });
+        } catch (error) {
+          gate?.flush();
+          throw error;
+        } finally {
+          if (linux) sandbox.cleanupAfterCommand?.();
+        }
+        // 别的进程（执行者、测试）共用同一个 home：它刚为不存在的路径建的占位文件，被这里当成已有的文件去挂载；
+        // 它的命令结束时删掉了占位文件，bubblewrap 在建沙箱时就报「Can't get type of source」，命令没有运行。
+        // 这时重新包一次再跑（最多 BWRAP_SETUP_ATTEMPTS 次）。别的失败照原样交出去。
+        if (gate && result.exitCode !== 0 && gate.isSetupRace() && attempt < BWRAP_SETUP_ATTEMPTS) {
+          await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+          continue;
+        }
+        gate?.flush();
+        return result;
       }
     },
   };
+}
+
+// bubblewrap 建沙箱时找不到要挂载的源（别的进程刚删掉的占位文件）。只有这一种启动失败会重试。
+const BWRAP_SETUP_RACE = /^bwrap: Can't (?:get type of|find) source [^\n]*No such file or directory\s*$/;
+export const BWRAP_SETUP_ATTEMPTS = 3;
+
+/**
+ * Linux：命令的输出先经过这里。第一段输出以「bwrap: 」开头时扣住全部输出，等命令结束再决定：是启动竞争就丢掉、重跑；
+ * 不是就原样交出去。别的输出直接交出去。
+ */
+export class BwrapSetupGate {
+  private held: Buffer[] | null = [];
+  constructor(private readonly forward: (data: Buffer) => void) {}
+
+  push(data: Buffer): void {
+    if (this.held && (this.held.length > 0 || data.toString("utf8").startsWith("bwrap: "))) {
+      this.held.push(data);
+      return;
+    }
+    this.held = null;
+    this.forward(data);
+  }
+
+  isSetupRace(): boolean {
+    return this.held !== null && this.held.length > 0 && BWRAP_SETUP_RACE.test(Buffer.concat(this.held).toString("utf8"));
+  }
+
+  flush(): void {
+    const held = this.held ?? [];
+    this.held = null;
+    for (const data of held) this.forward(data);
+  }
 }
 
 /** 跑包好的命令，等它结束。超时和中止时整组杀掉。 */
