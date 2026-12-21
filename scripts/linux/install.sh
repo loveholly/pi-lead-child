@@ -6,7 +6,7 @@
 #   bash install.sh --uninstall
 #
 # What it does:
-#   1. Checks the system packages the sandbox needs (bubblewrap, socat, ripgrep) and git and curl.
+#   1. Checks the system packages the sandbox needs (bubblewrap, socat, ripgrep, which) and git and curl.
 #      If all are there, it does not call sudo. If some are missing, it prints the apt-get (Debian, Ubuntu),
 #      pacman (Arch, Omarchy) and dnf (Fedora) commands that install them, and stops. With --install-deps,
 #      it runs the package manager itself (with sudo). This is the only place where distributions differ.
@@ -112,8 +112,10 @@ if [ "$UNINSTALL" = "1" ]; then
 fi
 
 # ── 1. system packages ──
-# Command -> package. The package names are the same in apt-get, pacman and dnf.
-REQUIRED="bwrap:bubblewrap socat:socat rg:ripgrep git:git curl:curl"
+# Command -> package. The package names are the same in apt-get, pacman and dnf, except which: apt-get has it in
+# debianutils (always installed there). sandbox-runtime finds bwrap, socat and rg with the which command, so the sandbox
+# needs it; the archlinux base image does not have it.
+REQUIRED="bwrap:bubblewrap socat:socat rg:ripgrep which:which git:git curl:curl"
 
 missing_packages() {
   local missing=""
@@ -136,13 +138,22 @@ secret_package() {
   case "$1" in apt-get) printf 'libsecret-tools' ;; *) printf 'libsecret' ;; esac
 }
 
+# apt_names <packages...>: the package names apt-get uses.
+apt_names() {
+  local out=() name
+  for name in "$@"; do
+    case "$name" in which) out+=(debianutils) ;; *) out+=("$name") ;; esac
+  done
+  printf '%s' "${out[*]}"
+}
+
 # install_command <manager> <packages...>: the command line that installs the packages.
 install_command() {
   local manager="$1"; shift
   local prefix=""
   [ "$(id -u)" -eq 0 ] || prefix="sudo "
   case "$manager" in
-    apt-get) printf '%sapt-get update && %sapt-get install -y --no-install-recommends %s' "$prefix" "$prefix" "$*" ;;
+    apt-get) printf '%sapt-get update && %sapt-get install -y --no-install-recommends %s' "$prefix" "$prefix" "$(apt_names "$@")" ;;
     pacman) printf '%spacman -S --needed %s' "$prefix" "$*" ;;
     dnf) printf '%sdnf install -y %s' "$prefix" "$*" ;;
   esac
@@ -161,7 +172,8 @@ install_packages() {
   case "$manager" in
     apt-get)
       ${sudo_cmd[@]+"${sudo_cmd[@]}"} apt-get update -q
-      ${sudo_cmd[@]+"${sudo_cmd[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$@" ;;
+      # shellcheck disable=SC2046
+      ${sudo_cmd[@]+"${sudo_cmd[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $(apt_names "$@") ;;
     pacman) ${sudo_cmd[@]+"${sudo_cmd[@]}"} pacman -S --needed --noconfirm "$@" ;;
     dnf) ${sudo_cmd[@]+"${sudo_cmd[@]}"} dnf install -y "$@" ;;
   esac

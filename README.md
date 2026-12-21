@@ -293,7 +293,7 @@ The files are on the [Releases](../../releases/latest) page when a release has L
 
 The install script does these steps:
 
-- It checks for `bubblewrap`, `socat`, `ripgrep`, `git` and `curl`. If all of them are installed, it does not use sudo. If some are missing, `--install-deps` installs them with apt-get, pacman or dnf, and sudo asks for your password. Without `--install-deps`, the script prints the install command for apt-get, pacman and dnf, and stops.
+- It checks for `bubblewrap`, `socat`, `ripgrep`, `which`, `git` and `curl`. The sandbox looks up its tools with `which`; a minimal Arch install does not have it. If all of them are installed, it does not use sudo. If some are missing, `--install-deps` installs them with apt-get, pacman or dnf, and sudo asks for your password. Without `--install-deps`, the script prints the install command for apt-get, pacman and dnf, and stops.
 - libsecret's `secret-tool` is optional. When it is missing, `--install-deps` installs it too (with sudo). Without it, the vault key is kept in a file with mode 0600.
 - It checks the bundle against the SHA-256 in the manifest, unpacks it to `~/.local/share/bytezard-lead/runtime/versions/<version>/` and runs its self-check.
 - It starts the systemd user service `bytezard-lead.service` and turns on linger, so the service runs after you log out and starts at boot.

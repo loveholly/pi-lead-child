@@ -774,10 +774,14 @@ export function sandboxToolNote(policy: SandboxPolicy, writableNote: string): st
 
 // Linux 上沙箱要的命令（2026-12-18，工单 #789）。sandbox-runtime 和 Claude Code 在 Linux 上都用 bubblewrap 隔离、socat 把
 // 代理接进隔离的网络、ripgrep 找要挡的路径。少一个就没有沙箱：命令不跑，原因写明（不退回没有沙箱的执行）。
-export const LINUX_SANDBOX_COMMANDS: ReadonlyArray<{ command: string; packageName: string }> = [
+// which：sandbox-runtime 用系统的 which 命令找 bwrap、socat 和 rg（它的 utils/which.js）。没有 which 时它把三个都当成没装，
+// 沙箱不跑。archlinux 的基础镜像和精简安装没有 which（2026-12-21 CI）；Debian、Ubuntu 的 debianutils 是必装包，总有。
+// aptPackage：apt 上包名不同时写它。
+export const LINUX_SANDBOX_COMMANDS: ReadonlyArray<{ command: string; packageName: string; aptPackage?: string }> = [
   { command: "bwrap", packageName: "bubblewrap" },
   { command: "socat", packageName: "socat" },
   { command: "rg", packageName: "ripgrep" },
+  { command: "which", packageName: "which", aptPackage: "debianutils" },
 ];
 
 /** PATH 里能执行的 command 的路径，找不到时为 null。不起进程。 */
@@ -807,7 +811,8 @@ export function sandboxDependencyProblem(
   const missing = LINUX_SANDBOX_COMMANDS.filter((entry) => find(entry.command) === null);
   if (!missing.length) return null;
   const packages = missing.map((entry) => entry.packageName).join(" ");
+  const aptPackages = missing.map((entry) => entry.aptPackage ?? entry.packageName).join(" ");
   return `Linux 上的沙箱缺 ${missing.map((entry) => `${entry.command}（${entry.packageName}）`).join("、")}，命令不会在沙箱外跑。`
-    + `装上它们再重试：Debian、Ubuntu 用 sudo apt-get install -y ${packages}；Arch 系用 sudo pacman -S --needed ${packages}；`
+    + `装上它们再重试：Debian、Ubuntu 用 sudo apt-get install -y ${aptPackages}；Arch 系用 sudo pacman -S --needed ${packages}；`
     + "或者重新运行安装脚本 install.sh";
 }

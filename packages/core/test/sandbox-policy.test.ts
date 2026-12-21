@@ -349,7 +349,15 @@ describe("sandboxDependencyProblem", () => {
 
   it("is satisfied on Linux when bwrap, socat and rg are on PATH", () => {
     expect(sandboxDependencyProblem("linux", all)).toBeNull();
-    expect(LINUX_SANDBOX_COMMANDS.map((entry) => entry.command)).toEqual(["bwrap", "socat", "rg"]);
+    expect(LINUX_SANDBOX_COMMANDS.map((entry) => entry.command)).toEqual(["bwrap", "socat", "rg", "which"]);
+  });
+
+  // 2026-12-21 Arch CI：没有 which 时 sandbox-runtime 把 bwrap、socat、rg 都当成没装，执行者的命令一条都没跑。
+  it("needs which, because sandbox-runtime looks the other commands up with it, and names the apt package", () => {
+    const problem = sandboxDependencyProblem("linux", (command) => (command === "which" ? null : "/usr/bin/x"))!;
+    expect(problem).toContain("which（which）");
+    expect(problem).toContain("sudo pacman -S --needed which");
+    expect(problem).toContain("sudo apt-get install -y debianutils");
   });
 
   it("names what is missing and how to install it, and says the command does not run outside the sandbox", () => {

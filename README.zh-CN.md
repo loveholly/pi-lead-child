@@ -293,7 +293,7 @@ release 带 Linux 文件时，文件在 [Releases](../../releases/latest) 页面
 
 安装脚本做这几件事：
 
-- 检查 `bubblewrap`、`socat`、`ripgrep`、`git` 和 `curl`。都装好了时，脚本不用 sudo。缺了的话，加 `--install-deps` 时脚本用 apt-get、pacman 或 dnf 装上，sudo 会问你的密码；不加时，脚本列出 apt-get、pacman 和 dnf 的安装命令，然后停下。
+- 检查 `bubblewrap`、`socat`、`ripgrep`、`which`、`git` 和 `curl`。沙箱用 `which` 找它要的命令，精简安装的 Arch 没有它。都装好了时，脚本不用 sudo。缺了的话，加 `--install-deps` 时脚本用 apt-get、pacman 或 dnf 装上，sudo 会问你的密码；不加时，脚本列出 apt-get、pacman 和 dnf 的安装命令，然后停下。
 - libsecret 的 `secret-tool` 是可选的。缺它的时候，加了 `--install-deps` 也会装上（要 sudo）。没有它时，保险库的密钥存在一个权限为 0600 的文件里。
 - 按 manifest 里的 SHA-256 核对运行包，解到 `~/.local/share/bytezard-lead/runtime/versions/<版本>/`，跑运行包的自检。
 - 启动 systemd 用户服务 `bytezard-lead.service`，并打开 linger：退出登录以后服务照常运行，开机时自动启动。
