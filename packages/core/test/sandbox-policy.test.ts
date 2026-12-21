@@ -380,9 +380,14 @@ describe("folder-type denied paths on Linux", () => {
     for (const entry of SANDBOX_DENY_WRITE_HOME_MACOS_ONLY) expect(linux.denyWrite).not.toContain(join(home, entry));
     // 目录型的条目都是禁写条目。
     for (const entry of SANDBOX_DENY_WRITE_HOME_DIRECTORIES) expect(linux.denyWrite).toContain(join(home, entry));
+    // 其余条目两个平台都不能少（用户 2026-12-21：只有 macOS 才会执行的路径不进 Linux 的清单）。
+    for (const entry of sandboxDenyWriteHome("linux")) {
+      if (entry.includes("*") || SANDBOX_DENY_WRITE_HOME_MACOS_ONLY.includes(entry)) continue;
+      expect(linux.denyWrite, entry).toContain(join(home, entry));
+    }
     const mac = sandboxPolicy({ role: "executor", writable: [], home, dataDir, env: {}, platform: "darwin" });
     expect(mac.denyDirectories).toBeUndefined();
-    expect(mac.denyWrite).toContain(join(home, "Library/LaunchAgents"));
+    for (const entry of SANDBOX_DENY_WRITE_HOME) expect(mac.denyWrite, entry).toContain(join(home, entry));
   });
 
   it("creates the absent ones inside the writable roots as folders, and nothing else", () => {
