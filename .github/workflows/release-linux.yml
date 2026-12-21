@@ -1,4 +1,4 @@
-# Linux 的运行包、安装和最小任务（工单 #789）。三组 job：
+# Linux 的运行包、安装和最小任务（工单 #789），发版时把运行包挂到 release 上。四组 job：
 # - package：在 Linux 上打 x64 和 arm64 的运行包（scripts/desktop/pack-runtime.ts --platform linux），跑运行包的冒烟测试，
 #   把 tar.gz、manifest-linux-<架构>.json、scripts/linux/install.sh 和 scripts/linux/e2e/verify-host.sh 存成 workflow 的产物。
 # - install-ubuntu：在 ubuntu-24.04 上按 README 的步骤装（install.sh 用 apt-get 装依赖），systemd 用户单元常驻，
@@ -6,21 +6,31 @@
 #   再升级到下一个版本（数据要在），最后装一个起不来的版本，看它回滚到上一个版本。
 # - install-arch：在 archlinux 容器（特权）里跑 install.sh（pacman 装依赖）并启动 daemon，再派同样的最小任务。
 #   容器里没有 systemd 用户实例，install 退回后台进程（ops install 写明原因）。
+# - publish：只在发版时跑（release 发布，或 workflow_dispatch 填了 tag）。前三组都通过后，把两个架构的 tar.gz、
+#   manifest-linux-<架构>.json、install-linux.sh 和 verify-linux-host.sh 上传到这个 tag 的 release。
 #
-# 只出产物，不发版：这个 workflow 只有 contents: read（写权限只给 release-macos 和 release-android，
-# scripts/desktop/test/release-workflow.test.ts 核对）。要把产物挂到 release 上：从这次运行下载 linux-x64、linux-arm64 两个产物，
-# 再手动上传。
-# - pull_request 上也跑：PR 里就能看到 Linux 能不能装、能不能跑。fork 的代码拿不到写权限。第三方 action 固定到 commit SHA。
+# 和 release-macos、release-android 一起发版（docs/desktop/release-notes-template.md）：
+# - release 由仓库所有者在 GitHub 上发布，三个 workflow 都由同一个 release published 事件触发，都只往这个 release 上传，
+#   谁也不建 release。所以不会抢着建，也不分先后。
+# - 三个 workflow 的附件名字不重叠（Linux 的都带 linux-），--clobber 只覆盖自己上一次传的同名附件。
+# - workflow_dispatch 填的 tag 还没有 release 时，publish 写一条警告就结束（不算失败），产物照样留在这次运行里。
+#   发布 release 以后会自动再跑一次；也可以再手动运行一次。
+#
+# 权限：整个 workflow 只有 contents: read，只有 publish 这一个 job 有 contents: write
+# （scripts/desktop/test/release-workflow.test.ts 核对）。
+# - pull_request 上也跑，只出产物不发版：PR 里就能看到 Linux 能不能装、能不能跑。fork 的代码拿不到写权限。第三方 action 固定到 commit SHA。
 # - tag 和输入先校验格式，再经 env 带引号传给 shell，不用 ${{ }} 拼进脚本。
 name: release-linux
 
 on:
+  release:
+    types: [published]
   pull_request:
     branches: [master]
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to package, for example v1.3.0 (empty means a CI build of this commit)
+        description: Release tag to package and upload to its release, for example v1.3.0 (empty means a CI build of this commit)
         required: false
         type: string
 
@@ -33,9 +43,10 @@ defaults:
   run:
     shell: bash
 
+# PR 上新的推送取消旧的运行；发版的运行不取消，同一个 tag 的两次发版排队跑。
 concurrency:
-  group: release-linux-${{ github.event.pull_request.number || inputs.tag || github.ref }}
-  cancel-in-progress: true
+  group: release-linux-${{ github.event.pull_request.number || github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   package:
@@ -50,7 +61,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
-      TAG: ${{ inputs.tag }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
       ARCH: ${{ matrix.arch }}
     steps:
       - name: Pick the version
@@ -337,3 +348,57 @@ jobs:
           path: evidence
           if-no-files-found: warn
           retention-days: 14
+
+  publish:
+    needs: [package, install-ubuntu, install-arch]
+    # 只在发版时上传：release 发布了，或者手动运行时填了 tag。PR 和不填 tag 的手动运行只出产物。
+    if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Check the tag
+        run: |
+          if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "The tag is not a version such as v1.3.0." >&2
+            exit 1
+          fi
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Fetch the x64 bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64
+          path: dist-linux/x64
+
+      - name: Fetch the arm64 bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-arm64
+          path: dist-linux/arm64
+
+      # 两个产物里的 install-linux.sh 和 verify-linux-host.sh 一样，传 x64 那份。
+      # release 不存在时不建（release 由仓库所有者发布，见文件开头），写一条警告就结束；查 release 的其他错误照常失败。
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! view="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName 2>&1)"; then
+            if grep -qi "release not found" <<<"$view"; then
+              echo "::warning title=No release for $TAG::Publish the release $TAG on GitHub. Its release event runs this workflow again and uploads the Linux files. The files of this run are kept as the linux-x64 and linux-arm64 artifacts."
+              exit 0
+            fi
+            echo "$view" >&2
+            exit 1
+          fi
+          gh release upload "$TAG" \
+            "dist-linux/x64/bytezard-lead-runtime-${VERSION}-linux-x64.tar.gz" \
+            "dist-linux/x64/manifest-linux-x64.json" \
+            "dist-linux/arm64/bytezard-lead-runtime-${VERSION}-linux-arm64.tar.gz" \
+            "dist-linux/arm64/manifest-linux-arm64.json" \
+            "dist-linux/x64/install-linux.sh" \
+            "dist-linux/x64/verify-linux-host.sh" \
+            --clobber --repo "$GITHUB_REPOSITORY"

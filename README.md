@@ -275,31 +275,105 @@ xattr -dr com.apple.quarantine "/Applications/Bytezard Lead.app"
 
 The dmg is on the [Releases](../../releases/latest) page of this repository. To build from source instead, see Quick start below.
 
+### Upgrade and uninstall on macOS
+
+- Upgrade: Bytezard Lead checks for a new version once a day and asks you. To check now, choose **Bytezard Lead → Check for Updates…**. Click **Update**: the App downloads the new version, replaces itself and opens again. Your data stays.
+- Uninstall: the App has no uninstall command yet. Do these steps:
+  1. Open **System Settings → General → Login Items & Extensions**. Turn off Bytezard Lead in the background items. This stops the background service.
+  2. Quit Bytezard Lead, and move it from **Applications** to the Trash.
+  3. Your data stays in `~/Library/Application Support/Bytezard Lead/`. To remove the data too, delete that folder.
+
 
 ## Install on Linux
 
 On Linux you install the daemon and the `plc` command. There is no desktop app yet: you use the web page that the daemon serves, or your phone. Bundles exist for x86_64 (`x64`) and ARM64 (`arm64`). The `release-linux` workflow installs them on Ubuntu 24.04 and in an Arch Linux container. The install script is written for distributions that use apt-get, pacman or dnf, for example Debian, Omarchy and Fedora. Linux support is new: if something does not work, run `verify-linux-host.sh` (see below) and send the report.
 
-1. Download three files: `bytezard-lead-runtime-<version>-linux-x64.tar.gz`, `manifest-linux-x64.json` and `install-linux.sh`. The download also has `verify-linux-host.sh`, a check script. On an ARM64 machine, use the `linux-arm64` files.
-2. Run the install script as your own user, not as root:
+Run the install script as your own user, not as root. It uses sudo only to install system packages.
+
+### Install with one command
+
+```sh
+curl -fsSLO https://github.com/loveholly/pi-lead-child/releases/latest/download/install-linux.sh
+bash install-linux.sh --repository loveholly/pi-lead-child --install-deps
+```
+
+The script picks the `x64` or `arm64` bundle for your machine. It downloads `manifest-linux-<arch>.json` and the bundle from the latest release, and checks the bundle against the SHA-256 in the manifest. To install a given version, add `--version <x.y.z>`, for example `--version 1.20.0` (no `v`).
+
+A release gets its Linux files some minutes after it is published: the `release-linux` workflow builds and tests them first. If the download fails with 404, wait and try again, or install an earlier version with `--version`.
+
+### Install from downloaded files
+
+Use this way on a machine without network access, or when you want to check the files first.
+
+1. On the [Releases](../../releases/latest) page, download three files: `bytezard-lead-runtime-<version>-linux-x64.tar.gz`, `manifest-linux-x64.json` and `install-linux.sh`. On an ARM64 machine, use the `linux-arm64` files. The release also has `verify-linux-host.sh`, a check script.
+2. Run the install script:
 
    ```sh
    bash install-linux.sh --install-deps --archive bytezard-lead-runtime-<version>-linux-x64.tar.gz --manifest manifest-linux-x64.json
    ```
 
-3. Run `plc daemon status`. Open the gateway address that it shows, and scan the code with your phone to pair it.
+`--install-deps` needs the network for the package manager. On a machine without network access, install the system packages first (see below), then leave out `--install-deps`. If you leave out `--manifest`, the script does not check the SHA-256 of the bundle.
 
-The files are on the [Releases](../../releases/latest) page when a release has Linux files. If it does not have them yet, open the latest successful run of the `release-linux` workflow on the Actions page and download the `linux-x64` or `linux-arm64` artifact.
+### After the install
 
-The install script does these steps:
+1. Run `plc doctor`. It shows the sandbox packages, the service and where your secrets are kept.
+2. Run `plc daemon status`. Open the gateway address that it shows, and scan the code with your phone to pair it.
 
-- It checks for `bubblewrap`, `socat`, `ripgrep`, `which`, `git` and `curl`. The sandbox looks up its tools with `which`; a minimal Arch install does not have it. If all of them are installed, it does not use sudo. If some are missing, `--install-deps` installs them with apt-get, pacman or dnf, and sudo asks for your password. Without `--install-deps`, the script prints the install command for apt-get, pacman and dnf, and stops.
-- libsecret's `secret-tool` is optional. When it is missing, `--install-deps` installs it too (with sudo). Without it, the vault key is kept in a file with mode 0600.
+If the shell does not find `plc`, add `~/.local/bin` to your `PATH`. The script prints the command for this.
+
+### System packages
+
+The script checks for `bubblewrap`, `socat`, `ripgrep`, `which`, `git` and `curl`. The sandbox looks up its tools with `which`; a minimal Arch install does not have it.
+
+- If all of them are installed, the script does not use sudo.
+- If some are missing and you give `--install-deps`, the script installs them with apt-get, pacman or dnf. sudo asks for your password.
+- If some are missing and you do not give `--install-deps`, the script prints the install command for apt-get, pacman and dnf, and stops.
+
+To install the packages yourself:
+
+```sh
+# Debian, Ubuntu
+sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap socat ripgrep debianutils git curl ca-certificates
+# Arch, Omarchy
+sudo pacman -S --needed bubblewrap socat ripgrep which git curl ca-certificates
+# Fedora
+sudo dnf install -y bubblewrap socat ripgrep which git curl ca-certificates
+```
+
+libsecret's `secret-tool` is optional. The package is `libsecret-tools` (apt-get) or `libsecret` (pacman, dnf). When it is missing, `--install-deps` installs it too. Without it, the vault key is kept in a file with mode 0600.
+
+The script also checks that bubblewrap can create a user namespace. If it cannot, the script prints a warning and the fix (see "If the sandbox does not start on Linux" below).
+
+### What the install script does
+
 - It checks the bundle against the SHA-256 in the manifest, unpacks it to `~/.local/share/bytezard-lead/runtime/versions/<version>/` and runs its self-check.
-- It starts the systemd user service `bytezard-lead.service` and turns on linger, so the service runs after you log out and starts at boot.
+- It backs up the ledger, then starts the systemd user service `bytezard-lead.service`. It turns on linger, so the service runs after you log out and starts at boot.
 - It links `~/.local/bin/plc`.
 
-To upgrade, run the same command with the new bundle. You can leave out `--install-deps`. Your data and settings in `~/.local/share/bytezard-lead/` stay. The script backs up the ledger first. If the new version does not start, the script restores the backup and starts the previous version again. To remove the service, run `bash install-linux.sh --uninstall`. Your data stays.
+Options: `--no-service` starts a background process instead of the systemd user service. `--no-linger` does not turn on linger; the service then stops when you log out. Run `bash install-linux.sh --help` for the full list.
+
+The data folder is `~/.local/share/bytezard-lead/`. If `PLC_DATA_DIR` is set, the script uses that folder. If `XDG_DATA_HOME` is set, it uses `$XDG_DATA_HOME/bytezard-lead`.
+
+### Upgrade on Linux
+
+Linux has no one-click update. To upgrade, download the newest `install-linux.sh` and run the install again:
+
+```sh
+curl -fsSLO https://github.com/loveholly/pi-lead-child/releases/latest/download/install-linux.sh
+bash install-linux.sh --repository loveholly/pi-lead-child
+```
+
+With downloaded files, run the `--archive ... --manifest ...` command with the new files. You can leave out `--install-deps` when the packages are already installed.
+
+Your data and settings in the data folder stay. The script backs up the ledger first. If the new version does not start, the script restores the backup and starts the previous version again. It keeps the previous version and deletes older ones.
+
+### Uninstall on Linux
+
+```sh
+bash install-linux.sh --uninstall
+```
+
+This stops and removes the systemd user service, and removes the `~/.local/bin/plc` link. Your data stays in `~/.local/share/bytezard-lead/`. To remove the data and the installed versions too, delete that folder. The install turned on linger for your user; to turn it off, run `loginctl disable-linger`.
 
 ### If the sandbox does not start on Linux
 
@@ -313,7 +387,9 @@ Fairy and the executors run commands in a bubblewrap sandbox. Commands never run
   echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-bytezard-lead-userns.conf
   ```
 
-`plc doctor` shows the sandbox packages, the service and where your secrets are kept. To report a problem, run `bash verify-linux-host.sh` (it is in the same download). It only reads, and it prints one report about the system, the sandbox, the service and the logs. It masks your home path, user name, host name, addresses and keys.
+- In a container, run it with user namespaces allowed, for example `docker run --security-opt seccomp=unconfined`.
+
+`plc doctor` shows the sandbox packages, the service and where your secrets are kept. To report a problem, run `bash verify-linux-host.sh` (it is on the same release page). It only reads, and it prints one report about the system, the sandbox, the service and the logs. It masks your home path, user name, host name, addresses and keys.
 
 ### Service, logs and secrets on Linux
 

@@ -275,31 +275,105 @@ xattr -dr com.apple.quarantine "/Applications/Bytezard Lead.app"
 
 dmg 在本仓库的 [Releases](../../releases/latest) 页面。要从源码构建，看下面的「快速开始」。
 
+### macOS 上升级和卸载
+
+- 升级：Bytezard Lead 每天查一次新版本，有新版时问你。要马上查，选「Bytezard Lead → 检查更新…」。点「更新」后，App 下载新版本，换掉自己，然后重新打开。数据保留。
+- 卸载：App 里还没有卸载命令。按下面的步骤做：
+  1. 打开「系统设置 → 通用 → 登录项与扩展」，在后台项目里关掉 Bytezard Lead。这一步停掉后台服务。
+  2. 退出 Bytezard Lead，把它从「应用程序」移到废纸篓。
+  3. 数据还在 `~/Library/Application Support/Bytezard Lead/`。要连数据一起删，删掉这个文件夹。
+
 
 ## 在 Linux 上安装
 
 Linux 上装的是 daemon 和 `plc` 命令行，还没有桌面 App：用 daemon 提供的网页，或者用手机。运行包有 x86_64（`x64`）和 ARM64（`arm64`）两种。`release-linux` workflow 在 Ubuntu 24.04 和 Arch Linux 容器里安装它们。安装脚本按用 apt-get、pacman 或 dnf 的发行版写，例如 Debian、Omarchy、Fedora。Linux 支持是新加的：不好用时，运行 `verify-linux-host.sh`（见下文），把报告发给我们。
 
-1. 下载三个文件：`bytezard-lead-runtime-<版本>-linux-x64.tar.gz`、`manifest-linux-x64.json` 和 `install-linux.sh`。下载里还有一个检查脚本 `verify-linux-host.sh`。ARM64 的机器用 `linux-arm64` 的文件。
-2. 用你自己的用户运行安装脚本，不要用 root：
+用你自己的用户运行安装脚本，不要用 root。脚本只在装系统软件包时用 sudo。
+
+### 一条命令安装
+
+```sh
+curl -fsSLO https://github.com/loveholly/pi-lead-child/releases/latest/download/install-linux.sh
+bash install-linux.sh --repository loveholly/pi-lead-child --install-deps
+```
+
+脚本按你的机器选 `x64` 或 `arm64` 的运行包。它从最新的 release 下载 `manifest-linux-<架构>.json` 和运行包，按 manifest 里的 SHA-256 核对运行包。要装指定的版本，加 `--version <x.y.z>`，例如 `--version 1.20.0`（不带 `v`）。
+
+release 发布以后要过几分钟才有 Linux 文件：`release-linux` workflow 先打包、测试，再上传。下载报 404 时，等一会儿再试，或者用 `--version` 装上一个版本。
+
+### 用下载好的文件安装
+
+机器连不上网，或者想先核对文件时，用这种装法。
+
+1. 在 [Releases](../../releases/latest) 页面下载三个文件：`bytezard-lead-runtime-<版本>-linux-x64.tar.gz`、`manifest-linux-x64.json` 和 `install-linux.sh`。ARM64 的机器用 `linux-arm64` 的文件。release 上还有一个检查脚本 `verify-linux-host.sh`。
+2. 运行安装脚本：
 
    ```sh
    bash install-linux.sh --install-deps --archive bytezard-lead-runtime-<版本>-linux-x64.tar.gz --manifest manifest-linux-x64.json
    ```
 
-3. 运行 `plc daemon status`，打开它显示的网关地址，用手机扫码配对。
+`--install-deps` 要用网络跑包管理器。机器连不上网时，先装好系统软件包（见下文），再去掉 `--install-deps` 运行。不给 `--manifest` 时，脚本不核对运行包的 SHA-256。
 
-release 带 Linux 文件时，文件在 [Releases](../../releases/latest) 页面。还没有时，在 Actions 页面打开 `release-linux` workflow 最近一次成功的运行，下载 `linux-x64` 或 `linux-arm64` 产物。
+### 装好以后
 
-安装脚本做这几件事：
+1. 运行 `plc doctor`。它显示沙箱依赖、服务和密钥存在哪里。
+2. 运行 `plc daemon status`，打开它显示的网关地址，用手机扫码配对。
 
-- 检查 `bubblewrap`、`socat`、`ripgrep`、`which`、`git` 和 `curl`。沙箱用 `which` 找它要的命令，精简安装的 Arch 没有它。都装好了时，脚本不用 sudo。缺了的话，加 `--install-deps` 时脚本用 apt-get、pacman 或 dnf 装上，sudo 会问你的密码；不加时，脚本列出 apt-get、pacman 和 dnf 的安装命令，然后停下。
-- libsecret 的 `secret-tool` 是可选的。缺它的时候，加了 `--install-deps` 也会装上（要 sudo）。没有它时，保险库的密钥存在一个权限为 0600 的文件里。
+shell 找不到 `plc` 时，把 `~/.local/bin` 加进 `PATH`。脚本会打印要加的命令。
+
+### 系统软件包
+
+脚本检查 `bubblewrap`、`socat`、`ripgrep`、`which`、`git` 和 `curl`。沙箱用 `which` 找它要的命令，精简安装的 Arch 没有它。
+
+- 都装好了时，脚本不用 sudo。
+- 缺了，并且加了 `--install-deps` 时，脚本用 apt-get、pacman 或 dnf 装上，sudo 会问你的密码。
+- 缺了，但没加 `--install-deps` 时，脚本列出 apt-get、pacman 和 dnf 的安装命令，然后停下。
+
+自己装这些软件包：
+
+```sh
+# Debian、Ubuntu
+sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap socat ripgrep debianutils git curl ca-certificates
+# Arch、Omarchy
+sudo pacman -S --needed bubblewrap socat ripgrep which git curl ca-certificates
+# Fedora
+sudo dnf install -y bubblewrap socat ripgrep which git curl ca-certificates
+```
+
+libsecret 的 `secret-tool` 是可选的，软件包是 `libsecret-tools`（apt-get）或 `libsecret`（pacman、dnf）。缺它的时候，加了 `--install-deps` 也会装上。没有它时，保险库的密钥存在一个权限为 0600 的文件里。
+
+脚本还检查 bubblewrap 能不能建用户命名空间。不能时，脚本打印警告和改法（见下文「Linux 上沙箱起不来时」）。
+
+### 安装脚本做的事
+
 - 按 manifest 里的 SHA-256 核对运行包，解到 `~/.local/share/bytezard-lead/runtime/versions/<版本>/`，跑运行包的自检。
-- 启动 systemd 用户服务 `bytezard-lead.service`，并打开 linger：退出登录以后服务照常运行，开机时自动启动。
+- 先备份账本，再启动 systemd 用户服务 `bytezard-lead.service`。它打开 linger：退出登录以后服务照常运行，开机时自动启动。
 - 建 `~/.local/bin/plc` 链接。
 
-升级：用新的运行包运行同一条命令，可以不加 `--install-deps`。`~/.local/share/bytezard-lead/` 里的数据和设置都保留。脚本先备份账本；新版本起不来时，它恢复备份，再启动上一个版本。卸载服务：运行 `bash install-linux.sh --uninstall`，数据保留。
+选项：`--no-service` 不装 systemd 用户服务，改为启动后台进程。`--no-linger` 不打开 linger，退出登录时服务会停。完整的选项见 `bash install-linux.sh --help`。
+
+数据目录是 `~/.local/share/bytezard-lead/`。设了 `PLC_DATA_DIR` 时用它；设了 `XDG_DATA_HOME` 时用 `$XDG_DATA_HOME/bytezard-lead`。
+
+### Linux 上升级
+
+Linux 上没有一键更新。升级时，下载最新的 `install-linux.sh`，再装一次：
+
+```sh
+curl -fsSLO https://github.com/loveholly/pi-lead-child/releases/latest/download/install-linux.sh
+bash install-linux.sh --repository loveholly/pi-lead-child
+```
+
+用下载好的文件时，用新文件运行 `--archive ... --manifest ...` 那条命令。软件包已经装好时，可以不加 `--install-deps`。
+
+数据目录里的数据和设置都保留。脚本先备份账本；新版本起不来时，它恢复备份，再启动上一个版本。脚本保留上一个版本，删掉更早的版本。
+
+### Linux 上卸载
+
+```sh
+bash install-linux.sh --uninstall
+```
+
+这条命令停掉并删除 systemd 用户服务，删掉 `~/.local/bin/plc` 链接。数据还在 `~/.local/share/bytezard-lead/`。要连数据和装好的版本一起删，删掉这个文件夹。安装时给你的用户打开了 linger；要关掉，运行 `loginctl disable-linger`。
 
 ### Linux 上沙箱起不来时
 
@@ -313,7 +387,9 @@ Fairy 和执行者的命令在 bubblewrap 沙箱里跑，不会在沙箱外跑�
   echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo tee /etc/sysctl.d/60-bytezard-lead-userns.conf
   ```
 
-`plc doctor` 会显示沙箱依赖、服务和密钥存在哪里。要报告问题时，运行 `bash verify-linux-host.sh`（在同一个下载里）。它只读不改，输出一份报告，包括系统、沙箱、服务和日志。报告里的 home 路径、用户名、主机名、地址和密钥都会被遮住。
+- 在容器里时，运行容器时要允许用户命名空间，例如 `docker run --security-opt seccomp=unconfined`。
+
+`plc doctor` 会显示沙箱依赖、服务和密钥存在哪里。要报告问题时，运行 `bash verify-linux-host.sh`（在同一个 release 页面上）。它只读不改，输出一份报告，包括系统、沙箱、服务和日志。报告里的 home 路径、用户名、主机名、地址和密钥都会被遮住。
 
 ### Linux 上的服务、日志和密钥
 

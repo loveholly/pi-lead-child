@@ -1,8 +1,9 @@
 // 发版 workflow 的结构（设计文档 docs/desktop/macos-desktop-design.md 第 8.1 节、P0-5 的验收）：
 // 只有一个 arm64 job；冒烟测试在上传之前，失败就不上传；能用 workflow_dispatch 重跑并覆盖附件；
-// 不读 secret；第三方 action 固定到 commit SHA；只有这个 workflow 有 contents: write。
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+// 不读 secret；第三方 action 固定到 commit SHA；contents: write 只给发版上传附件的地方。
+// release-linux 发版时把 Linux 运行包挂到同一个 release 上：只有它的 publish job 有写权限，PR 上不发版。
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -107,7 +108,8 @@ describe("release-macos workflow", () => {
   });
 
   // The Android release workflow attaches the APK to the release, so it needs the same permission (19380a1).
-  it("shares write permission only with the Android release workflow, and both ask only for contents: write", () => {
+  // release-linux uploads the Linux bundles, but only its publish job may write (checked in the release-linux tests).
+  it("shares write permission only with the Android release workflow and the Linux publish job, and all ask only for contents: write", () => {
     expect(workflow.permissions).toEqual({ contents: "write" });
     expect(job.permissions).toBeUndefined();
     for (const file of readdirSync(WORKFLOWS).filter((name) => /\.ya?ml$/.test(name) && name !== "release-macos.yml")) {
@@ -116,6 +118,14 @@ describe("release-macos workflow", () => {
       if (file === "release-android.yml") {
         expect(other.permissions, file).toEqual({ contents: "write" });
         for (const grant of jobGrants) expect(grant, file).toBeUndefined();
+        continue;
+      }
+      if (file === "release-linux.yml") {
+        expect(other.permissions, file).toEqual({ contents: "read" });
+        for (const [name, entry] of Object.entries(other.jobs ?? {})) {
+          if (name === "publish") expect(entry.permissions, file).toEqual({ contents: "write" });
+          else expect(JSON.stringify(entry.permissions ?? {}), `${file} ${name}`).not.toContain("write");
+        }
         continue;
       }
       for (const grant of [other.permissions, ...jobGrants]) {
@@ -156,5 +166,128 @@ describe("release-macos tag check", () => {
       expect(check(tag).ok, JSON.stringify(tag)).toBe(false);
     }
     expect(job.steps[0]!.name).toBe("Check the tag");
+  });
+});
+
+const LINUX_SOURCE = readFileSync(join(WORKFLOWS, "release-linux.yml"), "utf8");
+const linux = parse(LINUX_SOURCE) as { on: Record<string, any>; permissions: unknown; concurrency: Record<string, unknown>; jobs: Record<string, Job & { needs?: string[] }> };
+const publish = linux.jobs.publish!;
+const uploadStep = publish.steps.find((step) => step.name === "Upload to the release")!;
+
+describe("release-linux workflow", () => {
+  it("packages on pull requests, by hand, and when a release is published", () => {
+    expect(Object.keys(linux.on).sort()).toEqual(["pull_request", "release", "workflow_dispatch"]);
+    expect(linux.on.release).toEqual({ types: ["published"] });
+    expect(linux.on.workflow_dispatch.inputs.tag).toMatchObject({ required: false, type: "string" });
+    expect(linux.jobs.package!.env.TAG).toBe("${{ github.event.release.tag_name || inputs.tag }}");
+    expect(publish.env.TAG).toBe("${{ github.event.release.tag_name || inputs.tag }}");
+  });
+
+  // A new push to a PR cancels the old run; a release run is never cancelled halfway through its upload.
+  it("cancels only pull request runs, and keeps one group per release tag", () => {
+    expect(linux.concurrency["cancel-in-progress"]).toBe("${{ github.event_name == 'pull_request' }}");
+    expect(linux.concurrency.group).toContain("github.event.release.tag_name");
+  });
+
+  it("gives write permission only to the publish job, which runs only for a release tag", () => {
+    expect(linux.permissions).toEqual({ contents: "read" });
+    const writers = Object.entries(linux.jobs).filter(([, entry]) => JSON.stringify(entry.permissions ?? {}).includes("write")).map(([name]) => name);
+    expect(writers).toEqual(["publish"]);
+    expect(publish.permissions).toEqual({ contents: "write" });
+    expect(publish.if).toBe("${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '') }}");
+    expect(publish.if).not.toContain("pull_request");
+    // No other step in the workflow uploads or creates a release.
+    for (const [name, entry] of Object.entries(linux.jobs)) {
+      if (name === "publish") continue;
+      for (const step of entry.steps) expect(step.run ?? "", `${name}: ${step.name}`).not.toMatch(/gh release|GH_TOKEN|github\.token/);
+    }
+  });
+
+  it("uploads only after both bundles are packed and both install tests passed", () => {
+    expect([...(publish.needs ?? [])].sort()).toEqual(["install-arch", "install-ubuntu", "package"]);
+    for (const step of publish.steps) {
+      expect(step.if, step.name).toBeUndefined();
+      expect(step["continue-on-error"], step.name).toBeUndefined();
+    }
+    expect(publish["continue-on-error"]).toBeUndefined();
+    expect(publish.steps.at(-1)).toBe(uploadStep);
+    expect(uploadStep.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
+    const fetched = publish.steps.filter((step) => step.uses?.startsWith("actions/download-artifact@")).map((step) => step.with);
+    expect(fetched).toEqual([{ name: "linux-x64", path: "dist-linux/x64" }, { name: "linux-arm64", path: "dist-linux/arm64" }]);
+  });
+
+  it("pins every action to a commit SHA and never puts event text into a shell script with ${{ }}", () => {
+    for (const [name, entry] of Object.entries(linux.jobs)) {
+      for (const step of entry.steps) {
+        if (step.uses) expect(step.uses, `${name}: ${step.name}`).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+        expect(step.run ?? "", `${name}: ${step.name}`).not.toContain("${{");
+      }
+    }
+    expect([...LINUX_SOURCE.matchAll(/secrets\.(\w+)/g)]).toEqual([]);
+  });
+
+  it("does not share an asset name with the macOS or the Android release", () => {
+    const linuxNames = [...uploadStep.run!.matchAll(/dist-linux\/(?:x64|arm64)\/([^"]+)"/g)].map((match) => match[1]!);
+    expect(linuxNames).toHaveLength(6);
+    for (const name of linuxNames) expect(name).toMatch(/linux/);
+    expect(SOURCE).not.toMatch(/linux/);
+  });
+});
+
+describe("release-linux upload step", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Runs the step with a fake gh on PATH. view: what `gh release view` does. Returns the exit code and the gh calls.
+  function upload(view: { code: number; output: string }): { code: number; calls: string[]; stdout: string } {
+    const dir = mkdtempSync(join(tmpdir(), "release-linux-"));
+    dirs.push(dir);
+    const log = join(dir, "gh-calls");
+    writeFileSync(join(dir, "gh"), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$GH_LOG"
+if [ "$1 $2" = "release view" ]; then printf '%s\\n' "$VIEW_OUTPUT"; exit "$VIEW_CODE"; fi
+exit 0
+`);
+    chmodSync(join(dir, "gh"), 0o755);
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", uploadStep.run!], {
+      env: { PATH: `${dir}:${process.env.PATH ?? "/usr/bin:/bin"}`, TAG: "v1.20.0", VERSION: "1.20.0", GITHUB_REPOSITORY: "acme/x", GH_LOG: log, VIEW_CODE: String(view.code), VIEW_OUTPUT: view.output },
+      encoding: "utf8",
+    });
+    let calls: string[] = [];
+    try { calls = readFileSync(log, "utf8").trim().split("\n"); } catch { /* gh was not called */ }
+    return { code: result.status ?? -1, calls, stdout: result.stdout };
+  }
+
+  it("uploads the six Linux files to an existing release and replaces old copies", () => {
+    const result = upload({ code: 0, output: '{"tagName":"v1.20.0"}' });
+    expect(result.code).toBe(0);
+    expect(result.calls).toHaveLength(2);
+    expect(result.calls[1]).toBe([
+      "release upload v1.20.0",
+      "dist-linux/x64/bytezard-lead-runtime-1.20.0-linux-x64.tar.gz",
+      "dist-linux/x64/manifest-linux-x64.json",
+      "dist-linux/arm64/bytezard-lead-runtime-1.20.0-linux-arm64.tar.gz",
+      "dist-linux/arm64/manifest-linux-arm64.json",
+      "dist-linux/x64/install-linux.sh",
+      "dist-linux/x64/verify-linux-host.sh",
+      "--clobber --repo acme/x",
+    ].join(" "));
+  });
+
+  // The owner publishes the release; its release event runs the upload again. The workflow never creates one.
+  it("ends with a warning and uploads nothing when the tag has no release yet", () => {
+    const result = upload({ code: 1, output: "release not found" });
+    expect(result.code).toBe(0);
+    expect(result.calls).toEqual(["release view v1.20.0 --repo acme/x --json tagName"]);
+    expect(result.stdout).toContain("::warning title=No release for v1.20.0::");
+    expect(uploadStep.run).not.toMatch(/gh release create/);
+  });
+
+  it("fails on any other error from gh", () => {
+    const result = upload({ code: 1, output: "HTTP 401: Bad credentials" });
+    expect(result.code).toBe(1);
+    expect(result.calls).toHaveLength(1);
   });
 });
