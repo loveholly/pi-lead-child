@@ -264,6 +264,28 @@ describe("release-linux desktop app", () => {
     const uninstall = ubuntu.steps.find((step) => step.name === "Uninstall removes the app menu entry and the desktop app")!;
     expect(uninstall.run).toContain("test ! -e ~/.local/share/applications/bytezard-lead.desktop");
   });
+
+  // 返工（PR #159）：Ubuntu 的安装和桌面冒烟在两个架构上都跑；升级带着 manifest 和桌面包，桌面端也要换到新版本。
+  it("installs and opens the app on x64 and arm64, and upgrades and rolls back the desktop app with the service", () => {
+    const ubuntu = linux.jobs["install-ubuntu"]! as Job & { strategy: { matrix: { include: Array<{ arch: string; runner: string }> } } };
+    expect(ubuntu.strategy.matrix.include).toEqual([{ arch: "x64", runner: "ubuntu-24.04" }, { arch: "arm64", runner: "ubuntu-24.04-arm" }]);
+    expect(ubuntu["runs-on"]).toBe("${{ matrix.runner }}");
+    expect(JSON.stringify(ubuntu.steps)).not.toMatch(/linux-x64/);
+    const upgrade = ubuntu.steps.find((step) => step.name?.startsWith("Upgrade the service and the desktop app"))!;
+    expect(upgrade.run).toContain("scripts/linux/e2e/repack-desktop.sh");
+    expect(upgrade.run).toContain('--manifest "$RUNNER_TEMP/upgrade/manifest-linux-$ARCH.json"');
+    expect(upgrade.run).toContain('test "$desktop_after" = "versions/0.0.2-ci.upgrade"');
+    const rollback = ubuntu.steps.find((step) => step.name === "A version that does not start is rolled back")!;
+    expect(rollback.run).toContain('test "$(readlink ~/.local/share/bytezard-lead/desktop/current)" = "versions/0.0.2-ci.upgrade"');
+  });
+
+  it("tries npm ci three times, so one dropped download does not fail the release", () => {
+    const installs = pkg.steps.filter((step) => /npm ci/.test(step.run ?? ""));
+    expect(installs).toHaveLength(2);
+    for (const step of installs) {
+      expect(step.run, step.name).toMatch(/for attempt in 1 2 3; do\n\s+npm ci && break/);
+    }
+  });
 });
 
 describe("release-linux upload step", () => {

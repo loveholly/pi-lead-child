@@ -540,6 +540,8 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
       exit(SMOKE_EXIT.gateway);
       return;
     }
+    // 安装页的错误刚推给网页：等它画出来再截图。
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
     clearTimeout(timer);
     await writeSmokeResult(smoke, smokeBase("install_page", null, progress?.error ?? null), window);
     exit(SMOKE_EXIT.installPage);

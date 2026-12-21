@@ -28,12 +28,32 @@ export function smokeDir(env: NodeJS.ProcessEnv): string | null {
 
 export interface SmokeWindow {
   isDestroyed(): boolean;
+  isVisible?(): boolean;
+  show?(): void;
   getTitle(): string;
-  webContents: { getURL(): string; capturePage(): Promise<{ toPNG(): Buffer }> };
+  webContents: { getURL(): string; capturePage(): Promise<{ toPNG(): Buffer; isEmpty?(): boolean }> };
 }
 
-/** 截图并写下结果。窗口没了时只写结果。 */
-export async function writeSmokeResult(dir: string, result: Omit<SmokeResult, "url" | "title">, window: SmokeWindow | null): Promise<void> {
+/**
+ * 截到一张有内容的图。窗口在 ready-to-show 以前是隐藏的，服务没装时 App 几秒就有结果，那时窗口可能还没画出来，
+ * 截出来是空图。所以先让窗口显示出来，空图时隔一会儿再截，最多 tries 次。
+ */
+export async function captureWindow(window: SmokeWindow, tries = 20, waitMs = 500): Promise<Buffer | null> {
+  if (window.isVisible && !window.isVisible()) window.show?.();
+  for (let attempt = 0; attempt < tries; attempt += 1) {
+    if (window.isDestroyed()) return null;
+    const image = await window.webContents.capturePage();
+    const png = image.toPNG();
+    if (!image.isEmpty?.() && png.length > 0) return png;
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+  return null;
+}
+
+/** 截图并写下结果。窗口没了、或者一直截不到图时只写结果（加一个 capture-error.txt）。 */
+export async function writeSmokeResult(
+  dir: string, result: Omit<SmokeResult, "url" | "title">, window: SmokeWindow | null, capture: typeof captureWindow = captureWindow,
+): Promise<void> {
   mkdirSync(dir, { recursive: true });
   let url: string | null = null;
   let title: string | null = null;
@@ -41,7 +61,9 @@ export async function writeSmokeResult(dir: string, result: Omit<SmokeResult, "u
     url = window.webContents.getURL();
     title = window.getTitle();
     try {
-      writeFileSync(join(dir, "window.png"), (await window.webContents.capturePage()).toPNG());
+      const png = await capture(window);
+      if (png) writeFileSync(join(dir, "window.png"), png);
+      else writeFileSync(join(dir, "capture-error.txt"), "the window stayed empty\n");
     } catch (error) {
       writeFileSync(join(dir, "capture-error.txt"), `${error instanceof Error ? error.message : String(error)}\n`);
     }

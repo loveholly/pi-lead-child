@@ -497,7 +497,7 @@ describe("pairing in release mode", () => {
     const key = "c".repeat(64);
     writeFileSync(join(dataDir, "shell-pairing.key"), `${key}\n`, { mode: 0o600 });
     const fake = fakeElectron();
-    startShell(fake.electron, { distDir: "/app/dist", runtimeDir: "/app/runtime", env: { PLC_DATA_DIR: dataDir }, runInstall: async () => progress("ready") });
+    startShell(fake.electron, { distDir: "/app/dist", runtimeDir: "/app/runtime", env: { PLC_DATA_DIR: dataDir }, platform: "darwin", runInstall: async () => progress("ready") });
     await fake.ready();
     expect(fake.sendHeaders("http://127.0.0.1:47130/v1/paired/loopback", { origin: "http://127.0.0.1:47130" }))
       .toEqual({ origin: "http://127.0.0.1:47130", "x-bytezard-shell-pairing": key });
@@ -524,7 +524,7 @@ describe("the window title", () => {
     mkdirSync(join(dataDir, "shell"), { recursive: true });
     writeFileSync(join(dataDir, "shell", "lead-name.json"), JSON.stringify({ name: "Nina" }));
     const fake = fakeElectron();
-    startShell(fake.electron, { distDir: "/app/dist", runtimeDir: "/app/runtime", env: { PLC_DATA_DIR: dataDir }, runInstall: async () => progress("working") });
+    startShell(fake.electron, { distDir: "/app/dist", runtimeDir: "/app/runtime", env: { PLC_DATA_DIR: dataDir }, platform: "darwin", runInstall: async () => progress("working") });
     await fake.ready();
     expect(fake.windows[0]!.title).toBe("Nina");
     // 安装页自己设的标题不算 Lead 的名字。
@@ -780,7 +780,8 @@ describe("desktop notifications", () => {
       const failed = progress("failed", { error: { code: "service_not_installed", message: "not installed" } });
       const shell = setup({ platform: "linux", env: { BYTEZARD_SHELL_SMOKE: out }, connectService: async () => failed });
       await shell.ready();
-      await vi.waitFor(() => expect(shell.exit).toHaveBeenCalledWith(3));
+      // The app waits 2 s for the install page to draw the error before it takes the screenshot.
+      await vi.waitFor(() => expect(shell.exit).toHaveBeenCalledWith(3), { timeout: 5_000 });
       const result = JSON.parse(readFileSync(join(out, "result.json"), "utf8")) as { outcome: string; error: { code: string }; url: string };
       expect(result.outcome).toBe("install_page");
       expect(result.error.code).toBe("service_not_installed");

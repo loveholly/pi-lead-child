@@ -15,6 +15,23 @@ out="${2:?out dir}"
 expect="${3:?expected outcome}"
 mkdir -p "$out"
 
+# In GitHub Actions, show the outcome as an annotation: annotations can be read through the API without signing in,
+# job logs and artifacts cannot. notice when the smoke passed, error when it failed. A step keeps up to 10 of each.
+annotate() {
+  local status=$? level=notice body
+  [ "${GITHUB_ACTIONS:-}" = "true" ] || return 0
+  [ "$status" -eq 0 ] || level=error
+  body="$({
+    echo "exit status $status (expected outcome $expect)"
+    echo "--- result.json"; cat "$out/result.json" 2>/dev/null || echo "(none)"
+    echo "--- windows"; cat "$out/windows.txt" 2>/dev/null || echo "(none)"
+    echo "--- capture"; ls -l "$out/window.png" 2>/dev/null || cat "$out/capture-error.txt" 2>/dev/null || echo "(no screenshot)"
+    echo "--- app.log (last 30 lines)"; tail -n 30 "$out/app.log" 2>/dev/null || true
+  } | tr -d '\r' | sed -e 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
+  echo "::$level title=desktop smoke ($expect)::$body"
+}
+trap annotate EXIT
+
 code=0
 BYTEZARD_SHELL_SMOKE="$out" timeout 300 xvfb-run -a -s "-screen 0 1440x960x24" bash -c '
   "$1" > "$2/app.log" 2>&1 &
