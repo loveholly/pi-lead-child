@@ -12,7 +12,7 @@ import { addActivity } from "@pi-lead-child/store";
 import { createIngestor } from "../pipeline/ingest.js";
 import { ticketAttachmentsPromptSection } from "../agent-tools/ticket-attachments.js";
 import { ensurePullRequestReviewGrant } from "./pr-review-grant.js";
-import { EXPRESSION_SECTION, executorCpuLimitSeconds } from "@pi-lead-child/core";
+import { EXPRESSION_SECTION, ensureRunTempDir, executorCpuLimitSeconds, runTempRoot } from "@pi-lead-child/core";
 import { endedProcessEventTexts, processLimitsPromptSection } from "./ended-processes.js";
 import { createRuntimeEventStore, recordSecurityAlert } from "@pi-lead-child/store";
 import {
@@ -881,6 +881,9 @@ async function runItemLifecycle(
   // 不碰工作区的执行（对话、代查）提示不变。
   const scratchDir = codingSkill ? ensureRunScratchDir({ itemId, runId, role }) : null;
   const scratchSection = scratchDir ? scratchPromptSection(scratchDir, role) : "";
+  // 这次执行自己的 $TMPDIR（core 的 run-temp.ts，工单 #809）：不同工单、不同执行的临时文件不再互相覆盖。
+  // 续接的会话也用这一个（同一个 Run 号）。建不了时不设，CLI 用自己的临时目录。清理在 sweepRunTempDirs。
+  const tempDir = ensureRunTempDir({ itemId, runId }, runTempRoot(dataDir));
   // CPU 上限和收尾（工单 #696）：每个执行都经过启动垫片的看守。和表达规则一样，只在新会话的第一条提示里带，
   // 续接和 fork 的会话里已经有它。
   const processLimitsSection = processLimitsPromptSection(executorCpuLimitSeconds());
@@ -910,6 +913,7 @@ async function runItemLifecycle(
     workdir, sessionDir: opts.sessionDir,
     // 启动垫片的文件放在数据目录里（工单 14），daemon 重启后还能找到（工单 15）。
     launchDir: join(dataDir, "launches"),
+    ...(tempDir ? { tempDir } : {}),
     model, resumeSessionId,
     ...(effort ? { effort } : {}),
     ...(resumeSessionId && forkSession ? { forkSession: true } : {}),
@@ -924,6 +928,7 @@ async function runItemLifecycle(
       PLC_RUN_MODEL: model ?? "",
       PLC_WORKFLOW_KIND: workflowKind,
       PLC_DATA_DIR: dataDir,
+      ...(tempDir ? { TMPDIR: tempDir } : {}),
       ...(runWorkspace ? {
         PLC_WORKSPACE_ID: String(runWorkspace.id),
         PLC_WORKSPACE_PATH: runWorkspace.path,

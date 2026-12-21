@@ -2,7 +2,7 @@
 // 全部是确定性 DB 操作；spawn_child fire-and-forget，REPL 进程存活期间事件持续 ingest。
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -69,7 +69,9 @@ import {
 } from "@pi-lead-child/engine";
 import { acceptanceCriteriaText, recordedDeliverySnapshot } from "@pi-lead-child/engine";
 import { ACCEPTANCE_CRITERIA_LIMITS, addAcceptanceCriteria, normalizeCriterionTexts } from "@pi-lead-child/store";
-import { defaultDataDirLabel, localIso, psAllProcessesArgs, projectRoot, readTailLines, tildeHome } from "@pi-lead-child/core";
+import {
+  defaultDataDirLabel, localIso, psAllProcessesArgs, projectRoot, readTailLines, runTempDir, runTempRoot, tildeHome,
+} from "@pi-lead-child/core";
 import type { RuntimeId, Item, ItemPriority, ItemStage, Run, RunPurpose, VerificationPolicy, Workspace } from "@pi-lead-child/core";
 import type { AttachableLaunch } from "@pi-lead-child/runtime";
 import {
@@ -429,15 +431,30 @@ function trackChild(deps: LeadDeps, itemId: number, started: Promise<RunItemResu
   running.set(itemId, entry);
 }
 
-// 执行者的临时文件在哪（2026-10-29）：Claude Code 命令里的 $TMPDIR 和 Lead 的沙箱 $TMPDIR 不同，以前 Lead 找不到执行者的
-// 测试日志，只能猜进度（用户截图：「我找不到执行者的临时目录……那『半个小时』是我估的」）。路径由 adapter 给出。
-// read、grep、find 都读得到这些路径。
-function childTempFiles(db: Db, run: { runtime: string; workspace_id: number | null; item_id: number; external_session_id: string | null }): string | null {
+// 执行者的临时文件在哪（2026-10-29）：执行者命令里的 $TMPDIR 和 Lead 的沙箱 $TMPDIR 不同，以前 Lead 找不到执行者的
+// 测试日志，只能猜进度（用户截图：「我找不到执行者的临时目录……那『半个小时』是我估的」）。
+// 每次执行有自己的临时目录（core 的 run-temp.ts，工单 #809）。CLI 在它下面另建目录时（Claude Code），命令里的 $TMPDIR
+// 和后台命令的输出位置由 adapter 换算。read、grep、find 都读得到这些路径。
+function childTempFiles(
+  db: Db,
+  dataDir: string,
+  run: { id: number; runtime: string; workspace_id: number | null; item_id: number; external_session_id: string | null },
+): string | null {
+  const dir = runTempDir({ itemId: run.item_id, runId: run.id }, runTempRoot(dataDir));
+  let tempDir: string;
+  try {
+    tempDir = realpathSync(dir);
+  } catch {
+    return `这次执行的临时目录 ${dir} 不在了：执行结束一天后清理扫描会删掉它，更早的执行还没有自己的临时目录。`;
+  }
   const workspace = run.workspace_id ? getWorkspace(db, run.workspace_id) : null;
   const workdir = workspace?.path ?? getItem(db, run.item_id)?.workdir ?? null;
-  const files = findRuntimeAdapter(run.runtime)?.tempFiles?.({ workdir, sessionId: run.external_session_id }) ?? null;
+  const adapter = findRuntimeAdapter(run.runtime);
+  const files = adapter?.tempFiles
+    ? adapter.tempFiles({ workdir, sessionId: run.external_session_id, tempDir })
+    : { tmpdir: tempDir, tasks: null };
   if (!files) return null;
-  return `执行者命令里的 $TMPDIR 是 ${files.tmpdir}（它写的日志、临时仓库在这下面，用 read、grep、find 读）`
+  return `这次执行的临时目录是 ${tempDir}，只有它用。执行者命令里的 $TMPDIR 是 ${files.tmpdir}（它写的日志、临时仓库在这下面，用 read、grep、find 读）`
     + (files.tasks ? `；后台命令的输出在 ${files.tasks}（每条后台命令一个 .output 文件）。` : "。");
 }
 
@@ -4502,7 +4519,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
           tool: "跑了", tool_failed: "失败", message: "说", run_failed: "Run 出错", run_completed: "Run 结束",
         };
         const lines = steps.map((step) => `#${step.seq} ${localIso(new Date(step.at))} ${label[step.kind]}${step.text ? `：${step.text}` : ""}`);
-        const files = childTempFiles(db, run);
+        const files = childTempFiles(db, deps.dataDir, run);
         // 还没有事件的 starting Run 多半在准备工作区（2026-10-29 #185：克隆依赖 19 分钟，第 12 分钟被当成卡死停掉）。
         const startedMs = Date.parse(run.started_at.includes("T") ? run.started_at : `${run.started_at.replace(" ", "T")}Z`);
         const preparing = run.state === "starting" && total === 0

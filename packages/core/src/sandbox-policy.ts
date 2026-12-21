@@ -21,6 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSecretEnvName, KNOWN_SECRET_ENV_NAMES } from "@pi-lead-child/protocol";
 import { installedDataDir } from "./pre-rename.js";
+import { runTempRoot } from "./run-temp.js";
 
 // 先放行的域名：代码托管、包仓库。别的域名也能连（见文件头），这份清单让 Claude Code 不必为它们再判断一次。
 export const SANDBOX_DEFAULT_DOMAINS: readonly string[] = [
@@ -533,7 +534,9 @@ export function sandboxPolicy(input: SandboxPolicyInput): SandboxPolicy {
   const sshAgent = env.SSH_AUTH_SOCK;
   return {
     role: input.role,
-    allowWrite: [...new Set([resolve(home), ...writable, ...git.allow, ...sandboxTempDirs()])],
+    // 每次执行自己的临时目录（run-temp.ts，工单 #809）在 /tmp 下，sandboxTempDirs 已经放行；这里写明它的上级，
+    // 测试或别的系统换了位置时也能写。
+    allowWrite: [...new Set([resolve(home), ...writable, ...git.allow, ...sandboxTempDirs(), runTempRoot(dataDir, env)])],
     // Linux 的沙箱不认写路径的通配（见 linuxRepoDenyWrite）：通配的条目去掉，换成 home 下各个仓库的具体路径。
     denyWrite: [...new Set([
       ...git.deny,

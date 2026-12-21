@@ -53,6 +53,9 @@ process.env.PLC_BACKGROUND_DELETE_IO ??= "utility";
 // 执行者和核查员的临时目录（engine 的 coordinator/run-scratch.ts）缺省建在系统临时目录下。测试里每个文件用自己的
 // 临时目录，文件结束时一起删掉（工单 #652）。
 process.env.PLC_SCRATCH_BASE = tempDir("plc-scratch-base-");
+// 每次执行自己的 $TMPDIR（core 的 run-temp.ts，工单 #809）缺省在 /tmp/plc-run-<uid> 下，和用户的 daemon 共用。测试里
+// 每个文件用自己的目录，文件结束时删掉；清理扫描的测试也就碰不到用户的执行的目录。
+process.env.PLC_RUN_TEMP_ROOT = tempDir("plc-run-temp-");
 // 网关的缺省端口 47130 也是用户 App 里真实 daemon 的端口。测试进程监听它时，在绑定之前就失败（reserved-ports.ts）。
 // 2026-11-05：daemon.test.ts 删除了 PLC_GATEWAY_PORT，它启动的 daemon 绑上了 127.0.0.1:47130，App 连到了测试 daemon 上。
 reserveTestPorts([DEFAULT_GATEWAY_PORT], "it is the gateway port of the user's real daemon. "

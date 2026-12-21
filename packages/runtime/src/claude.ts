@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -26,7 +26,7 @@ import {
 } from "./typed-failure.js";
 import {
   claudeSandboxSettings, dataDir, sandboxCacheEnv, sandboxPolicy, sandboxTrustEnv, type TypedFailure,
-  claudeSandboxTmpDir, sandboxDependencyProblem, warmGitDirs, warmHomeGitRepos, warmSandboxTrustBundle,
+  sandboxDependencyProblem, warmGitDirs, warmHomeGitRepos, warmSandboxTrustBundle,
 } from "@pi-lead-child/core";
 import { adapterProfile, type RuntimeProfile } from "./profile.js";
 import { childEnvironment } from "./environment.js";
@@ -484,6 +484,9 @@ export class ClaudeRuntime implements AgentRuntime {
         env: childEnvironment(this.profile.environment, this.env, {
           ...sandboxCacheEnv(), ...sandboxTrustEnv({ ...process.env, ...this.env, ...request.env }),
           ...(mcpConfig ? mcpHandshakeEnv({ ...process.env, ...this.env }) : {}), ...request.env,
+          // 这次执行的临时目录（工单 #809）：Claude Code 自己的临时目录不看 TMPDIR。沙箱里命令的 $TMPDIR 和后台命令的输出
+          // 在 CLAUDE_CODE_TMPDIR/claude-<uid> 下；没设时是 /tmp/claude-<uid>，所有执行共用。
+          ...(request.tempDir ? { CLAUDE_CODE_TMPDIR: request.tempDir } : {}),
         }),
         baseDir: request.launchDir, removeOnExit: mcpConfig ? [mcpConfig.dir] : [],
       });
@@ -703,7 +706,8 @@ export class ClaudeRuntime implements AgentRuntime {
     // 沙箱（lead-tools-and-routing spec D2）：能写这次运行的工作目录和临时目录，不能读凭证，网络全开，密钥打码。
     // --settings 只取一个值，和用户自己的设置合并。设置里只有路径、域名和密钥的名字，没有值，可以放在命令行上。
     const sandbox = claudeSandboxSettings(sandboxPolicy({
-      role: request.role === "reviewer" ? "reviewer" : "executor", writable: [request.workdir], dataDir: dataDir(),
+      role: request.role === "reviewer" ? "reviewer" : "executor",
+      writable: [request.workdir, ...(request.tempDir ? [request.tempDir] : [])], dataDir: dataDir(),
     }));
     const args = [
       ...this.prefixArgs,
@@ -1133,15 +1137,26 @@ function claudeBin(): string {
   return process.env.PLC_CLAUDE_BIN ?? "claude";
 }
 
-// Claude Code 命令里的 $TMPDIR 是 /private/tmp/claude-<uid>（Linux 上是 /tmp/claude-<uid>，core 的 claudeSandboxTmpDir）。后台命令的输出在
-// <那里>/<工作目录，非字母数字换成 -><会话号>/tasks/（2026-10-29）。
-function claudeTempFiles(context: { workdir: string | null; sessionId: string | null }): { tmpdir: string; tasks: string | null } | null {
+// Claude Code 的临时目录是 CLAUDE_CODE_TMPDIR/claude-<uid>（start 把 CLAUDE_CODE_TMPDIR 设成这次执行的临时目录，工单 #809）。
+// 沙箱里的命令的 $TMPDIR 是它；后台命令的输出在 <它>/<工作目录的真实路径，非字母数字换成 -><会话号>/tasks/。
+// 2026-12-21 用 Claude Code 2.1.340 实测（本机假的 Messages API 让模型跑一条前台、一条后台的 Bash）：输出路径是
+// <CLAUDE_CODE_TMPDIR 的真实路径>/claude-501/-private-var-...-work/<会话号>/tasks/<id>.output，工作目录按真实路径换算。
+// 没设 CLAUDE_CODE_TMPDIR 时它是 /tmp/claude-<uid>（以前的样子，core 的 claudeSandboxTmpDir）。
+function claudeTempFiles(context: { workdir: string | null; sessionId: string | null; tempDir: string }): { tmpdir: string; tasks: string | null } | null {
   if (typeof process.getuid !== "function") return null;
-  const tmpdir = claudeSandboxTmpDir(process.getuid());
+  const tmpdir = `${context.tempDir}/claude-${process.getuid()}`;
   const tasks = context.workdir && context.sessionId
-    ? `${tmpdir}/${context.workdir.replace(/[^A-Za-z0-9]/g, "-")}/${context.sessionId}/tasks/`
+    ? `${tmpdir}/${realPathOr(context.workdir).replace(/[^A-Za-z0-9]/g, "-")}/${context.sessionId}/tasks/`
     : null;
   return { tmpdir, tasks };
+}
+
+function realPathOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 export const claudeAdapter: RuntimeAdapter<ClaudeRuntimeOptions> = {

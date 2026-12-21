@@ -37,6 +37,9 @@ export interface RuntimeStartRequest {
   agentTask?: { systemPrompt: string };
   // 启动垫片放文件的目录（工单 14）。没有给出时，垫片用系统临时目录，进程结束后删除。
   launchDir?: string;
+  // 这次执行自己的临时目录（core 的 run-temp.ts，工单 #809）。内核同时把 env.TMPDIR 设成它，pi 和 Codex 的命令直接用；
+  // CLI 另有自己的临时目录设置时（Claude Code 的 CLAUDE_CODE_TMPDIR），adapter 把它也指到这里，并让沙箱能写它。
+  tempDir?: string;
 }
 
 // daemon 重启后接管一个还在跑或已经退出的 CLI（spec D7，工单 15）。
@@ -215,8 +218,9 @@ export interface RuntimeAdapter<Options = unknown> {
   // 没有它，或者它返回 ok=false 时，这个 runtime 的目录是 unknown。
   discoverModels?(context: { cwd: string; env?: RuntimeEnv; timeoutMs?: number }): Promise<ModelDiscovery>;
   // child 命令里的 $TMPDIR 和后台命令输出的位置（给 Lead 的 read_run_events 用）。它们和 Lead 的沙箱 $TMPDIR 不同。
-  // 没有它，或者它返回 null 时，Lead 只看事件。
-  tempFiles?(context: { workdir: string | null; sessionId: string | null }): { tmpdir: string; tasks: string | null } | null;
+  // tempDir 是这次执行的临时目录（RuntimeStartRequest.tempDir）。CLI 在它下面另建目录时，adapter 用它换算出命令里的 $TMPDIR。
+  // 没有它时，命令里的 $TMPDIR 就是 tempDir，没有后台命令的输出位置。
+  tempFiles?(context: { workdir: string | null; sessionId: string | null; tempDir: string }): { tmpdir: string; tasks: string | null } | null;
   // 按 daemon 的默认配置创建一个可以启动的实例。options 覆盖默认配置。
   create(options?: Options): AgentRuntime;
 }
