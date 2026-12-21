@@ -78,7 +78,8 @@ describe.runIf(supported)("the pi child sandbox extension", () => {
     expect(readFileSync(join(workdir, "out.txt"), "utf8").trim()).toBe("built");
     expect(readFileSync(elsewhere, "utf8").trim()).toBe("yes");
     expect(results[2]?.isError).toBe(true);
-    expect(existsSync(config)).toBe(false);
+    // Linux 上 bubblewrap 给不存在的禁写路径建的空占位一直留着（工单 #817）：要看的是没被写进东西，不是文件不在。
+    expect(existsSync(config) ? readFileSync(config, "utf8") : "").toBe("");
   }, 90_000);
 
   it("keeps edit and write to the same boundary as bash", async () => {
@@ -92,6 +93,7 @@ describe.runIf(supported)("the pi child sandbox extension", () => {
     expect(readFileSync(join(workdir, "inside.txt"), "utf8")).toBe("ok");
     expect(results[1]?.isError).toBe(true);
     expect(results[1]?.text).toContain("plc 的账本和配置");
-    expect(existsSync(outside)).toBe(false);
+    // Linux 上 bubblewrap 给不存在的禁写路径建的空占位一直留着（工单 #817）：要看的是没被写进东西，不是文件不在。
+    expect(existsSync(outside) ? readFileSync(outside, "utf8") : "").toBe("");
   }, 90_000);
 });

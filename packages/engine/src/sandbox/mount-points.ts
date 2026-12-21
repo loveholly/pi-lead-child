@@ -22,6 +22,12 @@
 // 可能建不起来，bash.ts 的重跑兜底，并在日志里写明是哪个路径；也可能命令已经在跑，绑定脱落，命令结束后的检查
 // （watchedPlaceholders、brokenMountPoints）在受保护的路径被写进内容时报错，不悄悄放过。
 //
+// 占位一直留着，所以它的样子要对（2026-12-21 PR #164 的 CI）：sandbox-runtime 给末一级的禁写路径建的是空文件，
+// 本来是目录的路径（~/.config/systemd/user、数据目录的 agent、backups，工作目录的 .vscode）留成空文件以后，
+// 谁也建不了这个目录。所以本来是目录的禁写路径，plc 在包装之前先建成空目录（core 的 ensureSandboxDirectories），
+// sandbox-runtime 看到的是已有的目录，不再建占位。本来是文件的留成空文件，plc 自己读这些文件时把空文件当成没有
+// （config.json、connections.key）。
+//
 // 工作目录里的占位不进 git（2026-12-21 用户）：sandbox-runtime 在 plc 进程的工作目录（process.cwd()，执行者就是它的
 // worktree）里一定挡 .gitconfig、.mcp.json 这类路径，不存在时也建占位。这些空文件一直留着，会出现在 git status 里、
 // 混进提交、拦住交付。所以 plc 把工作目录里新建的空占位文件写进那个仓库的 info/exclude（excludeFromGit）。
@@ -31,21 +37,15 @@
 // 见 supervisor 的 instance-lock.ts）。现在没有谁删占位文件，锁留着给以后要删它们的操作用：删之前先拿独占锁
 // （plcSandboxesRunning 拿不到时说明有 plc 沙箱在跑）。锁目录在 core 的 sandboxMountPointDir，沙箱里的命令不能写它。
 import Database from "better-sqlite3";
-import { createHash } from "node:crypto";
 import {
-  appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync,
+  appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const LOCK_FILE = "lock.sqlite";
-// plc 建过的占位文件，一个路径一个文件（文件名是路径的哈希，内容是路径）。只是记录，不按它删任何东西。
-const REGISTRY_DIR = "placeholders";
 
 export interface MountPointLease {
-  /**
-   * 命令结束后调一次：把这条命令的 bubblewrap 建的占位文件记下来，工作目录里的空占位文件写进仓库的 info/exclude，
-   * 放掉共享锁。占位文件留着，不删。
-   */
+  /** 命令结束后调一次：工作目录里新建的空占位文件写进仓库的 info/exclude，放掉共享锁。占位文件留着，不删。 */
   release(taken: readonly string[]): void;
 }
 
@@ -58,10 +58,8 @@ const isBusy = (error: unknown): boolean => {
 };
 
 function ensureDir(dir: string): void {
-  mkdirSync(join(dir, REGISTRY_DIR), { recursive: true, mode: 0o700 });
-  for (const path of [dir, join(dir, REGISTRY_DIR)]) {
-    if (!lstatSync(path).isDirectory()) throw new Error(`${path} 不是目录`);
-  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} 不是目录`);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -107,11 +105,6 @@ export async function acquireMountPointLease(
       if (released) return;
       released = true;
       try {
-        registerPlaceholders(dir, taken);
-      } catch {
-        // 记不下只会让以后的检查少看一个占位目录；不影响这条命令的结果。
-      }
-      try {
         excludeFromGit(taken);
       } catch {
         // 写不进 exclude 时，占位文件会出现在 git status 里；不影响这条命令的结果。
@@ -137,51 +130,6 @@ export function plcSandboxesRunning(dir: string): boolean {
   } finally {
     db.close();
   }
-}
-
-function registryEntry(dir: string, path: string): string {
-  return join(dir, REGISTRY_DIR, `${createHash("sha256").update(path).digest("hex").slice(0, 32)}.txt`);
-}
-
-function registerPlaceholders(dir: string, paths: readonly string[]): void {
-  for (const path of new Set(paths)) {
-    try {
-      writeFileSync(registryEntry(dir, path), path, { flag: "wx", mode: 0o600 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-  }
-}
-
-/** plc 建过、现在还在的占位文件。路径已经不在的记录顺手去掉（只去掉记录）。 */
-export function registeredPlaceholders(dir: string): string[] {
-  let entries: string[];
-  try {
-    entries = readdirSync(join(dir, REGISTRY_DIR));
-  } catch {
-    return [];
-  }
-  const found: string[] = [];
-  for (const entry of entries) {
-    const file = join(dir, REGISTRY_DIR, entry);
-    let path: string;
-    try {
-      path = readFileSync(file, "utf8");
-    } catch {
-      continue;
-    }
-    try {
-      lstatSync(path);
-      found.push(path);
-    } catch {
-      try {
-        unlinkSync(file);
-      } catch {
-        // 已经没了。
-      }
-    }
-  }
-  return found;
 }
 
 /**
@@ -283,19 +231,13 @@ function isEmptyPlaceholder(path: string): boolean {
 }
 
 /**
- * 包装之前记下要盯的占位文件：这条命令的禁写路径里现在是空文件、空目录的（留着的占位，也可能是别的程序刚建的），
- * 加上 plc 建过的、是某条禁写路径本身或它上级目录的空占位（禁写路径的上级不存在时，占位建在上级）。
- * 命令结束后用 brokenMountPoints 看它们有没有被写进东西。
+ * 包装之前记下要盯的占位文件：这条命令的禁写路径里现在是空文件、空目录的（留着的占位，也可能是别的程序刚建的）。
+ * sandbox-runtime 把已有的禁写路径原样只读地绑进沙箱，命令结束后用 brokenMountPoints 看它们有没有被写进东西。
+ * 不盯禁写路径的上级目录：留下来的上级占位已经是普通目录，sandbox-runtime 会在它里面再建下一层的占位，
+ * 别的没被禁写的东西也可以写进去（2026-12-21 PR #164 的 CI 因此误报 .config/Cursor、.local/share 这类目录）。
  */
-export function watchedPlaceholders(denied: readonly string[], registered: readonly string[]): string[] {
-  const watched = new Set<string>();
-  for (const path of denied) if (isEmptyPlaceholder(path)) watched.add(path);
-  for (const path of registered) {
-    if (watched.has(path)) continue;
-    if (!placeholderFor(path, denied)) continue;
-    if (isEmptyPlaceholder(path)) watched.add(path);
-  }
-  return [...watched];
+export function watchedPlaceholders(denied: readonly string[]): string[] {
+  return [...new Set(denied.filter(isEmptyPlaceholder))];
 }
 
 /** 这个路径是不是某条禁写路径本身或它的上级目录（占位文件就建在这些地方）。 */

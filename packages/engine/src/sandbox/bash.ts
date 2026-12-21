@@ -23,11 +23,12 @@ import { existsSync, lstatSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import {
-  findOnPath, sandboxDependencyProblem, sandboxEnv, sandboxMountPointDir, sandboxRuntimeConfig, type SandboxPolicy,
+  ensureSandboxDirectories, findOnPath, sandboxDependencyProblem, sandboxEnv, sandboxMountPointDir, sandboxRuntimeConfig,
+  type SandboxPolicy,
 } from "@pi-lead-child/core";
 import { isSpawnFailureErrno, markSandboxSpawnHealthy, recordSandboxSpawnFailure } from "./health.js";
 import {
-  acquireMountPointLease, brokenMountPoints, placeholderFor, realPathOf, registeredPlaceholders, watchedPlaceholders,
+  acquireMountPointLease, brokenMountPoints, placeholderFor, realPathOf, watchedPlaceholders,
 } from "./mount-points.js";
 
 type SandboxManagerModule = typeof import("@anthropic-ai/sandbox-runtime");
@@ -36,8 +37,10 @@ type SandboxUtils = typeof import("@anthropic-ai/sandbox-runtime/dist/sandbox/sa
 
 let manager: SandboxManagerModule["SandboxManager"] | null = null;
 // Linux：占位挂载点的锁目录，从 sandbox-runtime 接手占位挂载点的函数（补丁加的 takeBwrapMountPoints），
-// 和 sandbox-runtime 在工作目录里一定挡的路径（.gitconfig、.bashrc 这类）。别的系统上为 null。
-let mountPoints: { dir: string; take: () => string[]; mandatory: (cwd: string) => string[] } | null = null;
+// 和 sandbox-runtime 在工作目录里一定挡的路径（.gitconfig、.bashrc 这类；directories 是其中本来是目录的）。别的系统上为 null。
+let mountPoints: {
+  dir: string; take: () => string[]; mandatory: (cwd: string) => string[]; directories: (cwd: string) => string[];
+} | null = null;
 // 一个进程只初始化一次（SandboxManager 是单例，网络代理也只起一次）。结果是 null（可以用）或者不能用的原因。
 let ready: Promise<string | null> | null = null;
 
@@ -76,6 +79,7 @@ export function initSandbox(policy: SandboxPolicy): Promise<string | null> {
         mountPoints = {
           dir: sandboxMountPointDir(), take: utils.takeBwrapMountPoints,
           mandatory: (cwd) => cwdMandatoryDenyPaths(cwd, shared),
+          directories: (cwd) => (shared.getDangerousDirectories?.() ?? []).map((name) => resolve(cwd, name)),
         };
       }
       await candidate.initialize(sandboxRuntimeConfig(policy) as Parameters<typeof candidate.initialize>[0], allowEveryHost);
@@ -217,10 +221,17 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
       // Linux：从包装之前到命令结束都拿着占位挂载点的共享锁，这段时间里没有进程会删占位文件（见 mount-points.ts）。
       const lease = points ? await acquireMountPointLease(points.dir) : null;
       let taken: string[] = [];
+      // 本来是目录的禁写路径先建成空目录：占位一直留着，留成空文件以后谁也建不了这个目录（见 mount-points.ts 的文件头）。
+      if (points) {
+        ensureSandboxDirectories([...(current.denyDirectories ?? []), ...points.directories(process.cwd())], current.allowWrite);
+      }
       // 这条命令的禁写路径，和包装之前就在的空占位（留下来的，或者别的程序建的）：命令结束后看它们有没有被写进东西。
       // sandbox-runtime 在 Linux 上按本进程的 process.cwd() 算工作目录里一定挡的路径（linuxGetMandatoryDenyPaths），不按命令的 cwd。
-      const denied = points ? [...config.filesystem.denyWrite, ...points.mandatory(process.cwd())] : [];
-      const watched = points ? watchedPlaceholders(denied, registeredPlaceholders(points.dir)) : [];
+      // plc 自己的进程在命令运行时也会写数据目录（config.json、账本），那里面的路径不看。
+      const hostWritten = current.hostWrittenDirs ?? [];
+      const checked = (path: string) => !hostWritten.some((dir) => path === dir || path.startsWith(dir + "/"));
+      const denied = points ? [...config.filesystem.denyWrite, ...points.mandatory(process.cwd())].filter(checked) : [];
+      const watched = points ? watchedPlaceholders(denied) : [];
       try {
         for (let attempt = 1; ; attempt += 1) {
           let wrapped: Awaited<ReturnType<typeof sandbox.wrapWithSandboxArgv>>;

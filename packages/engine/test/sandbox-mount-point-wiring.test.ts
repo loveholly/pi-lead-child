@@ -5,7 +5,7 @@
 // 只在 Linux 上做，这里把 process.platform 换成 linux。
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sandboxPolicy, SANDBOX_MOUNT_POINT_DIR_ENV } from "@pi-lead-child/core";
 import { tempDir } from "@pi-lead-child/core/testing";
@@ -48,7 +48,7 @@ vi.mock("@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js", () 
 const lockDir = tempDir("plc-mp-wiring-lock-");
 process.env[SANDBOX_MOUNT_POINT_DIR_ENV] = lockDir;
 const { resetSandboxForTests, sandboxedBashOperations } = await import("../src/sandbox/bash.js");
-const { plcSandboxesRunning, registeredPlaceholders } = await import("../src/sandbox/mount-points.js");
+const { plcSandboxesRunning } = await import("../src/sandbox/mount-points.js");
 
 const SETUP_FAILURE = "bwrap: Can't bind mount /oldroot/dev/null on /newroot/home/alice/.local/share/keyrings: Unable to remount "
   + "destination \"/newroot/home/alice/.local/share/keyrings\" with correct flags: No such file or directory";
@@ -93,8 +93,6 @@ describe("sandboxed bash with the mount point lease (Linux)", () => {
     // plc 不删占位文件：Claude Code 沙箱可能正绑在上面（决定 #82）。
     expect(existsSync(placeholder)).toBe(true);
     expect(readFileSync(placeholder, "utf8")).toBe("");
-    // 记的是真实路径（macOS 上 /tmp 是 /private/tmp 的链接）。
-    expect(registeredPlaceholders(lockDir)).toContain(realpathSync(placeholder));
     expect(fake.cleanups).toBe(1);
     // 第二条命令看到占位文件已经在，sandbox-runtime 不再记下它，也就不会有谁去删。
     expect(await run("echo again")).toEqual({ exitCode: 0, output: "again" });
@@ -126,6 +124,17 @@ describe("sandboxed bash with the mount point lease (Linux)", () => {
     }
     for (const name of names) expect(existsSync(join(worktree, name))).toBe(true);
     expect(git(worktree, "status", "--porcelain")).toBe("");
+  });
+
+  // 占位一直留着，所以本来是目录的禁写路径不能留成空文件（2026-12-21 PR #164 的 CI：~/.config/systemd/user、数据目录的
+  // agent、backups 留成空文件以后谁也建不了这个目录）。包装之前先建成空目录，sandbox-runtime 就不再给它建占位。
+  it("creates the folder-type denied paths as folders before the wrap", async () => {
+    expect(await run("echo ran")).toEqual({ exitCode: 0, output: "ran" });
+    for (const path of [".config/systemd/user", ".local/share/keyrings", ".ssh", join(".plc", "agent"), join(".plc", "backups")]) {
+      expect(statSync(join(cwd, path)).isDirectory(), path).toBe(true);
+    }
+    // macOS 才有的条目在 Linux 上不挡，也就不会在 home 里留下 Library。
+    expect(existsSync(join(cwd, "Library"))).toBe(false);
   });
 
   it("reports a deny that did not hold instead of returning the result", async () => {

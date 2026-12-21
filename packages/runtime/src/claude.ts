@@ -25,7 +25,7 @@ import {
   matchProviderFailure, residualFailureCode, typedFailure, type FailureEvidence,
 } from "./typed-failure.js";
 import {
-  claudeSandboxSettings, dataDir, sandboxCacheEnv, sandboxPolicy, sandboxTrustEnv, type TypedFailure,
+  claudeSandboxSettings, dataDir, ensureSandboxDirectories, sandboxCacheEnv, sandboxPolicy, sandboxTrustEnv, type TypedFailure,
   sandboxDependencyProblem, warmGitDirs, warmHomeGitRepos, warmSandboxTrustBundle,
 } from "@pi-lead-child/core";
 import { adapterProfile, type RuntimeProfile } from "./profile.js";
@@ -705,10 +705,14 @@ export class ClaudeRuntime implements AgentRuntime {
     if (request.agentTask) return this.buildAgentTaskArgs(request, mcpConfigPath);
     // 沙箱（lead-tools-and-routing spec D2）：能写这次运行的工作目录和临时目录，不能读凭证，网络全开，密钥打码。
     // --settings 只取一个值，和用户自己的设置合并。设置里只有路径、域名和密钥的名字，没有值，可以放在命令行上。
-    const sandbox = claudeSandboxSettings(sandboxPolicy({
+    const policy = sandboxPolicy({
       role: request.role === "reviewer" ? "reviewer" : "executor",
       writable: [request.workdir, ...(request.tempDir ? [request.tempDir] : [])], dataDir: dataDir(),
-    }));
+    });
+    // Linux：本来是目录的禁写路径先建成空目录（工单 #817）。Claude Code 自带的 sandbox-runtime 看到的是已有的目录，
+    // 不会给它建空文件当占位、命令结束又删掉。
+    if (process.platform === "linux") ensureSandboxDirectories(policy.denyDirectories ?? [], policy.allowWrite);
+    const sandbox = claudeSandboxSettings(policy);
     const args = [
       ...this.prefixArgs,
       "-p",

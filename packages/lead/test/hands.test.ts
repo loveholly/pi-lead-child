@@ -171,7 +171,8 @@ describe.runIf(supported)("Lead's hands in a pi session", () => {
     expect(ends[0]?.text).toContain("hi");
     expect(readFileSync(join(scratch, "a.txt"), "utf8").trim()).toBe("hi");
     expect(ends[1]?.isError).toBe(true);
-    expect(existsSync(outside)).toBe(false);
+    // Linux 上 bubblewrap 给不存在的禁写路径建的空占位一直留着（工单 #817）：要看的是没被写进东西，不是文件不在。
+    expect(existsSync(outside) ? readFileSync(outside, "utf8") : "").toBe("");
   }, 90_000);
 
   // 2026-11-03：Lead 的一条 grep -r 扫进几十个工作树的 node_modules，没有时限，这一轮停在 Running 15 分钟。

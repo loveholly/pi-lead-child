@@ -95,6 +95,45 @@ export const SANDBOX_DENY_WRITE_HOME_LINUX: readonly string[] = [
   ".local/share/keyrings", ".local/share/kwalletd",
 ];
 
+// SANDBOX_DENY_WRITE_HOME 里只在 macOS 上有意义的条目。Linux 的策略不挡它们：占位一直留着（工单 #817），
+// 挡了就会在 Linux 的 home 里留下 ~/Library 这类目录。
+export const SANDBOX_DENY_WRITE_HOME_MACOS_ONLY: readonly string[] = [
+  "Library/LaunchAgents", "Library/Keychains", ".hammerspoon", ".config/karabiner",
+  "Library/Application Support/Code/User", "Library/Application Support/Cursor/User", "Library/Caches/*.ShipIt",
+];
+
+// home 里不能写的条目中本来是目录的（Linux 上包装之前先建成空目录，见 SandboxPolicy.denyDirectories）。
+// 别的条目是文件：.bashrc、.gitconfig、.npmrc 这类，占位留成空文件。
+export const SANDBOX_DENY_WRITE_HOME_DIRECTORIES: readonly string[] = [
+  ".vscode", ".idea", ".config/fish", ".config/git", ".ssh", ".gnupg", ".claude", ".pi", ".codex", ".gemini",
+  ".cli-proxy-api", ".config/nvim", ".config/tmux", ".cache/pre-commit",
+  ".config/systemd/user", ".config/autostart", ".config/environment.d", ".config/hypr", ".config/uwsm", ".config/sway",
+  ".config/i3", ".config/Code/User", ".config/Cursor/User", ".local/share/keyrings", ".local/share/kwalletd",
+];
+
+// 数据目录里一定挡的条目中本来是目录的：Lead 的 pi 授权（agent/auth.json）和备份。
+const DATA_DIR_DENY_WRITE_DIRECTORIES: readonly string[] = ["agent", "backups"];
+
+/**
+ * Linux：本来是目录的禁写路径，不存在、又在能写的范围里时，建成空目录（0700）。sandbox-runtime 包装时就把它当成
+ * 已有的目录只读地绑进沙箱，不给它建空文件当占位。建不了（例如上级是个文件）时跳过：那时照旧由 sandbox-runtime 处理。
+ * 返回新建的目录。
+ */
+export function ensureSandboxDirectories(paths: readonly string[], allowWrite: readonly string[]): string[] {
+  const created: string[] = [];
+  for (const path of new Set(paths)) {
+    if (existsSync(path)) continue;
+    if (!allowWrite.some((root) => within(path, resolve(root)))) continue;
+    try {
+      mkdirSync(path, { recursive: true, mode: 0o700 });
+      created.push(path);
+    } catch {
+      // 建不了：交给 sandbox-runtime。
+    }
+  }
+  return created;
+}
+
 /**
  * 这个系统上 home 里不能写的（相对 home）。macOS 是 SANDBOX_DENY_WRITE_HOME；Linux 再加 SANDBOX_DENY_WRITE_HOME_LINUX。
  * Linux 上 macOS 的条目也留着：它们在 Linux 上没有意义，但挡住不会少挡什么。
@@ -279,6 +318,11 @@ export interface SandboxPolicy {
   // 沙箱里只看到占位值、发往绑定主机时换成真值的密钥；没绑定主机、沙箱里不给的密钥（见文件头）。
   maskedSecrets: SandboxSecret[];
   withheldSecrets: string[];
+  // Linux：禁写路径里本来是目录的（绝对路径）。不存在时 plc 在包装之前建成空目录（ensureSandboxDirectories），
+  // sandbox-runtime 就不会给它建空文件当占位：占位一直留着（工单 #817），留成空文件以后谁也建不了这个目录。
+  denyDirectories?: string[];
+  // plc 自己的进程在命令运行时也会写的目录（数据目录：config.json、账本）。命令结束后的写穿检查不看这里面的路径。
+  hostWrittenDirs?: string[];
 }
 
 // 一个目录所在 git 仓库的目录（2026-10-28）：在隔离 worktree 里 git commit 要写 worktree 自己的 gitdir
@@ -575,7 +619,9 @@ export function sandboxPolicy(input: SandboxPolicyInput): SandboxPolicy {
     // Linux 的沙箱不认写路径的通配（见 linuxRepoDenyWrite）：通配的条目去掉，换成 home 下各个仓库的具体路径。
     denyWrite: [...new Set([
       ...git.deny,
-      ...sandboxDenyWriteHome(platform).filter((path) => !linux || !path.includes("*")).map((path) => join(home, path)),
+      ...sandboxDenyWriteHome(platform)
+        .filter((path) => !linux || (!path.includes("*") && !SANDBOX_DENY_WRITE_HOME_MACOS_ONLY.includes(path)))
+        .map((path) => join(home, path)),
       ...(linux ? linuxRepoDenyWrite(home) : []),
       ...dataDirDenyWrite(dataDir),
       ...homePathDirs(env, resolve(home)),
@@ -590,6 +636,13 @@ export function sandboxPolicy(input: SandboxPolicyInput): SandboxPolicy {
     allowUnixSockets: input.role === "executor" && sshAgent && isAbsolute(sshAgent) ? [sshAgent] : [],
     maskedSecrets: secrets.masked,
     withheldSecrets: secrets.withheld,
+    ...(linux ? {
+      denyDirectories: [
+        ...SANDBOX_DENY_WRITE_HOME_DIRECTORIES.map((path) => join(home, path)),
+        ...DATA_DIR_DENY_WRITE_DIRECTORIES.map((name) => join(dataDir, name)),
+      ].map(realPath),
+      hostWrittenDirs: [realPath(dataDir)],
+    } : {}),
   };
 }
 

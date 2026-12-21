@@ -381,9 +381,12 @@ export interface PlcMemoryConfig {
 export function loadPlcConfig(dir: string = dataDir()): PlcConfigFile {
   const path = envConfigPath(dir);
   if (!existsSync(path)) return {};
+  const text = readFileSync(path, "utf8");
+  // 空文件当成没有：Linux 上 bubblewrap 给不存在的禁写路径建的空占位一直留着（工单 #817），config.json 还没写过时就是它。
+  if (!text.trim()) return {};
   let conf: unknown;
   try {
-    conf = JSON.parse(readFileSync(path, "utf8"));
+    conf = JSON.parse(text);
   } catch (e: any) {
     throw new Error(`config.json 解析失败（${path}）: ${e.message}`);
   }

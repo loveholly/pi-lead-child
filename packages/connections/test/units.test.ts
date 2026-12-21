@@ -1,6 +1,6 @@
 // 判定边界上的小单元：保险库的 AAD 绑定、WWW-Authenticate 的解析、资源元数据的冒充检查、PKCE、SSE 响应、账号名。
 import { randomBytes } from "node:crypto";
-import { statSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
@@ -24,6 +24,17 @@ describe("the vault", () => {
   it("keeps a file key at mode 0600 and returns the same key next time", () => {
     const path = join(tempDir("plc-vault-"), "keys", "connections.key");
     const first = fileKeySource(path).load();
+    expect(fileKeySource(path).load().equals(first)).toBe(true);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+
+  // 工单 #817：Linux 上 bubblewrap 给不存在的禁写路径建的空占位一直留着。空的密钥文件当成还没建，写进同一个文件。
+  it("treats an empty key file as not created yet and writes the key into it", () => {
+    const path = join(tempDir("plc-vault-"), "connections.key");
+    writeFileSync(path, "");
+    const first = fileKeySource(path).load();
+    expect(first.length).toBe(32);
+    expect(readFileSync(path, "utf8")).toBe(first.toString("hex"));
     expect(fileKeySource(path).load().equals(first)).toBe(true);
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
