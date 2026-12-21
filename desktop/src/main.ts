@@ -32,7 +32,7 @@ import { shellPaths } from "./paths.js";
 import { shellPlatform, shellPlatformId, type ShellPlatformId } from "./platform.js";
 import { findBundledRuntime, installedVersion, needsUnpack, unpackRuntime } from "./runtime-bundle.js";
 import { shellMessages } from "./shell.messages.js";
-import { SMOKE_EXIT, smokeDir, writeSmokeResult } from "./smoke.js";
+import { SMOKE_EXIT, SMOKE_HOLD_MS, smokeDir, writeSmokeResult } from "./smoke.js";
 import { execFile as realExecFile } from "./process.js";
 import { pairingHeaders, readShellPairingKey } from "./shell-pairing.js";
 import { appBundleOf, createUpdater as realCreateUpdater, UPDATE_TICK_MS, type ShellUpdateStatus, type Updater } from "./updater.js";
@@ -81,6 +81,8 @@ export interface ShellOptions {
   connectService?: typeof realConnectLinuxService;
   /** 冒烟结束时退出 App（缺省 app.exit）。 */
   exit?: (code: number) => void;
+  /** 冒烟写完结果以后再停留多久（缺省 SMOKE_HOLD_MS），测试里设成 0。 */
+  smokeHoldMs?: number;
 }
 
 function originOf(url: string): string | null {
@@ -112,6 +114,7 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
   const connectService = options.connectService ?? realConnectLinuxService;
   const smoke = smokeDir(env);
   const exit = options.exit ?? ((code: number) => app.exit(code));
+  const smokeHoldMs = options.smokeHoldMs ?? SMOKE_HOLD_MS;
   const runInstall = options.runInstall ?? realRunInstall;
   const collectDiagnostics = options.collectDiagnostics ?? realCollectDiagnostics;
   const subscribeNotifications = options.subscribeNotifications ?? realSubscribeNotifications;
@@ -537,6 +540,7 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
       await new Promise((resolve) => setTimeout(resolve, 8_000));
       clearTimeout(timer);
       await writeSmokeResult(smoke, smokeBase("gateway", progress.gatewayUrl, null), window);
+      await new Promise((resolve) => setTimeout(resolve, smokeHoldMs));
       exit(SMOKE_EXIT.gateway);
       return;
     }
@@ -544,6 +548,7 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     clearTimeout(timer);
     await writeSmokeResult(smoke, smokeBase("install_page", null, progress?.error ?? null), window);
+    await new Promise((resolve) => setTimeout(resolve, smokeHoldMs));
     exit(SMOKE_EXIT.installPage);
   });
 

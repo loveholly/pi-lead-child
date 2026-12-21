@@ -93,10 +93,10 @@ describe("desktop notifications in the app", () => {
     expect(sockets).toHaveLength(1);
     subscribe(sockets[0]!);
     expect(sockets[0]!.written).toEqual([{ type: SUBSCRIBE_COMMAND, id: "subscribe", key: KEY }]);
-    sockets[0]!.push({ type: NOTIFICATION_EVENT, title: "Paimon", body: "#12 需要你重新登录" });
+    sockets[0]!.push({ type: NOTIFICATION_EVENT, title: "Nina", body: "#12 需要你重新登录" });
     sockets[0]!.push({ type: NOTIFICATION_EVENT, title: "Nina", body: "#14 的评审写完了" });
     expect(created.map((n) => [n.options, n.shown])).toEqual([
-      [{ title: "Paimon", body: "#12 需要你重新登录" }, true],
+      [{ title: "Nina", body: "#12 需要你重新登录" }, true],
       [{ title: "Nina", body: "#14 的评审写完了" }, true],
     ]);
     handle.stop();
@@ -106,7 +106,7 @@ describe("desktop notifications in the app", () => {
     const { handle, sockets, created } = setup();
     const sock = sockets[0]!;
     sock.emit("connect");
-    sock.push({ type: NOTIFICATION_EVENT, title: "Paimon", body: "还没订上" });
+    sock.push({ type: NOTIFICATION_EVENT, title: "Nina", body: "还没订上" });
     sock.push({ type: "response", id: "subscribe", success: true });
     sock.push({ type: "response", id: "x", success: true });
     sock.push({ type: NOTIFICATION_EVENT, title: " ", body: "没有标题" });
@@ -119,8 +119,8 @@ describe("desktop notifications in the app", () => {
     vi.useFakeTimers();
     const { handle, sockets, created, onGiveUp, subscribe } = setup();
     subscribe(sockets[0]!);
-    sockets[0]!.push({ type: NOTIFICATION_EVENT, title: "Paimon", body: "#12 需要你重新登录" });
-    sockets[0]!.push({ type: NOTIFICATION_EVENT, title: "Paimon", body: "#13 也失败了" });
+    sockets[0]!.push({ type: NOTIFICATION_EVENT, title: "Nina", body: "#12 需要你重新登录" });
+    sockets[0]!.push({ type: NOTIFICATION_EVENT, title: "Nina", body: "#13 也失败了" });
     created[0]!.emit("failed", {}, "the app is not signed");
     created[1]!.emit("failed", {}, "the app is not signed");
     expect(sockets[0]!.written.slice(1)).toEqual([{ type: FAILED_COMMAND, body: "#12 需要你重新登录" }]);
@@ -160,14 +160,14 @@ describe("desktop notifications in the app", () => {
   it("opens the window when the user clicks a notification", () => {
     const { handle, sockets, created, onClick, subscribe } = setup();
     subscribe(sockets[0]!);
-    sockets[0]!.push({ type: NOTIFICATION_EVENT, title: "Paimon", body: "#15 卡住了" });
+    sockets[0]!.push({ type: NOTIFICATION_EVENT, title: "Nina", body: "#15 卡住了" });
     created[0]!.emit("click");
     expect(onClick).toHaveBeenCalledTimes(1);
     handle.stop();
   });
 
   it("cuts a long body", () => {
-    expect(parseNotification(JSON.stringify({ type: NOTIFICATION_EVENT, title: "Paimon", body: "长".repeat(BODY_MAX + 5) }))?.body)
+    expect(parseNotification(JSON.stringify({ type: NOTIFICATION_EVENT, title: "Nina", body: "长".repeat(BODY_MAX + 5) }))?.body)
       .toHaveLength(BODY_MAX);
     expect(parseNotification(JSON.stringify({ type: NOTIFICATION_EVENT, title: 1, body: "x" }))).toBeNull();
   });

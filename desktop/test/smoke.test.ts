@@ -29,7 +29,7 @@ const result = { outcome: "gateway" as const, gatewayUrl: "http://127.0.0.1:4713
 describe("the smoke screenshot", () => {
   it("shows a hidden window and takes the first image that is not empty", async () => {
     const { window, show } = fakeWindow([{ png: "", empty: true }, { png: "", empty: true }, { png: "frame" }]);
-    expect((await captureWindow(window, 5, 0))?.toString()).toBe("frame");
+    expect((await captureWindow(window, 5, 0)).png?.toString()).toBe("frame");
     expect(show).toHaveBeenCalledTimes(1);
   });
 
@@ -40,6 +40,22 @@ describe("the smoke screenshot", () => {
     expect(existsSync(join(out, "window.png"))).toBe(false);
     expect(readFileSync(join(out, "capture-error.txt"), "utf8")).toContain("empty");
     expect(JSON.parse(readFileSync(join(out, "result.json"), "utf8"))).toMatchObject({ outcome: "gateway", title: "Nina" });
+  });
+
+  // capturePage can throw while the window is not drawn yet; that is retried like an empty image, and the last
+  // reason is kept for the CI annotation.
+  it("tries again after capturePage throws, and keeps the reason when it never works", async () => {
+    let calls = 0;
+    const { window } = fakeWindow([{ png: "frame" }], true);
+    const capturePage = window.webContents.capturePage;
+    window.webContents.capturePage = async () => {
+      calls += 1;
+      if (calls < 3) throw new Error("Current display surface not available for capture");
+      return capturePage();
+    };
+    expect((await captureWindow(window, 5, 0)).png?.toString()).toBe("frame");
+    window.webContents.capturePage = async () => { throw new Error("Current display surface not available for capture"); };
+    expect(await captureWindow(window, 3, 0)).toEqual({ png: null, error: "Current display surface not available for capture" });
   });
 
   it("smokes only with an absolute directory", () => {

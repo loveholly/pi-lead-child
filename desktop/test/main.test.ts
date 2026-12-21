@@ -202,6 +202,7 @@ function setup(o: Parameters<typeof fakeElectron>[0] & {
     platform: o.platform ?? "darwin",
     connectService,
     exit,
+    smokeHoldMs: 0,
     ...(o.createUpdater ? { createUpdater: o.createUpdater } : {}),
   });
   const installPageUrl = pathToFileURL(join(distDir, "renderer", "install.html")).href;
@@ -513,10 +514,10 @@ describe("pairing in release mode", () => {
 });
 
 describe("the window title", () => {
-  it("is Paimon on the first install", async () => {
+  it("is the product name on the first install", async () => {
     const shell = setup({ install: async () => progress("working") });
     await shell.ready();
-    expect(shell.windows[0]!.title).toBe("Paimon");
+    expect(shell.windows[0]!.title).toBe("Bytezard Lead");
   });
 
   it("is the remembered Lead name on the install page", async () => {
@@ -610,7 +611,7 @@ describe("desktop notifications", () => {
     const shell = setup({ notifications: true, dataDir });
     await shell.ready();
     await shell.invoke(IPC.act, shell.installPageUrl, "notify-test");
-    expect(shell.notes.map((note) => [note.options.title, note.shown])).toEqual([["Paimon", 1]]);
+    expect(shell.notes.map((note) => [note.options.title, note.shown])).toEqual([["Bytezard Lead", 1]]);
     expect(shell.notes[0]!.options.body).toContain("I See It");
     const sent = shell.windows[0]!.webContents.lastView();
     expect(sent.actions.map((action) => action.id)).toEqual(["notify-seen", "notify-missing"]);
