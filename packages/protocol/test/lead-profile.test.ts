@@ -38,8 +38,8 @@ describe("the Lead profile input", () => {
 });
 
 describe("text that calls Lead by its name", () => {
-  it("uses the given name, and Paimon when none is given", () => {
-    expect(leadModelFailureReason("unavailable")).toBe("Paimon 的模型服务暂时连不上");
+  it(`uses the given name, and ${DEFAULT_LEAD_NAME} when none is given`, () => {
+    expect(leadModelFailureReason("unavailable")).toBe(`${DEFAULT_LEAD_NAME} 的模型服务暂时连不上`);
     expect(leadModelFailureReason("unavailable", "Jarvis")).toBe("Jarvis 的模型服务暂时连不上");
     expect(leadTurnFailureSentence(LEAD_RESTART_INTERRUPTED_ERROR, { system: false, name: "Jarvis" }))
       .toBe("Jarvis 的回复被重启打断；已经做完的事不会重做，重启后 Jarvis 会接着回复你。");

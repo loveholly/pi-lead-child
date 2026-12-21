@@ -12,9 +12,9 @@ import { WorkRail } from './WorkRail';
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
-const online: LeadPresence = { state: 'online', dotColor: 'success', pulse: true, label: 'Paimon 在线', subtitle: '最近巡检 10:24' };
-const offline: LeadPresence = { state: 'offline', dotColor: 'text-muted', pulse: false, label: 'Paimon 离线', subtitle: '离线 · 正在重连' };
-const degraded: LeadPresence = { state: 'degraded', dotColor: 'warning', pulse: false, label: 'Paimon 降级', subtitle: '模型限流 · 10:30 自动重试' };
+const online: LeadPresence = { state: 'online', dotColor: 'success', pulse: true, label: 'Juniper 在线', subtitle: '最近巡检 10:24' };
+const offline: LeadPresence = { state: 'offline', dotColor: 'text-muted', pulse: false, label: 'Juniper 离线', subtitle: '离线 · 正在重连' };
+const degraded: LeadPresence = { state: 'degraded', dotColor: 'warning', pulse: false, label: 'Juniper 降级', subtitle: '模型限流 · 10:30 自动重试' };
 
 describe('railFairy', () => {
   it('thinks while Lead is in a turn and keeps the run count line', () => {
@@ -33,15 +33,15 @@ describe('railFairy', () => {
 
 describe('the Fairy in the rail header', () => {
   it('replaces the π avatar and is named after Lead', () => {
-    renderUI(<WorkRail selectedTicketId={null} onSelectTicket={() => {}} leadName="Paimon" fairy={{ state: 'thinking', tone: 'color', note: null }} />);
+    renderUI(<WorkRail selectedTicketId={null} onSelectTicket={() => {}} leadName="Juniper" fairy={{ state: 'thinking', tone: 'color', note: null }} />);
     const header = screen.getByTestId('work-rail-header');
-    expect(within(header).getByRole('img', { name: 'Paimon is thinking' })).toBeTruthy();
+    expect(within(header).getByRole('img', { name: 'Juniper is thinking' })).toBeTruthy();
     expect(within(header).queryByText('π')).toBeNull();
     expect(within(header).getByText('No ticket is running')).toBeTruthy();
   });
 
   it('shows the presence note instead of the run count when Lead is offline', () => {
-    renderUI(<WorkRail selectedTicketId={null} onSelectTicket={() => {}} leadName="Paimon" fairy={{ state: 'idle', tone: 'quiet', note: '离线 · 正在重连' }} />);
+    renderUI(<WorkRail selectedTicketId={null} onSelectTicket={() => {}} leadName="Juniper" fairy={{ state: 'idle', tone: 'quiet', note: '离线 · 正在重连' }} />);
     const header = screen.getByTestId('work-rail-header');
     expect(within(header).getByText('离线 · 正在重连')).toBeTruthy();
     expect(within(header).queryByText('No ticket is running')).toBeNull();

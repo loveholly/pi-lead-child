@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connection, connectionsRuntime, deferred, renderWithRuntime, setViewportWidth } from '../../../test/connections';
 import { FLOW_POLL_MS } from './ConnectFlow';
 import { ConnectionsSection } from './ConnectionsSection';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 // Spinner 的旋转是 Reanimated 的循环动画。它在测试中途被换掉（等授权 → 已连接）时，happy-dom 里 Reanimated 还会给
@@ -57,7 +58,7 @@ describe('the browser flow', () => {
     const consent = screen.getByTestId('connect-consent');
     expect(consent.textContent).toContain('Connect Notion');
     expect(consent.textContent).toContain('Opens the Notion authorization page');
-    expect(consent.textContent).toContain('After you connect, Paimon can');
+    expect(consent.textContent).toContain(`After you connect, ${DEFAULT_LEAD_NAME} can`);
     expect(consent.textContent).toContain('Each write asks you first.');
     expect(consent.textContent).toContain('The authorization stays on this computer only. You can disconnect at any time in settings.');
 

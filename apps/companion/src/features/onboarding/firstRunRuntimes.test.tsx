@@ -4,7 +4,7 @@
 // 「保存并继续」只拨变了的开关，用设置页同一个操作（updateRuntimeSettings）；「跳过」什么都不改；只出现一次；
 // 「重新检测」重新取这份设置；大脑本来就能用的人不会看到它。
 import type { BrainModel, ModelProvider, ModelSettingsDto, RuntimeSettingsDto, SetupStatus } from '@pi-lead-child/protocol';
-import { SETUP_ITEM_KEYS } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, SETUP_ITEM_KEYS } from '@pi-lead-child/protocol';
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -114,7 +114,7 @@ describe('the runtime step of the first-run guide', { timeout: 30_000 }, () => {
     const { runtime, client } = onboardingRuntime({ brain: false });
     renderWithRuntime(<RootTabs />, runtime);
     await finishBrainStep();
-    expect(screen.getByTestId('first-run-runtimes-title').textContent).toBe('Choose the runtimes for Paimon');
+    expect(screen.getByTestId('first-run-runtimes-title').textContent).toBe(`Choose the runtimes for ${DEFAULT_LEAD_NAME}`);
     await waitFor(() => expect(screen.getByTestId('first-run-runtime-codex')).toBeTruthy());
 
     // 已安装的开着；没找到的关着，给安装说明；pi 内置，开着。

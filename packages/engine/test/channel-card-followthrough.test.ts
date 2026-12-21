@@ -7,7 +7,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import { getChannelCard, getEvent, listEvents, openDb, type Db } from "@pi-lead-child/store";
 import { ChannelHub, ChannelRegistry, createSlackChannelAdapter } from "../src/index.js";
 import { agentTaskResult, cardIdOf, FakeAgentTaskDispatcher, FakeSlack, scriptedSmartModel, type ScriptedSmartModel } from "../testing/index.js";
@@ -63,7 +63,7 @@ async function receive(channels: ChannelHub, delivery: ReturnType<FakeSlack["dm"
   return { ...item, cardId: cardIdOf(db, item)! };
 }
 
-const NOTICE = ":robot_face: Paimon (Assistant) is checking…";
+const NOTICE = `:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) is checking…`;
 const by = "lead for user via turn:turn-1";
 const texts = (channel: string) => slack.sent(channel).map((message) => message.text);
 // 这张卡最新的消息事件：Lead 的通用工具按它找卡（统一消息事件工单 05）。

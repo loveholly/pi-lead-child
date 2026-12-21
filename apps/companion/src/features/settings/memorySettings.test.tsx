@@ -3,6 +3,7 @@
 // 契约在 packages/protocol/src/memory.ts 和 memory-hindsight.ts；客户端方法是假的，断言的是界面发出的请求和操作。
 import { ControlPlaneClientError } from '@pi-lead-child/client';
 import {
+  DEFAULT_LEAD_NAME,
   PROTOCOL_VERSION, SERVICE_URL_MESSAGES,
   type BrainModel, type CoreMemoryEntryDto, type DecisionModelDto, type GatewayEvent, type MemoryHindsightDto, type MemoryInvalidatedFactDto,
   type MemoryPreferencesDto, type MemorySettingsDto, type MemorySwitch, type ModelSettingsDto,
@@ -255,7 +256,7 @@ describe('the memory rules', () => {
 
   it('says the gateway checks and the client errors in Chinese, and passes the daemon Chinese through', () => {
     expect(memoryErrorText(new ControlPlaneClientError('device is not paired', 'not_paired'), 'zh')).toBe('这台设备还没有配对。');
-    expect(memoryErrorText(new Error('this client cannot manage Lead memory'), 'zh')).toBe('这个版本的客户端不能管理 Paimon 的记忆。');
+    expect(memoryErrorText(new Error('this client cannot manage Lead memory'), 'zh')).toBe(`这个版本的客户端不能管理 ${DEFAULT_LEAD_NAME} 的记忆。`);
     expect(memoryErrorText(new ControlPlaneClientError('baseUrl, model or apiKey is invalid', 'invalid_request', 400), 'zh')).toBe('地址、模型名或 API key 的格式不对。');
     expect(memoryErrorText(new ControlPlaneClientError('the embedding or reranker settings are invalid', 'invalid_request', 400), 'zh')).toBe('embedding 或重排的设置格式不对。');
     expect(memoryErrorText(new ControlPlaneClientError('switch id is malformed', 'invalid_request', 400), 'zh')).toBe('这个切换的编号不对。');
@@ -674,7 +675,7 @@ describe('the memory section', () => {
       resourceState: { ...state.resourceState, memory: { state: 'idle', generation: 0, observerCount: 0, lastSuccessAt: null, error: null } },
     }));
     renderWithRuntime(<MemorySection />, runtime);
-    await waitFor(() => expect(screen.getByTestId('memory-loading').textContent).toBe('Could not load the memory settings: This version of the client cannot manage the memory of Paimon.'));
+    await waitFor(() => expect(screen.getByTestId('memory-loading').textContent).toBe(`Could not load the memory settings: This version of the client cannot manage the memory of ${DEFAULT_LEAD_NAME}.`));
   });
 
   it('says what went wrong when the daemon has no memory controller (503)', async () => {

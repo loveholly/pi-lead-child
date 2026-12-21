@@ -7,6 +7,7 @@ import { renderUI } from '../../test/render';
 import { CompanionRuntimeProvider } from '../state/CompanionStateProvider';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../state/runtime';
 import { DocumentTitle } from './DocumentTitle';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 
@@ -28,7 +29,7 @@ describe('the page title', () => {
   it('is the Lead name before the profile arrives', () => {
     document.title = 'something else';
     renderTitle();
-    expect(document.title).toBe('Paimon');
+    expect(document.title).toBe(DEFAULT_LEAD_NAME);
   });
 
   it('follows the Lead name when the user renames Lead', () => {

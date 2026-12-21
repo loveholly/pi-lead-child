@@ -12,6 +12,7 @@ import {
   SLACK_EMOJI_SCOPE_MISSING, SLACK_OPTIONAL_USER_SCOPES, SLACK_USER_SCOPES, slackAppManifest,
 } from "../src/index.js";
 import { FAKE_SLACK_USER_SCOPES, FakeSlack } from "../testing/index.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let db: Db;
 let slack: FakeSlack;
@@ -56,9 +57,9 @@ describe("the byline emoji follows the setting", () => {
     setLeadAvatarSlackEmoji(db, { emoji: "", caller: { kind: "user" } });
     await channels.sendMessage("slack:@U0ZHANG", { text: "第三条", words: "assistant", forUser: true, by });
     expect(slack.sent("D0ZHANG").map((message) => message.text.split("\n")[0])).toEqual([
-      ":robot_face: Paimon (Assistant) · confirmed by 我",
-      ":sparkles: Paimon (Assistant) · confirmed by 我",
-      "Paimon (Assistant) · confirmed by 我",
+      `:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · confirmed by 我`,
+      `:sparkles: ${DEFAULT_LEAD_NAME} (Assistant) · confirmed by 我`,
+      `${DEFAULT_LEAD_NAME} (Assistant) · confirmed by 我`,
     ]);
   });
 
@@ -85,7 +86,7 @@ describe("previewing an emoji for the settings page", () => {
   it("finds a custom emoji, follows an alias to its image, and says not found for the rest", async () => {
     const channels = startHub();
     expect(await channels.previewDisclosureMark(":robot_face:")).toEqual({
-      status: "custom", imageUrl: "https://emoji.slack-edge.com/T0HOME/robot_face/abc.gif", byline: "Paimon (Assistant) · auto-reply for 我",
+      status: "custom", imageUrl: "https://emoji.slack-edge.com/T0HOME/robot_face/abc.gif", byline: `${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我`,
     });
     expect(await channels.previewDisclosureMark(":sparkle:")).toMatchObject({
       status: "custom", imageUrl: "https://emoji.slack-edge.com/T0HOME/robot_face/abc.gif",
@@ -102,7 +103,7 @@ describe("previewing an emoji for the settings page", () => {
     slack.scopes = [...FAKE_SLACK_USER_SCOPES];
     const channels = startHub();
     expect(await channels.previewDisclosureMark(":robot_face:")).toEqual({
-      status: "unavailable", reason: SLACK_EMOJI_SCOPE_MISSING, byline: "Paimon (Assistant) · auto-reply for 我",
+      status: "unavailable", reason: SLACK_EMOJI_SCOPE_MISSING, byline: `${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我`,
     });
     expect(SLACK_EMOJI_SCOPE_MISSING).toBe("Slack 应用没有 emoji:read 权限：在应用的 OAuth & Permissions 里加上它，再重新安装。");
     slack.scopes.push("emoji:read");

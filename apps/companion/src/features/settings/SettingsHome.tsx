@@ -67,7 +67,7 @@ export function SettingsHome({ badges = {}, connections, memory }: {
 }
 
 // 名字下面的一行字：在线时写「在线」和最近一次巡检，别的状态和会话顶栏写的一样。设置的「身份与风格」页还在用。
-export function paimonCardSubtitle(presence: LeadPresence, m: { online: string; onlineWith: (detail: string) => string }): string {
+export function leadCardSubtitle(presence: LeadPresence, m: { online: string; onlineWith: (detail: string) => string }): string {
   if (presence.state === 'online') return presence.subtitle ? m.onlineWith(presence.subtitle) : m.online;
   return presence.subtitle ?? presence.label;
 }

@@ -31,7 +31,7 @@ describe('workspace rail and lists', () => {
 
     // 头部写 Lead 的名字和「在执行」的数；「任务线程模式」对用户没有意义，去掉了。
     expect(workRail).toContain('{leadName}</Text>');
-    expect(workRail).not.toContain('Paimon');
+    expect(workRail).not.toContain('Juniper');
     expect(workRail).not.toContain('任务线程模式');
     expect(ticketList).toContain('function TicketRailCard');
     expect(ticketList).toContain('<TicketRailCard');

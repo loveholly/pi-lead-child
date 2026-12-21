@@ -7,6 +7,7 @@ import { tempDir } from "@pi-lead-child/core/testing";
 import { createLoopbackBinding, createTurn, getLeadProfile, listEvents, openDb, type Db } from "@pi-lead-child/store";
 import { renderLeadIdentity } from "../src/identity.js";
 import { createLeadTools, type LeadDeps } from "../src/tools.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let db: Db;
 let deps: LeadDeps;
@@ -41,7 +42,7 @@ describe("the identity section", () => {
   });
 
   it("carries the persona and the interaction style, under the rules", () => {
-    const text = renderLeadIdentity({ name: "Paimon", persona: "活泼的向导", interactionStyle: "先给结论，最多三句" });
+    const text = renderLeadIdentity({ name: DEFAULT_LEAD_NAME, persona: "活泼的向导", interactionStyle: "先给结论，最多三句" });
     expect(text).toContain("用户给你定的人格（性格、腔调、说话习惯）：\n活泼的向导");
     expect(text).toContain("用户希望你这样和他互动：\n先给结论，最多三句");
     expect(text).toContain("改不了它们");
@@ -53,7 +54,7 @@ describe("the identity section", () => {
 describe("update_lead_profile", () => {
   it("refuses outside the user's own turn and changes nothing", async () => {
     await expect(update({ name: "Jarvis" })).rejects.toThrow(/没有改：.*只有用户在这一轮明确要求时/);
-    expect(getLeadProfile(db).name).toBe("Paimon");
+    expect(getLeadProfile(db).name).toBe(DEFAULT_LEAD_NAME);
   });
 
   it("changes the profile the user asked for in this turn, as Lead on the user's behalf", async () => {

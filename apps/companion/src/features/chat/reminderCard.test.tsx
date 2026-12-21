@@ -14,6 +14,7 @@ import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '
 import type { ConversationCardEntity } from '../../state/types';
 import { TicketExecutionConversationCard } from './ConversationTicketCard';
 import { reminderTimeWords } from './ReminderCard';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -177,8 +178,8 @@ describe('a reminder Lead created in the conversation', () => {
     render(async () => detail(reminder()), [{ name: 'reschedule_reminder' }, { name: 'cancel_item', state: 'started' }]);
     await screen.findByText('3 days 1 hour left');
     fireEvent.click(screen.getByTestId('surface-disclosure-reminder-83-summary'));
-    expect(await screen.findByText('Paimon changed the time')).toBeTruthy();
-    expect(screen.queryByText('Paimon cancelled it')).toBeNull();
+    expect(await screen.findByText(`${DEFAULT_LEAD_NAME} changed the time`)).toBeTruthy();
+    expect(screen.queryByText(`${DEFAULT_LEAD_NAME} cancelled it`)).toBeNull();
   });
 
   it('never waits forever: when the reminder cannot be read it says what the operation did', async () => {

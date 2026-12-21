@@ -1,6 +1,6 @@
 import type { StandingOrderProposalDto } from '@pi-lead-child/protocol';
 
-// 常设指令页和会话确认卡的测试数据（工单 10）：Paimon 提议把 inbox.wake_lead 从 tell 降到 digest，审批号 42。
+// 常设指令页和会话确认卡的测试数据（工单 10）：Juniper 提议把 inbox.wake_lead 从 tell 降到 digest，审批号 42。
 export function proposal(overrides: Partial<StandingOrderProposalDto> = {}): StandingOrderProposalDto {
   return {
     approvalId: 42, orderId: 'inbox.wake_lead', op: 'update', state: 'pending', voidedReason: null,

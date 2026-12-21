@@ -60,7 +60,7 @@ describe('ticket history presentation', () => {
   it('keeps cancellation and restoration visible for a ready ticket with no runs', () => {
     const lifecycle = buildLifecyclePresentation({
       ticketId: 19,
-      leadName: 'Paimon',
+      leadName: 'Juniper',
       detail,
       activities: [
         transition(1, 'draft', 'cancelled', '需求暂缓'),
@@ -76,13 +76,13 @@ describe('ticket history presentation', () => {
       'Confirmed / ready (draft → ready)',
     ]);
     expect(buildAttemptPresentation([])).toEqual([]);
-    expect(lifecycle[1]).toMatchObject({ actor: 'Paimon', reason: '需求暂缓', sourceTicketId: 19 });
+    expect(lifecycle[1]).toMatchObject({ actor: 'Juniper', reason: '需求暂缓', sourceTicketId: 19 });
   });
 
   it('keeps rework dispatch, attempt start, and blockers visible in the lifecycle', () => {
     const lifecycle = buildLifecyclePresentation({
       ticketId: 19,
-      leadName: 'Paimon',
+      leadName: 'Juniper',
       detail,
       activities: [
         {
@@ -118,7 +118,7 @@ describe('ticket history presentation', () => {
     const reason = 'Claude Code 原来的会话 20fd5938 已经不存在（CLI 按保留期删除了它的记录）。这个 Run 开了一个新会话。';
     const lifecycle = buildLifecyclePresentation({
       ticketId: 66,
-      leadName: 'Paimon',
+      leadName: 'Juniper',
       detail,
       activities: [{
         id: 727, ticketId: 66, attemptId: 71, actor: 'system', kind: 'decision',
@@ -149,7 +149,7 @@ describe('ticket history presentation', () => {
 
     const lifecycle = buildLifecyclePresentation({
       ticketId: 19,
-      leadName: 'Paimon',
+      leadName: 'Juniper',
       detail,
       activities: [{
         id: 5, ticketId: 19, attemptId: 30, actor: 'system', kind: 'attempt_start',
@@ -173,7 +173,7 @@ describe('ticket history presentation', () => {
       },
     ];
     const facts = new Map([[31, { purpose: 'review' as const }]]);
-    const titles = (locale: 'en' | 'zh') => buildLifecyclePresentation({ ticketId: 19, leadName: 'Paimon', activities, facts, locale })
+    const titles = (locale: 'en' | 'zh') => buildLifecyclePresentation({ ticketId: 19, leadName: 'Juniper', activities, facts, locale })
       .map((item) => item.title);
 
     expect(titles('en')).toEqual(['Review started', 'Review failed']);
@@ -221,7 +221,7 @@ describe('ticket history presentation', () => {
       { ...summary, id: 40, title: '失败执行 B', stage: 'done' as const, status: 'done' as const },
     ];
 
-    expect(buildRelationPresentation(relatedDetail, tickets, 'Paimon')).toEqual([
+    expect(buildRelationPresentation(relatedDetail, tickets, 'Juniper')).toEqual([
       expect.objectContaining({
         ticketId: 40,
         label: 'Implementation task',
@@ -244,7 +244,7 @@ describe('ticket history presentation', () => {
   });
 
   it('writes the lifecycle in Chinese when the interface language is Chinese', () => {
-    const lifecycle = buildLifecyclePresentation({ ticketId: 19, leadName: 'Paimon', detail, activities: [], locale: 'zh' });
+    const lifecycle = buildLifecyclePresentation({ ticketId: 19, leadName: 'Juniper', detail, activities: [], locale: 'zh' });
     expect(lifecycle.map((item) => item.title)).toEqual(['创建工单']);
   });
 

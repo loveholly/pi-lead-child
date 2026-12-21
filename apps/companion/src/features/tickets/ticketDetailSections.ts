@@ -78,7 +78,7 @@ type SourceKind = 'lead' | 'child' | 'system' | 'reviewer' | 'user';
 
 type Writer = 'user' | 'lead' | 'child' | 'system';
 
-/** 出处的名字：Lead 写的那一种写成「Paimon 写的」这样，用你给 Lead 起的名字。 */
+/** 出处的名字：Lead 写的那一种写成「<Lead 名> 写的」这样，用你给 Lead 起的名字。 */
 export function sourceLabels(leadName: string, locale: Locale = 'en'): Record<SourceKind, string> {
   const m = ticketDetailMessages(locale).sources;
   return { lead: m.lead(leadName), child: m.child, system: m.system, reviewer: m.reviewer, user: m.user };
@@ -95,7 +95,7 @@ export function writerLabel(writer: Writer | null | undefined, leadName: string,
   }
 }
 
-/** 验收标准的出处：每一条可能是不同的人写的。都是同一个人时写他，混着时写「Paimon 和你写的」这类。 */
+/** 验收标准的出处：每一条可能是不同的人写的。都是同一个人时写他，混着时写「<Lead 名> 和你写的」这类。 */
 export function criteriaSourceLabel(criteria: TicketAcceptanceCriteria | null, leadName: string, locale: Locale = 'en'): string {
   const writers = [...new Set((criteria?.criteria ?? []).map((criterion) => criterion.writtenBy))];
   if (writers.length <= 1) return writerLabel(writers[0] ?? 'lead', leadName, locale);

@@ -15,6 +15,7 @@ import {
 import { createCoordinator, enableHostBypass } from "@pi-lead-child/engine";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { startDaemon } from "../src/server.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let dir: string;
 let dbPath: string;
@@ -222,14 +223,14 @@ describe("when Lead cannot work", () => {
     addInbox(db, { itemId, severity: "blocker", source: "structural", summary: "交接失败", payload: { needsUser: false } });
     const reminder = addNotification(db, { kind: "reminder", urgency: "immediate", title: "提醒：交周报", createdAt: new Date().toISOString() });
 
-    await vi.waitFor(() => expect(desktop.some((text) => text.startsWith("Paimon offline "))).toBe(true));
+    await vi.waitFor(() => expect(desktop.some((text) => text.startsWith(`${DEFAULT_LEAD_NAME} offline `))).toBe(true));
     await settle();
-    expect(desktop.filter((text) => text.startsWith("Paimon offline "))).toHaveLength(1);
+    expect(desktop.filter((text) => text.startsWith(`${DEFAULT_LEAD_NAME} offline `))).toHaveLength(1);
     const [summary] = fallbackNotices();
     expect(summary!.assistant_text).toContain("交接失败");
     expect(summary!.assistant_text).toContain("提醒：交周报");
     expect(notification(reminder)).toEqual({ state: "delivered", delivered_via: "fallback" });
-    expect(JSON.parse(listInbox(db, {})[0]!.payload)).toMatchObject({ needsUser: true, escalationReason: expect.stringContaining("Paimon 的模型调用失败") });
+    expect(JSON.parse(listInbox(db, {})[0]!.payload)).toMatchObject({ needsUser: true, escalationReason: expect.stringContaining(`${DEFAULT_LEAD_NAME} 的模型调用失败`) });
   });
 
   // 2026-10-15 用户：「30 分钟也未必算卡死」。系统每隔 15 到 25 分钟（随机）查一次 Lead：
@@ -241,7 +242,7 @@ describe("when Lead cannot work", () => {
     const itemId = blockedTicket();
     addInbox(db, { itemId, severity: "blocker", source: "structural", summary: "交接失败", payload: { needsUser: false } });
 
-    await vi.waitFor(() => expect(desktop.some((text) => text.startsWith("Paimon offline "))).toBe(true), { timeout: 3_000 });
+    await vi.waitFor(() => expect(desktop.some((text) => text.startsWith(`${DEFAULT_LEAD_NAME} offline `))).toBe(true), { timeout: 3_000 });
     expect(fallbackNotices()[0]!.assistant_text.split("\n")[0]).toContain("(no response)");
   });
 

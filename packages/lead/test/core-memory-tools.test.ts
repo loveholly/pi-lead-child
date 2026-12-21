@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { CORE_MEMORY_CHANGED_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, CORE_MEMORY_CHANGED_KIND } from "@pi-lead-child/protocol";
 import { getNote, listEvents, openDb, saveNote, type Db } from "@pi-lead-child/store";
 import { leadActivityCardAction } from "@pi-lead-child/engine";
 import { createLeadTools, type LeadDeps } from "../src/tools.js";
@@ -34,13 +34,13 @@ describe("save_note and update_note on core memory", () => {
     const [event] = coreEvents();
     expect(event).toMatchObject({
       source: "lead", level: "digest", entityKey: `core_memory:${id}`,
-      payload: { summary: "Paimon 改了常驻偏好「沟通偏好」：原来「先给结论」，现在「只给结论，最多三句」。依据：用户 10-29 说「再短一点」。" },
+      payload: { summary: `${DEFAULT_LEAD_NAME} 改了常驻偏好「沟通偏好」：原来「先给结论」，现在「只给结论，最多三句」。依据：用户 10-29 说「再短一点」。` },
     });
     expect(leadActivityCardAction(db, event!)).toEqual({ target: { type: "core_memory_change", id: "1" }, action: "undo", label: "撤销" });
 
     const saved = await tool("save_note").execute("t", { title: "称呼", content: "叫我 Bo", tags: [], kind: "profile", reason: "用户自我介绍" });
     expect(saved.content[0].text).toContain("常驻偏好的改动 #2");
-    expect(coreEvents().at(-1)!.payload).toMatchObject({ action: "create", summary: "Paimon 新加了常驻偏好「称呼」：「叫我 Bo」。依据：用户自我介绍。" });
+    expect(coreEvents().at(-1)!.payload).toMatchObject({ action: "create", summary: `${DEFAULT_LEAD_NAME} 新加了常驻偏好「称呼」：「叫我 Bo」。依据：用户自我介绍。` });
     // 别的类别照旧：不记改动，不进 Lead 动态。
     const fact = await tool("save_note").execute("t", { title: "时区", content: "上海", tags: [], kind: "fact" });
     expect(fact.content[0].text).toMatch(/^笔记已保存（note_id=\d+）$/);

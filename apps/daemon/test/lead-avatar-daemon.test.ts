@@ -5,7 +5,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { LeadAvatarResponseSchema, SlackEmojiPreviewSchema } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, LeadAvatarResponseSchema, SlackEmojiPreviewSchema } from "@pi-lead-child/protocol";
 import { createPairing, getStoredLeadAvatar, openDb, redeemPairing, type Db } from "@pi-lead-child/store";
 import { tempDir } from "@pi-lead-child/core/testing";
 import type { RuntimeId } from "@pi-lead-child/core";
@@ -106,7 +106,7 @@ describe("the /fairyeye command", () => {
     const on = await send("/fairyeye on");
     expect(on.mode).toBe("started");
     await vi.waitFor(() => expect(turn(on.turnId).state).toBe("completed"), { timeout: 5_000 });
-    expect(turn(on.turnId)).toMatchObject({ user_text: "/fairyeye on", assistant_text: "已打开 FairyEye：界面上的 Paimon 改用 Fairy 的眼睛。发 /fairyeye off 换回形象素材。" });
+    expect(turn(on.turnId)).toMatchObject({ user_text: "/fairyeye on", assistant_text: `已打开 FairyEye：界面上的 ${DEFAULT_LEAD_NAME} 改用 Fairy 的眼睛。发 /fairyeye off 换回形象素材。` });
     expect(getStoredLeadAvatar(db)).toMatchObject({ fairyEye: true, updatedBy: "user" });
     const avatar = await get("/v1/lead/avatar");
     expect(Value.Check(LeadAvatarResponseSchema, avatar)).toBe(true);
@@ -123,7 +123,7 @@ describe("the /fairyeye command", () => {
 
     const off = await send("/fairyeye off");
     await vi.waitFor(() => expect(turn(off.turnId).state).toBe("completed"), { timeout: 5_000 });
-    expect(turn(off.turnId).assistant_text).toBe("已关掉 FairyEye：界面上的 Paimon 换回形象素材（设置 → 身份与风格 → 形象）。");
+    expect(turn(off.turnId).assistant_text).toBe(`已关掉 FairyEye：界面上的 ${DEFAULT_LEAD_NAME} 换回形象素材（设置 → 身份与风格 → 形象）。`);
     expect(getStoredLeadAvatar(db).fairyEye).toBe(false);
 
     // Lead 一次也没被问到。命令不是对 Lead 说的话：没有 user.message 事件（Lead 在等用户回话时不会被它叫醒）。
@@ -196,7 +196,7 @@ describe("the avatar routes on the daemon", () => {
     const preview = await get("/v1/lead/avatar/slack-emoji/preview?code=robot_face");
     expect(Value.Check(SlackEmojiPreviewSchema, preview)).toBe(true);
     expect(preview).toMatchObject({
-      code: ":robot_face:", status: "unavailable", reason: expect.stringContaining("Slack 没有接上"), byline: "Paimon (Assistant) · auto-reply for 用户",
+      code: ":robot_face:", status: "unavailable", reason: expect.stringContaining("Slack 没有接上"), byline: `${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 用户`,
     });
   });
 });

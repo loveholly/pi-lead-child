@@ -71,7 +71,7 @@ describe('the Lead avatar in the client', () => {
   it('previews an emoji with the code in the query', async () => {
     const preview: SlackEmojiPreview = {
       code: ':robot_face:', status: 'custom', imageUrl: 'https://emoji.slack-edge.com/T0/robot_face/1.gif', reason: null,
-      byline: 'Paimon (Assistant) · auto-reply for Leo',
+      byline: 'Juniper (Assistant) · auto-reply for Leo',
     };
     const { calls, client: api } = client(() => response(preview));
     await expect(api.previewSlackEmoji(':robot_face:')).resolves.toEqual(preview);

@@ -31,7 +31,7 @@ PLC 执行器的沙箱里做不了这些实测：
    open "out/desktop/mac-arm64/Bytezard Lead.app" --args --notification-probe
    ```
 
-   App 不装服务、不开窗口。它发一条标题是 Lead 名字（第一次是 `Paimon`）的测试通知，20 秒后自己退出。
+   App 不装服务、不开窗口。它发一条标题是 Lead 名字（第一次是缺省名 `DEFAULT_LEAD_NAME`）的测试通知，20 秒后自己退出。
 2. 如果 macOS 问要不要允许 Bytezard Lead 发通知，点「允许」，并截图。
 3. 截图：通知有没有弹出来。
 4. 打开通知中心，截图：这条通知的来源显示什么。
@@ -57,7 +57,7 @@ PLC 执行器的沙箱里做不了这些实测：
    脚本打印 `lead-agent` 的签名（`Authority=` 那几行）。把它记下来。
 2. 截图：macOS 弹出的「已添加后台项目」通知，上面显示的名字。
 3. 打开「系统设置 → 通用 → 登录项与扩展」，截图：「允许在后台」里这一项显示的名字。
-4. 截图：标题是 `Paimon` 的测试通知，以及它在通知中心里的来源。
+4. 截图：标题是 `Lead probe` 的测试通知，以及它在通知中心里的来源。
 5. 看完以后运行下面的命令，删掉 label、plist 和目录：
 
    ```sh
@@ -74,7 +74,7 @@ PLC 执行器的沙箱里做不了这些实测：
 | Electron 通知有没有弹出 | 第一轮（授权前）：没弹出，桌面和通知中心都没有。授权后重跑：弹出了，很快消失，和样式 Temporary（横幅）一致 | 截图见 Lead 会话，Lead 已转述 |
 | 有没有 `failed` 事件，原因 | 两次都没有。第一轮 events 是 `called show()`@1ms、`show`@43ms；授权后那次也有 `show`，没有 `failed` | probe JSON（第一轮原文见下；授权后那次由 Lead 转述） |
 | Electron 通知在通知中心里的来源 | 实测 5（2026-11-04 17:13）：probe 有 `show`，没有 `failed`，但通知中心里**没有这一条**，横幅也没看到；`ncprefs` 里没有 `com.bytezard.plc` 的记录。推测这次的 App 从来没有申请到通知授权。实测 1 时「系统设置 → 通知」里列出过 Bytezard Lead，这次为什么没有记录，没查。记成遗留风险，见设计文档第 8.6、11 节。（15:57 那次主人看到过一条测试通知，看完删了，来源没有记下来） | `~/.pi-lead-child/lead-scratch/p0-7-p9-20261104-171257.png`（菜单栏当前 App 是 Bytezard Lead，没有横幅） |
-| osascript 通知在通知中心里的来源 | 实测 5（主人 17:19 截图确认）：通知中心里有这一条，标题 Paimon，正文「实测 5：osascript 通知来源」，图标是脚本编辑器的通用图标，没有单独的 App 名，不显示 Bytezard Lead。这次横幅没有弹出，原因没查（可能是专注模式，或者脚本编辑器的提醒样式）。实测 2 时横幅弹出过 | 主人 17:19 的通知中心截图，在 Lead 会话里，Lead 已转述 |
+| osascript 通知在通知中心里的来源 | 实测 5（主人 17:19 截图确认）：通知中心里有这一条，标题是当时的缺省 Lead 名，正文「实测 5：osascript 通知来源」，图标是脚本编辑器的通用图标，没有单独的 App 名，不显示 Bytezard Lead。这次横幅没有弹出，原因没查（可能是专注模式，或者脚本编辑器的提醒样式）。实测 2 时横幅弹出过 | 主人 17:19 的通知中心截图，在 Lead 会话里，Lead 已转述 |
 | 「已添加后台项目」通知里的名字 | 实测 2–4 没有出现这条通知。实测 5（1b）出现了系统的「App Background Activity」通知，原文「"Bytezard Lead" can run in the background」 | `~/.pi-lead-child/lead-scratch/p0-7-p9-20261104-171257.png`（右上角） |
 | 「登录项与扩展」里的名字 | 改之前：「允许在后台」里显示 **Node.js Foundation**（Running in background），图标是通用占位图；不显示 `lead-agent`，也不显示 Bytezard Lead。改之后（实测 3 的 p5，交付的做法）：设置页显示 **`lead-agent`**（可执行文件名），图标是通用的可执行文件图标；`sfltool dumpbtm` 的 Name 写的是 Bytezard Lead，和设置页不一致。交付的做法 1b（实测 5 的 p9）：列表第一行显示 **Bytezard Lead**，图标带替身箭头，状态 Running，不在「Node.js Foundation」下面 | 改之前、实测 3：截图在 Lead 会话里，Lead 已转述。1b：`~/.pi-lead-child/lead-scratch/p0-7-p9list-cropped.png` |
 | `lead-agent` 的签名 | `Identifier=node`、`TeamIdentifier=HX7739G8FX`（Node 官方签名） | 脚本输出 |
@@ -87,14 +87,14 @@ PLC 执行器的沙箱里做不了这些实测：
 
 - 第一次运行时，macOS 弹出权限卡「"Bytezard Lead" Notifications」。卡上的名字是 Bytezard Lead，图标是缺省的 Electron 图标：打包时没设 App 图标（构建日志写着 `default Electron icon is used`）。主人点了 Allow。
 - 「系统设置 → 通知」里列出了 Bytezard Lead：允许通知已打开，Desktop、Notification Center、Lock Screen 都勾上，样式是 Temporary。
-- probe JSON：`supported=true`，`title=Paimon`，events 是 `called show()`@1ms、`show`@43ms，没有 `failed`。
+- probe JSON：`supported=true`，`title=<缺省 Lead 名>`，events 是 `called show()`@1ms、`show`@43ms，没有 `failed`。
 - 但是桌面上没看到这条通知，通知中心里也没有。推测：这次通知发出时还没授权，Electron 交给了系统，系统没有显示。授权后有没有重跑，还没确认。
 - Electron 的 `show` 事件只说明通知交给了系统，不说明系统显示了它。
 
 实测 2，`probe-login-item.sh install`：
 
 - `plutil` 检查 plist 通过。`lead-agent` 是 `~/.nvm/versions/node/v24.22.1/bin/node` 的副本，签名是 `Identifier=node`、`TeamIdentifier=HX7739G8FX`。
-- osascript 发的通知弹出了：标题 Paimon，正文是探测脚本的测试文字。图标是脚本编辑器那类通用图标，不是 Bytezard Lead。现在 daemon 发的 `pi-lead-child` 通知也是这个图标。
+- osascript 发的通知弹出了：标题是当时的缺省 Lead 名，正文是探测脚本的测试文字。图标是脚本编辑器那类通用图标，不是 Bytezard Lead。现在 daemon 发的 `pi-lead-child` 通知也是这个图标。
 - 没有出现「已添加后台项目」（Background Items Added）通知。
 - 同时出现两条系统提示，都把进程叫作 `node`，不叫 `lead-agent`：
   - 「Privacy & Security: "node" was prevented from modifying apps on your Mac.」

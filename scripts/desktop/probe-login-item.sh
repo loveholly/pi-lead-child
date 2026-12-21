@@ -30,7 +30,7 @@ execFile("osascript", [
   "-e", "on run argv",
   "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
   "-e", "end run",
-  "This is a test notification sent the way the background service sends it.", "Paimon",
+  "This is a test notification sent the way the background service sends it.", "Lead probe",
 ], (error) => { if (error) console.error(`osascript failed: ${error.message}`); else console.log("osascript sent"); });
 setInterval(() => {}, 1 << 30);
 EOF
@@ -63,7 +63,7 @@ EOF
   echo "Now record, with screenshots:"
   echo "  1. the 'Background Items Added' notification and the name it shows;"
   echo "  2. System Settings > General > Login Items & Extensions: the name under 'Allow in the Background';"
-  echo "  3. the test notification titled Paimon, and its source in Notification Center."
+  echo "  3. the test notification titled 'Lead probe', and its source in Notification Center."
   echo "Log: $PROBE_DIR/probe.log"
   echo "Then run: sh scripts/desktop/probe-login-item.sh remove"
 }

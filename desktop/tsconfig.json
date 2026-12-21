@@ -8,6 +8,8 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
+    // lead-name.ts 直接 import protocol 的 lead-profile.ts（工单 #813），protocol 的源码用 .ts 后缀互相 import。
+    "allowImportingTsExtensions": true,
     "types": ["node"]
   },
   "include": ["src"]

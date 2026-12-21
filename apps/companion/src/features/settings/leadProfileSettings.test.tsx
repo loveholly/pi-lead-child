@@ -11,11 +11,12 @@ import { leadNameNow } from '../../state/leadName';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { LeadProfileSection } from './LeadProfileSection';
 import { leadProfileChanges, leadProfileUpdatedLine } from './leadProfileModel';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/settings/profile', Slot: () => null, Stack: () => null }));
 
-const DEFAULT: LeadProfileDto = { name: 'Paimon', persona: '', interactionStyle: '', updatedAt: null, updatedBy: null };
+const DEFAULT: LeadProfileDto = { name: DEFAULT_LEAD_NAME, persona: '', interactionStyle: '', updatedAt: null, updatedBy: null };
 
 function profileRuntime(initial: LeadProfileDto, update: (request: Record<string, string>) => LeadProfileDto) {
   const fake = {
@@ -50,7 +51,7 @@ describe('the identity and style section', () => {
       ...DEFAULT, ...request, updatedAt: '2026-10-22T07:00:00.000Z', updatedBy: 'user',
     }));
     renderWithRuntime(<><LeadProfileSection /><NameProbe /></>, runtime);
-    expect(screen.getByTestId('name-probe').textContent).toBe('Paimon');
+    expect(screen.getByTestId('name-probe').textContent).toBe(DEFAULT_LEAD_NAME);
     // 没有改动时不能保存。
     expect(screen.getByTestId('lead-profile-save').getAttribute('aria-disabled')).toBe('true');
 
@@ -82,6 +83,6 @@ describe('the identity and style section', () => {
     expect(leadProfileUpdatedLine({ ...DEFAULT, name: 'Jarvis', updatedAt: '2026-10-22T08:30:00.000Z', updatedBy: 'lead' }, now, 'en'))
       .toMatch(/^Last changed: .*\d\d:\d\d, by Jarvis at your request in the conversation\.$/);
     expect(leadProfileUpdatedLine(DEFAULT, now, 'en')).toBeNull();
-    expect(leadProfileChanges({ name: 'Paimon ', persona: '', interactionStyle: '' }, DEFAULT)).toBeNull();
+    expect(leadProfileChanges({ name: `${DEFAULT_LEAD_NAME} `, persona: '', interactionStyle: '' }, DEFAULT)).toBeNull();
   });
 });

@@ -8,6 +8,7 @@ import WebSocket from "ws";
 import { addInbox, createItem, createPairing, openDb, redeemPairing, type Db } from "@pi-lead-child/store";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { startDaemon } from "../src/server.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let dir: string;
 let dbPath: string;
@@ -118,7 +119,7 @@ describe("Lead model health", () => {
     newBlocker();
     await vi.waitFor(async () => expect((await overview()).lead?.state).toBe("degraded"));
     const degraded = (await overview()).lead!;
-    expect(degraded.reason).toBe("The model service of Paimon is not available now");
+    expect(degraded.reason).toBe(`The model service of ${DEFAULT_LEAD_NAME} is not available now`);
     expect(degraded.reason).not.toMatch(/503|\{/);
     expect(degraded.detail).toContain("upstream connect error");
     expect(degraded.failures).toBe(1);

@@ -11,7 +11,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { CHANNEL_HANDBOOK_DEFAULTS, MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, CHANNEL_HANDBOOK_DEFAULTS, MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import { getChannelCard, listEvents, openDb, type Db } from "@pi-lead-child/store";
 import { AUTHORITY_REFUSAL_TEXT, ChannelHub, ChannelRegistry, createSlackChannelAdapter, runUiAction, type ChannelHubOptions } from "../src/index.js";
 import { agentTaskResult, cardIdOf, FakeAgentTaskDispatcher, FakeSlack, scriptedSmartModel, type ScriptedSmartModel } from "../testing/index.js";
@@ -290,7 +290,7 @@ describe("Lead refuses with the fixed words (reply_to_source, refusal)", () => {
     await channels.idle();
     expect(sent).toMatchObject({ outcome: "auto_sent", card: { id: asked.cardId, state: "auto_replied" } });
     expect(slack.sent("D0LILEI").map((message) => message.text))
-      .toEqual([`:robot_face: Paimon (Assistant) · auto-reply for 我\n${AUTHORITY_REFUSAL_TEXT}`]);
+      .toEqual([`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我\n${AUTHORITY_REFUSAL_TEXT}`]);
     const card = getChannelCard(db, asked.cardId)!;
     expect(card).toMatchObject({ state: "auto_replied", sent: { key: `refuse:card:${asked.cardId}:seq:${asked.seq}`, by: "auto" } });
     expect(Date.parse(card.revokeUntil!) - Date.parse(card.sent!.at)).toBeGreaterThanOrEqual(10 * 60_000 - 1_000);

@@ -2,7 +2,7 @@
 // 设置 → Lead → 身份与风格 →「Lead 忙时你发的消息」（主题 11.19，用户 2026-11-09）：排队（缺省）和插话二选一，
 // 是一组单选（用户 2026-11-09：「把 tab 换成 radio 吧」），每个选项里一句说明，说明里的名字是 Lead 的名字。点了马上保存（操作层的 busy_placement.set）；没保存成功时写原因，选中项退回。
 // 旧 daemon 不支持时不给选。契约在 packages/protocol/src/busy-placement.ts；客户端方法是假的。
-import { CHAT_PLACEMENT_PREFERENCE_CAPABILITY, type BusyPlacementDto } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, CHAT_PLACEMENT_PREFERENCE_CAPABILITY, type BusyPlacementDto } from '@pi-lead-child/protocol';
 import { act, fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -53,13 +53,13 @@ describe('the busy placement card', () => {
     expect(screen.getByTestId('busy-placement-section')).toBeTruthy();
     const group = screen.getByTestId('busy-placement');
     expect(group.getAttribute('role')).toBe('radiogroup');
-    expect(group.getAttribute('aria-label')).toBe('Messages you send while Paimon is busy');
+    expect(group.getAttribute('aria-label')).toBe(`Messages you send while ${DEFAULT_LEAD_NAME} is busy`);
     expect(screen.getByTestId('busy-placement-followUp').getAttribute('role')).toBe('radio');
     expect(screen.getByTestId('busy-placement-steer').getAttribute('role')).toBe('radio');
     expect(screen.getByTestId('busy-placement-followUp').textContent)
-      .toBe('QueuePaimon gets the message after it finishes this turn. To send it in now, click Steer on it in the queue bar above the message box.');
+      .toBe(`Queue${DEFAULT_LEAD_NAME} gets the message after it finishes this turn. To send it in now, click Steer on it in the queue bar above the message box.`);
     expect(screen.getByTestId('busy-placement-steer').textContent)
-      .toBe('SteerThe message goes into the turn that Paimon is working on now.');
+      .toBe(`SteerThe message goes into the turn that ${DEFAULT_LEAD_NAME} is working on now.`);
     expect(selected('followUp')).toBe('true');
     expect(selected('steer')).toBe('false');
   });

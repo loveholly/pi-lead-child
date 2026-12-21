@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // 会话顶栏的 Lead 状态点说真话：在线、降级（模型连不上，系统会自己重试，下一次几点）、离线。
 // 实例上每次 Lead 调模型都是 503，顶栏却一直亮着绿点：它只看 WebSocket 连没连上。
-import { PROTOCOL_VERSION, type GatewayEvent, type LeadStatus, type Overview } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, PROTOCOL_VERSION, type GatewayEvent, type LeadStatus, type Overview } from '@pi-lead-child/protocol';
 import { act, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -69,7 +69,7 @@ function render(runtime: ReturnType<typeof runtimeWith>) {
 describe('the Lead status in the conversation header', () => {
   it('is online only when the connection is up and Lead model calls succeed', () => {
     render(runtimeWith(online));
-    expect(dotLabel()).toBe('Paimon is online');
+    expect(dotLabel()).toBe(`${DEFAULT_LEAD_NAME} is online`);
     expect(screen.queryByText(/Tries again at/)).toBeNull();
   });
 
@@ -79,7 +79,7 @@ describe('the Lead status in the conversation header', () => {
     try {
       vi.setSystemTime(new Date('2026-10-14T12:30:00.000Z'));
       render(runtimeWith(degraded));
-      expect(dotLabel()).toBe('Paimon is degraded: Lead 的模型服务暂时连不上');
+      expect(dotLabel()).toBe(`${DEFAULT_LEAD_NAME} is degraded: Lead 的模型服务暂时连不上`);
       expect(screen.getByText(`Model not available · Tries again at ${formatConversationTime(degraded.nextAttemptAt!, undefined, 'en')}`)).toBeTruthy();
       expect(screen.queryByText(/503|upstream/)).toBeNull();
     } finally {
@@ -97,7 +97,7 @@ describe('the Lead status in the conversation header', () => {
         applyControlPlaneMutation(runtime.control, 'lead-session', mutation);
       }
     });
-    expect(dotLabel()).toBe('Paimon is degraded: Lead 的模型服务暂时连不上');
+    expect(dotLabel()).toBe(`${DEFAULT_LEAD_NAME} is degraded: Lead 的模型服务暂时连不上`);
   });
 
   it('does not promise an automatic retry for the proxy\'s 503 auth_unavailable around an upstream 401', () => {
@@ -126,7 +126,7 @@ describe('the Lead status in the conversation header', () => {
       detail: '500 Internal Server Error: {"error":"dial tcp: lookup api.anthropic.com: no such host"}',
     }));
     expect(screen.getByText('Offline: no network. It continues when the network comes back.')).toBeTruthy();
-    expect(dotLabel()).toBe('Paimon is offline: no network');
+    expect(dotLabel()).toBe(`${DEFAULT_LEAD_NAME} is offline: no network`);
     expect(screen.queryByText(/Tries again at|[Mm]odel/)).toBeNull();
   });
 
@@ -163,13 +163,13 @@ describe('the Lead status in the conversation header', () => {
 
   it('shows the last quiet patrol in the header instead of a message in the conversation', () => {
     render(runtimeWith({ ...online, lastPatrolAt: '2026-10-14T11:05:00.000Z' }));
-    expect(dotLabel()).toBe('Paimon is online');
+    expect(dotLabel()).toBe(`${DEFAULT_LEAD_NAME} is online`);
     expect(screen.getByText(`Last check ${formatConversationTime('2026-10-14T11:05:00.000Z', undefined, 'en')}`)).toBeTruthy();
   });
 
   it('is offline when the daemon connection is down, whatever the last health was', () => {
     render(runtimeWith(online, 'reconnecting'));
-    expect(dotLabel()).toBe('Paimon is offline');
+    expect(dotLabel()).toBe(`${DEFAULT_LEAD_NAME} is offline`);
     expect(screen.getByText('Offline · Reconnecting')).toBeTruthy();
   });
 });

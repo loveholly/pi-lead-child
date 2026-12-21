@@ -1,8 +1,8 @@
 // 出站的披露署名（代查与按信心代回 spec D8，硬性规则）。署名由 hub 加，适配器不负责；只有 hub 能调出站。
-// 署名是消息开头的一行，写明这条消息是助手发的（用户 2026-10-21：英文写，排成小号灰字）。下面的例子用缺省的助手名 Paimon：
-//   - 代查开始时的一句「正在处理」：「Paimon (Assistant) is checking…」，动作词由请求 A 从 HANDLING_VERBS 里选；
-//   - 自动发出的回复（子 agent 工单的结果、Lead 写的回复、收尾的一句、授权表代你拒绝的话）：「Paimon (Assistant) · auto-reply for <主人名>」；
-//   - 用户点「直接回复」发出的助手草稿（工单的草稿、Lead 改过的草稿）：「Paimon (Assistant) · confirmed by <主人名>」；
+// 署名是消息开头的一行，写明这条消息是助手发的（用户 2026-10-21：英文写，排成小号灰字）。下面的例子里 <Lead 名> 是助手名（缺省是 protocol 的 DEFAULT_LEAD_NAME）：
+//   - 代查开始时的一句「正在处理」：「<Lead 名> (Assistant) is checking…」，动作词由请求 A 从 HANDLING_VERBS 里选；
+//   - 自动发出的回复（子 agent 工单的结果、Lead 写的回复、收尾的一句、授权表代你拒绝的话）：「<Lead 名> (Assistant) · auto-reply for <主人名>」；
+//   - 用户点「直接回复」发出的助手草稿（工单的草稿、Lead 改过的草稿）：「<Lead 名> (Assistant) · confirmed by <主人名>」；
 //   - 用户点「改一下再发」发出的文字：是用户自己的话，不加署名。
 //   PR 上的 review 由子 agent 在工具的规矩里发（落地计划 D1），通道不再往 PR 上发东西。
 // 不加 🤖（用户 2026-10-21）：「(Assistant)」已经写明是助手，来源可以在名字前面加自己的标记（见下）。

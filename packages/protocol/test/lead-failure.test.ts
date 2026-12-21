@@ -5,6 +5,7 @@ import {
   classifyLeadModelError, isLeadAccountFailure, isLeadRouteBlock, isLeadTransportFailure, LEAD_RESTART_INTERRUPTED_ERROR, leadModelFailureNeedsUser,
   leadModelFailureReason, leadModelRetryClass, leadModelRetryInTurn, leadOutageCause, leadTurnFailureSentence, leadTurnWaitingSentence, markUpstreamFailure,
 } from "../src/index.ts";
+import { DEFAULT_LEAD_NAME } from "../src/lead-profile.ts";
 
 // 代理返回 503 auth_unavailable，里面包着上游的 403 forbidden "Request not allowed"。
 // 2026-11-06 查清：这是 Anthropic 按来源地区拒绝请求（休眠中短暂唤醒时流量没有走 VPN），不是账号的问题。
@@ -25,7 +26,7 @@ describe("classifyLeadModelError", () => {
       .toBe("auth");
     // 没有认证字样的 503 仍然是连不上，系统会自己再试。
     expect(classifyLeadModelError("503 Service Unavailable: upstream connect error")).toBe("unavailable");
-    expect(leadModelFailureReason("unavailable")).toBe("Paimon 的模型服务暂时连不上");
+    expect(leadModelFailureReason("unavailable")).toBe(`${DEFAULT_LEAD_NAME} 的模型服务暂时连不上`);
   });
 
   // 发布评审（Lead 信任修复留下的一项）：代理在所有账号都在冷却、或者上游暂时 5xx 时也回 503 auth_unavailable。
@@ -100,17 +101,17 @@ describe("leadTurnFailureSentence", () => {
   it("does not ask to retry, or promise a retry, when the model account needs checking", () => {
     for (const raw of [UPSTREAM_401, "401 Unauthorized", "Lead 模型连接认证失败，请重试。"]) {
       const user = leadTurnFailureSentence(raw, { system: false })!;
-      expect(user).toBe("Paimon 的模型账号认证失败，这条消息没有得到回答；请先检查 Paimon 的模型账号，再发一次。");
+      expect(user).toBe(`${DEFAULT_LEAD_NAME} 的模型账号认证失败，这条消息没有得到回答；请先检查 ${DEFAULT_LEAD_NAME} 的模型账号，再发一次。`);
       const system = leadTurnFailureSentence(raw, { system: true })!;
-      expect(system).toBe("Paimon 的模型账号认证失败；系统没法自己恢复，请检查 Paimon 的模型账号。");
+      expect(system).toBe(`${DEFAULT_LEAD_NAME} 的模型账号认证失败；系统没法自己恢复，请检查 ${DEFAULT_LEAD_NAME} 的模型账号。`);
     }
   });
 
   it("says a retry happens only where the system really retries", () => {
     const raw = "503 Service Unavailable: upstream connect error";
-    expect(leadTurnFailureSentence(raw, { system: true })).toBe("Paimon 的模型服务暂时连不上；系统会自动再试，你不需要操作。");
+    expect(leadTurnFailureSentence(raw, { system: true })).toBe(`${DEFAULT_LEAD_NAME} 的模型服务暂时连不上；系统会自动再试，你不需要操作。`);
     expect(leadTurnFailureSentence(raw, { system: false }))
-      .toBe("Paimon 的模型服务暂时连不上，这条消息没有得到回答；系统不会自动重发，你可以再发一次。");
+      .toBe(`${DEFAULT_LEAD_NAME} 的模型服务暂时连不上，这条消息没有得到回答；系统不会自动重发，你可以再发一次。`);
     expect(leadTurnFailureSentence("the model refused the tool schema", { system: false })).toBeNull();
   });
 });
@@ -137,7 +138,7 @@ describe("network failures", () => {
 
   it("are said as an outage the system resumes from", () => {
     const raw = "getaddrinfo ENOTFOUND api.anthropic.com";
-    expect(leadTurnFailureSentence(raw, { system: true })).toBe("网络不可用，Paimon 这次没能调用模型；网络恢复后系统会继续，你不需要操作。");
+    expect(leadTurnFailureSentence(raw, { system: true })).toBe(`网络不可用，${DEFAULT_LEAD_NAME} 这次没能调用模型；网络恢复后系统会继续，你不需要操作。`);
     expect(leadTurnFailureSentence(raw, { system: false })).toBe("网络不可用，这条消息没有得到回答；你可以再发一次。");
   });
 });
@@ -153,7 +154,7 @@ describe("a blocked network route (403 Request not allowed)", () => {
     }
     expect(leadModelFailureNeedsUser(classifyLeadModelError(LIVE_ROUTE_BLOCK))).toBe(false);
     expect(leadTurnFailureSentence(LIVE_ROUTE_BLOCK, { system: true }))
-      .toBe("网络不可用，Paimon 这次没能调用模型；网络恢复后系统会继续，你不需要操作。");
+      .toBe(`网络不可用，${DEFAULT_LEAD_NAME} 这次没能调用模型；网络恢复后系统会继续，你不需要操作。`);
     expect(isLeadRouteBlock(UPSTREAM_401)).toBe(false);
     expect(isLeadRouteBlock("getaddrinfo ENOTFOUND api.anthropic.com")).toBe(false);
   });
@@ -186,11 +187,11 @@ describe("refused and reset connections", () => {
 // 被 daemon 重启打断的一轮（2026-10-16 提醒 #83）：不是模型的问题，不叫人重发。
 describe("a Lead turn interrupted by a daemon restart", () => {
   it("says the restart interrupted it, never that Lead gave no answer", () => {
-    expect(leadTurnWaitingSentence(LEAD_RESTART_INTERRUPTED_ERROR, "model")).toBe("Paimon 正在重启，这条消息还没有得到回答。重启后会自动再答一次。");
+    expect(leadTurnWaitingSentence(LEAD_RESTART_INTERRUPTED_ERROR, "model")).toBe(`${DEFAULT_LEAD_NAME} 正在重启，这条消息还没有得到回答。重启后会自动再答一次。`);
     expect(leadTurnFailureSentence(LEAD_RESTART_INTERRUPTED_ERROR, { system: false }))
-      .toBe("Paimon 的回复被重启打断；已经做完的事不会重做，重启后 Paimon 会接着回复你。");
+      .toBe(`${DEFAULT_LEAD_NAME} 的回复被重启打断；已经做完的事不会重做，重启后 ${DEFAULT_LEAD_NAME} 会接着回复你。`);
     expect(leadTurnFailureSentence(LEAD_RESTART_INTERRUPTED_ERROR, { system: true }))
-      .toBe("Paimon 的这一轮被重启打断；重启后系统会继续，你不需要操作。");
+      .toBe(`${DEFAULT_LEAD_NAME} 的这一轮被重启打断；重启后系统会继续，你不需要操作。`);
   });
 });
 
@@ -210,11 +211,11 @@ describe("a failure that never reached the model service", () => {
 // 界面语言是英文时（2026-11-01）：同样的分类，英文的说法。
 describe("the failure sentences in English", () => {
   it("writes the reason, the turn failure and the waiting sentence in English", () => {
-    expect(leadModelFailureReason("unavailable", "Paimon", "en")).toBe("The model service of Paimon is not available now");
-    expect(leadTurnFailureSentence("401 Unauthorized", { system: true, name: "Paimon", locale: "en" }))
-      .toBe("The model account of Paimon failed authentication. The system cannot recover by itself. Check the model account of Paimon.");
-    expect(leadTurnWaitingSentence(LEAD_RESTART_INTERRUPTED_ERROR, "model", "Paimon", "en"))
-      .toBe("Paimon is restarting. This message has no answer yet. It gets an answer automatically after the restart.");
+    expect(leadModelFailureReason("unavailable", DEFAULT_LEAD_NAME, "en")).toBe(`The model service of ${DEFAULT_LEAD_NAME} is not available now`);
+    expect(leadTurnFailureSentence("401 Unauthorized", { system: true, name: DEFAULT_LEAD_NAME, locale: "en" }))
+      .toBe(`The model account of ${DEFAULT_LEAD_NAME} failed authentication. The system cannot recover by itself. Check the model account of ${DEFAULT_LEAD_NAME}.`);
+    expect(leadTurnWaitingSentence(LEAD_RESTART_INTERRUPTED_ERROR, "model", DEFAULT_LEAD_NAME, "en"))
+      .toBe(`${DEFAULT_LEAD_NAME} is restarting. This message has no answer yet. It gets an answer automatically after the restart.`);
   });
 });
 

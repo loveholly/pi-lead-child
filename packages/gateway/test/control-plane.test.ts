@@ -5,7 +5,7 @@ import { appendBody, createItem, markLightTask, setItemTime, transition } from "
 import { createRun, markRunStopped, updateRun } from "@pi-lead-child/store";
 import { addActivity } from "@pi-lead-child/store";
 import { addInbox, addLeadFollowUp, escalateLeadBacklog, listLeadBacklog, raiseBlocker } from "@pi-lead-child/store";
-import { KernelRuntimeEventSchema, ticketNeedsUser, type StandingOrderCondition } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, KernelRuntimeEventSchema, ticketNeedsUser, type StandingOrderCondition } from "@pi-lead-child/protocol";
 import { Value } from "typebox/value";
 import { createApproval } from "@pi-lead-child/store";
 import { claimTriggerOccurrence, completeTriggerFire, createCronTrigger, getTrigger } from "@pi-lead-child/store";
@@ -1273,7 +1273,7 @@ describe("the inbox view", () => {
 
     expect(view.tickets).toEqual(expect.arrayContaining([
       { ticketId: blocked, reason: "Run #54 交付的成果格式不合法", since: "2026-08-25T08:01:12.000Z" },
-      expect.objectContaining({ ticketId: draft, reason: "Paimon created this draft. It starts after you confirm it" }),
+      expect.objectContaining({ ticketId: draft, reason: `${DEFAULT_LEAD_NAME} created this draft. It starts after you confirm it` }),
       expect.objectContaining({ ticketId: approval, reason: "Waiting for your approval: 删除 /tmp/plc-demo" }),
     ]));
     expect(view.tickets.map((fact) => fact.ticketId).sort((a, b) => a - b)).toEqual([blocked, draft, approval].sort((a, b) => a - b));

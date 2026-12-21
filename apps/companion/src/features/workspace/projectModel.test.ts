@@ -3,6 +3,7 @@ import type { ProjectOverview } from '@pi-lead-child/protocol';
 import { describe, expect, it } from 'vitest';
 
 import { buildProjectCards } from './projectModel';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 const now = new Date('2026-10-15T07:46:00.000Z');
 
@@ -45,7 +46,7 @@ describe('buildProjectCards', () => {
     expect(card.legend).toEqual([
       { key: 'user', label: 'Waiting for you', count: 4 },
       { key: 'running', label: 'Running', count: 1 },
-      { key: 'lead', label: 'Paimon', count: 5 },
+      { key: 'lead', label: DEFAULT_LEAD_NAME, count: 5 },
       { key: 'ended', label: 'Ended', count: 8 },
     ]);
     expect(card.leadLine).toEqual({ text: '卡在 #72 的 review 投影；#66 正在重新核查。', when: 'Updated 15:43' });

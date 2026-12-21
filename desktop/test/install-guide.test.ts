@@ -28,7 +28,7 @@ describe("install guide messages", () => {
   it("name only Bytezard Lead, never an internal code name", () => {
     for (const locale of ["en", "zh"] as const) {
       for (const [key, text] of Object.entries(flatten(installGuideMessages(locale)))) {
-        expect(text, `${locale} ${key}`).not.toMatch(/Fairy|Paimon|pi-lead-child|plc|Electron|launchd|daemon|Intel|x64/i);
+        expect(text, `${locale} ${key}`).not.toMatch(/Fairy|Juniper|pi-lead-child|plc|Electron|launchd|daemon|Intel|x64/i);
       }
     }
   });

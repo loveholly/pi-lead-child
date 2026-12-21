@@ -29,10 +29,10 @@ describe('appearance form', () => {
   });
 
   it('says who changed it last', () => {
-    expect(appearanceUpdatedLine(DEFAULT_DESIGN_PREFERENCES, 'Paimon', new Date(), 'en')).toBeNull();
+    expect(appearanceUpdatedLine(DEFAULT_DESIGN_PREFERENCES, 'Juniper', new Date(), 'en')).toBeNull();
     const changed = { ...DEFAULT_DESIGN_PREFERENCES, updatedAt: '2026-10-22T07:00:00.000Z', updatedBy: 'lead' as const };
     const now = new Date('2026-10-22T09:00:00.000Z');
-    expect(appearanceUpdatedLine(changed, 'Paimon', now, 'zh')).toContain('Paimon 在对话里按你的要求改的');
-    expect(appearanceUpdatedLine(changed, 'Paimon', now, 'en')).toMatch(/^Last changed: Today \d\d:\d\d, by Paimon at your request in the conversation\.$/u);
+    expect(appearanceUpdatedLine(changed, 'Juniper', now, 'zh')).toContain('Juniper 在对话里按你的要求改的');
+    expect(appearanceUpdatedLine(changed, 'Juniper', now, 'en')).toMatch(/^Last changed: Today \d\d:\d\d, by Juniper at your request in the conversation\.$/u);
   });
 });

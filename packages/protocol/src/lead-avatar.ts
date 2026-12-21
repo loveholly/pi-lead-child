@@ -126,7 +126,7 @@ export type LeadAvatarSlackEmojiRequest = Static<typeof LeadAvatarSlackEmojiRequ
 //   not_found：工作区的自定义 emoji 里没有它（可能是 Slack 自带的 emoji，也可能写错了）。
 //   invalid：不合短代码的写法，发出去的署名不加它。
 //   unavailable：查不了（Slack 没连上，或者 Slack 应用没有 emoji:read 权限），reason 说明为什么。
-// byline 是署名的文字部分（不带 emoji），和真的发出去的一样，例如「Paimon (Assistant) · auto-reply for Leo」。
+// byline 是署名的文字部分（不带 emoji），和真的发出去的一样，例如「Juniper (Assistant) · auto-reply for Leo」。
 export const SlackEmojiPreviewStatusSchema = Type.Union([
   Type.Literal("none"), Type.Literal("custom"), Type.Literal("not_found"), Type.Literal("invalid"), Type.Literal("unavailable"),
 ]);

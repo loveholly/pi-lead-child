@@ -11,6 +11,7 @@ import { createPairing, listEvents, openDb, redeemPairing, type Db } from "@pi-l
 import { createLeadToolset, type LeadDeps } from "@pi-lead-child/lead";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { startDaemon } from "../src/server.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let dir: string;
 let dbPath: string;
@@ -224,7 +225,7 @@ describe("a Lead turn that hits a rate limit", () => {
     await vi.waitFor(() => expect(turnState(turnId).state).toBe("failed"));
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(lead.switches).toEqual(["p/b"]);
-    expect((await overview()).lead).toMatchObject({ state: "degraded", reason: "The model service of Paimon is busy" });
+    expect((await overview()).lead).toMatchObject({ state: "degraded", reason: `The model service of ${DEFAULT_LEAD_NAME} is busy` });
     expect(logs.some((line) => line.includes("every Lead model failed"))).toBe(true);
   });
 });
@@ -247,7 +248,7 @@ describe("a Lead turn that fails for a reason other than a rate limit", () => {
     // Lead 只回 NO_REPLY：切换不允许静默，系统直接在会话里说。
     await vi.waitFor(() => expect(db.prepare(
       "SELECT assistant_text FROM channel_turns WHERE origin_kind = 'system:fallback-notice'",
-    ).all()).toEqual([{ assistant_text: expect.stringContaining("The model of Paimon changed from vibeproxy/gemini to vibeproxy/claude-sonnet") }]));
+    ).all()).toEqual([{ assistant_text: expect.stringContaining(`The model of ${DEFAULT_LEAD_NAME} changed from vibeproxy/gemini to vibeproxy/claude-sonnet`) }]));
   });
 
   // 审查：fetch failed、超时、连接断开以前直接算模型服务不可用，一次抖动就换模型。现在先探网络：断网时不换。

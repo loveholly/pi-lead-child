@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { join } from "node:path";
 import { Value } from "typebox/value";
 import {
+  DEFAULT_LEAD_NAME,
   gatewayEventOptIn, LEAD_ACTIVITY_OPT_IN, LEAD_ACTIVITY_RESOURCE, LeadActivityItemSchema, LeadActivityViewSchema,
   type EventEnvelope, type LeadActivityCard,
 } from "@pi-lead-child/protocol";
@@ -91,7 +92,7 @@ describe("what goes into Lead activity", () => {
     expect(result.outcome).toBe("applied");
     const card = cardOf(buildLeadActivityView(db), "standing_order:inbox.no_wake");
     expect(card.kind).toBe("standing_order");
-    expect(card.summary).toMatch(/^常设指令「不叫醒 Lead 的事进摘要」修改 v1→v2（Paimon 改得更保守，直接生效）。原因：这些进展用户想马上知道。/u);
+    expect(card.summary).toMatch(new RegExp(String.raw`^常设指令「不叫醒 Lead 的事进摘要」修改 v1→v2（${DEFAULT_LEAD_NAME} 改得更保守，直接生效）。原因：这些进展用户想马上知道。`, "u"));
     // 10 的说明里重复的开头（「修改常设指令 inbox.no_wake「…」」）去掉了。
     expect(card.summary).not.toContain("修改常设指令 inbox.no_wake");
     expect(card.basis).toEqual([{ kind: "rule", name: "standing_order_change_reported" }]);

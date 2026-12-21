@@ -222,7 +222,7 @@ describe("decoding an upload request", () => {
 });
 
 describe("the Slack emoji preview", () => {
-  const byline = () => "Paimon (Assistant) · auto-reply for 用户";
+  const byline = () => "Juniper (Assistant) · auto-reply for 用户";
 
   it("says none for an empty code and invalid for a malformed one, without asking Slack", async () => {
     let asked = 0;

@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { Value } from "typebox/value";
 import {
+  DEFAULT_LEAD_NAME,
   HelloV2Schema, HttpErrorResponseSchema, LEAD_AVATAR_CAPABILITY, LEAD_AVATAR_UPLOAD_MAX_BODY_BYTES, LeadAvatarImageSchema,
   LeadAvatarResponseSchema, SlackEmojiPreviewSchema, type SlackEmojiPreview,
 } from "@pi-lead-child/protocol";
@@ -192,7 +193,7 @@ describe("the Lead avatar routes", () => {
     const asked: string[] = [];
     const preview: SlackEmojiPreview = {
       code: ":robot_face:", status: "custom", imageUrl: "https://emoji.slack-edge.com/T0/robot_face/1.gif", reason: null,
-      byline: "Paimon (Assistant) · auto-reply for Leo",
+      byline: `${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for Leo`,
     };
     const withDaemon = await start({ previewSlackEmoji: async (code) => { asked.push(code); return preview; } });
     try {
@@ -208,7 +209,7 @@ describe("the Lead avatar routes", () => {
     try {
       const unavailable = await alone.call(token, "GET", "/v1/lead/avatar/slack-emoji/preview?code=tada");
       expect(Value.Check(SlackEmojiPreviewSchema, unavailable.body)).toBe(true);
-      expect(unavailable.body).toMatchObject({ code: ":tada:", status: "unavailable", byline: "Paimon (Assistant) · auto-reply for 用户" });
+      expect(unavailable.body).toMatchObject({ code: ":tada:", status: "unavailable", byline: `${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 用户` });
       expect((await alone.call(token, "GET", "/v1/lead/avatar/slack-emoji/preview?code=")).body.status).toBe("none");
       expect((await alone.call(token, "GET", "/v1/lead/avatar/slack-emoji/preview?code=Bad%20Code")).body.status).toBe("invalid");
     } finally {

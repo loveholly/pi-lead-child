@@ -1,5 +1,5 @@
 // 失败的白话说法：每个分支一句话，说清发生了什么、系统在做什么、你能做什么。
-import { LEAD_RESTART_INTERRUPTED_ERROR, type ConversationToolCall, type KernelCheckpoint } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, LEAD_RESTART_INTERRUPTED_ERROR, type ConversationToolCall, type KernelCheckpoint } from '@pi-lead-child/protocol';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -70,9 +70,9 @@ describe('presentRunFailureCheckpoint', () => {
     const presented = presentRunFailureCheckpoint(runFailure({}, {
       'Failure category': 'unknown', 'Failure scope': 'unknown', Needs: 'none',
     }), { lead })!;
-    expect(presented).toMatchObject({ label: '等 Paimon 恢复', needsUser: true });
+    expect(presented).toMatchObject({ label: `等 ${DEFAULT_LEAD_NAME} 恢复`, needsUser: true });
     expect(presented.headline)
-      .toBe('工单 #51 的 Codex 运行出错，Paimon 现在连不上模型，恢复后会判断能不能安全重试；着急的话可以打开工单自己处理。');
+      .toBe(`工单 #51 的 Codex 运行出错，${DEFAULT_LEAD_NAME} 现在连不上模型，恢复后会判断能不能安全重试；着急的话可以打开工单自己处理。`);
   });
 
   it('tells a settled failure as history, whatever Lead\'s health is now', () => {
@@ -93,8 +93,8 @@ describe('presentRunFailureCheckpoint', () => {
     const presented = presentRunFailureCheckpoint(runFailure({}, {
       'Failure category': 'runtime_configuration', 'Failure scope': 'runtime', Needs: 'config',
     }), { leadHandling: true })!;
-    expect(presented).toMatchObject({ label: 'Paimon 处理中', tone: 'warning', needsUser: false });
-    expect(presented.headline).toBe('工单 #51 的 Codex 配置有误，Paimon 正在处理；需要你时它会告诉你。');
+    expect(presented).toMatchObject({ label: `${DEFAULT_LEAD_NAME} 处理中`, tone: 'warning', needsUser: false });
+    expect(presented.headline).toBe(`工单 #51 的 Codex 配置有误，${DEFAULT_LEAD_NAME} 正在处理；需要你时它会告诉你。`);
   });
 
   it('asks the user once the ticket says Lead could not handle it', () => {
@@ -102,7 +102,7 @@ describe('presentRunFailureCheckpoint', () => {
       'Failure category': 'unknown', 'Failure scope': 'unknown', Needs: 'none',
     }), { escalated: true })!;
     expect(presented).toMatchObject({ label: '需要你处理', tone: 'danger', needsUser: true });
-    expect(presented.headline).toBe('工单 #51 的 Codex 运行出错，Paimon 没能处理它；需要你看一下。');
+    expect(presented.headline).toBe(`工单 #51 的 Codex 运行出错，${DEFAULT_LEAD_NAME} 没能处理它；需要你看一下。`);
   });
 
   it('leaves other checkpoints alone', () => {
@@ -118,11 +118,11 @@ describe('presentTurnFailure', () => {
   it('picks the pattern and the one-line words for each kind of failure', () => {
     const empty = presentTurnFailure({ ...base, failure: { kind: 'turn-error', code: null, message: 'Lead 未生成回复，请重试。' } });
     expect(empty).toMatchObject({ form: 'absence', label: '没有回答', quote: '在吗', summary: null });
-    expect(empty.facts).toEqual([{ key: 'reason', label: '原因', value: 'Paimon 这次没有给出回答' }]);
+    expect(empty.facts).toEqual([{ key: 'reason', label: '原因', value: `${DEFAULT_LEAD_NAME} 这次没有给出回答` }]);
 
     // 认证失败直接重发也一样失败：一行里先说要检查什么。
     const auth = presentTurnFailure({ ...base, failure: { kind: 'turn-error', code: null, message: '401 Unauthorized' } });
-    expect(auth).toMatchObject({ form: 'absence', summary: '请先检查 Paimon 的模型账号，再重发' });
+    expect(auth).toMatchObject({ form: 'absence', summary: `请先检查 ${DEFAULT_LEAD_NAME} 的模型账号，再重发` });
 
     const restart = presentTurnFailure({ ...base, failure: { kind: 'turn-error', code: null, message: LEAD_RESTART_INTERRUPTED_ERROR } });
     expect(restart).toMatchObject({ form: 'tail', label: '重启打断，会接着回复', actions: [] });
@@ -137,9 +137,9 @@ describe('presentTurnFailure', () => {
 
   it('explains an empty reply and an auth failure on a user turn', () => {
     expect(presentTurnFailure({ ...base, failure: { kind: 'turn-error', code: null, message: 'Lead 未生成回复，请重试。' } }).headline)
-      .toBe('Paimon 这次没有给出回答；你可以点「重发」再问一次。');
+      .toBe(`${DEFAULT_LEAD_NAME} 这次没有给出回答；你可以点「重发」再问一次。`);
     expect(presentTurnFailure({ ...base, failure: { kind: 'turn-error', code: null, message: '401 Unauthorized' } }).headline)
-      .toBe('Paimon 的模型账号认证失败，这条消息没有得到回答；请先检查 Paimon 的模型账号，再点「重发」。');
+      .toBe(`${DEFAULT_LEAD_NAME} 的模型账号认证失败，这条消息没有得到回答；请先检查 ${DEFAULT_LEAD_NAME} 的模型账号，再点「重发」。`);
   });
 
   it('says the model is back when a past heartbeat failure is shown after recovery', () => {
@@ -147,7 +147,7 @@ describe('presentTurnFailure', () => {
       ...base, originKind: 'system:heartbeat', userText: null,
       failure: { kind: 'turn-error', code: null, message: '503: service unavailable' },
     });
-    expect(presented.headline).toBe('Paimon 的模型服务暂时连不上，这次心跳巡检没有完成；模型现在已经恢复，你不需要操作。');
+    expect(presented.headline).toBe(`${DEFAULT_LEAD_NAME} 的模型服务暂时连不上，这次心跳巡检没有完成；模型现在已经恢复，你不需要操作。`);
     expect(presented.actions).toEqual([]);
   });
 
@@ -156,7 +156,7 @@ describe('presentTurnFailure', () => {
       ...base, originKind: 'system:digest', userText: null,
       failure: { kind: 'turn-error', code: null, message: '503: service unavailable' },
     });
-    expect(presented.headline).toBe('Paimon 的模型服务暂时连不上，这一批摘要没有处理完；模型现在已经恢复，你不需要操作。');
+    expect(presented.headline).toBe(`${DEFAULT_LEAD_NAME} 的模型服务暂时连不上，这一批摘要没有处理完；模型现在已经恢复，你不需要操作。`);
     expect(presented.actions).toEqual([]);
   });
 
@@ -183,7 +183,7 @@ describe('a failed turn whose tools already did something', () => {
 
   it('names the reminder it created and offers no resend after a restart interrupted it', () => {
     const presented = presentTurnFailure({ ...base, failure: interrupted, tools: [reminder] });
-    expect(presented.headline).toBe('提醒 #83 已创建；回复被重启打断，Paimon 会接着回复你。');
+    expect(presented.headline).toBe(`提醒 #83 已创建；回复被重启打断，${DEFAULT_LEAD_NAME} 会接着回复你。`);
     expect(presented.actions).toEqual([]);
     expect(presented.tone).toBe('warning');
   });
@@ -191,7 +191,7 @@ describe('a failed turn whose tools already did something', () => {
   it('has its own wording when a restart interrupted a turn with no tools', () => {
     const presented = presentTurnFailure({ ...base, failure: interrupted });
     expect(presented.headline).not.toContain('没有给出回答');
-    expect(presented.headline).toBe('回复被重启打断，Paimon 会接着回复你。');
+    expect(presented.headline).toBe(`回复被重启打断，${DEFAULT_LEAD_NAME} 会接着回复你。`);
     expect(presented.actions).toEqual([]);
     expect(presented.tone).toBe('warning');
   });
@@ -200,7 +200,7 @@ describe('a failed turn whose tools already did something', () => {
     const presented = presentTurnFailure({
       ...base, failure: { kind: 'turn-error', code: null, message: '503: service unavailable' }, tools: [reminder],
     });
-    expect(presented.headline).toBe('提醒 #83 已创建；Paimon 的模型服务暂时连不上，回复没有完成。做过的事不会重做；要继续的话，直接告诉 Paimon。');
+    expect(presented.headline).toBe(`提醒 #83 已创建；${DEFAULT_LEAD_NAME} 的模型服务暂时连不上，回复没有完成。做过的事不会重做；要继续的话，直接告诉 ${DEFAULT_LEAD_NAME}。`);
     expect(presented.actions).toEqual([]);
   });
 
@@ -211,17 +211,17 @@ describe('a failed turn whose tools already did something', () => {
 
   it('counts tools it cannot name, and does not group restart failures of Lead-initiated turns', () => {
     const presented = presentTurnFailure({ ...base, failure: interrupted, tools: [tool('query_tickets', 'completed', '[]'), reminder] });
-    expect(presented.headline).toBe('提醒 #83 已创建，另有 1 个操作已完成；回复被重启打断，Paimon 会接着回复你。');
+    expect(presented.headline).toBe(`提醒 #83 已创建，另有 1 个操作已完成；回复被重启打断，${DEFAULT_LEAD_NAME} 会接着回复你。`);
     expect(turnFailureGroupKey(interrupted, 'system:blocker')).toBeNull();
     const system = presentTurnFailure({ ...base, originKind: 'system:blocker', userText: null, failure: interrupted });
-    expect(system.headline).toBe('Paimon 的这一轮被重启打断；重启后系统会继续，你不需要操作。');
+    expect(system.headline).toBe(`${DEFAULT_LEAD_NAME} 的这一轮被重启打断；重启后系统会继续，你不需要操作。`);
     expect(system.tone).toBe('warning');
   });
 
   // 审查的 NIT（3688968）。
   it('keeps the check-the-account wording for an auth failure after tools ran', () => {
     const presented = presentTurnFailure({ ...base, failure: { kind: 'turn-error', code: null, message: '401 Unauthorized' }, tools: [reminder] });
-    expect(presented.headline).toBe('提醒 #83 已创建；Paimon 的模型账号认证失败，回复没有完成。请先检查 Paimon 的模型账号，再告诉 Paimon 接着做；做过的事不会重做。');
+    expect(presented.headline).toBe(`提醒 #83 已创建；${DEFAULT_LEAD_NAME} 的模型账号认证失败，回复没有完成。请先检查 ${DEFAULT_LEAD_NAME} 的模型账号，再告诉 ${DEFAULT_LEAD_NAME} 接着做；做过的事不会重做。`);
     expect(presented.actions).toEqual([]);
   });
 
@@ -235,12 +235,12 @@ describe('a failed turn whose tools already did something', () => {
 
   it('uses the restart wording in a ticket conversation too', () => {
     const presented = presentTurnFailure({ ...base, ticketId: 66, failure: interrupted, tools: [reminder] });
-    expect(presented.headline).toBe('提醒 #83 已创建；回复被重启打断，Paimon 会接着回复你。');
+    expect(presented.headline).toBe(`提醒 #83 已创建；回复被重启打断，${DEFAULT_LEAD_NAME} 会接着回复你。`);
   });
 
   it('says Lead already continued once a later Lead turn exists', () => {
     const presented = presentTurnFailure({ ...base, failure: interrupted, tools: [reminder], continued: true });
-    expect(presented.headline).toBe('提醒 #83 已创建；回复被重启打断，Paimon 已接着回复。');
+    expect(presented.headline).toBe(`提醒 #83 已创建；回复被重启打断，${DEFAULT_LEAD_NAME} 已接着回复。`);
   });
 });
 
@@ -253,7 +253,7 @@ describe('presentSystemCheckpoint', () => {
 
   it('says in Chinese that the run was reclaimed, and leaves it to Lead first', () => {
     expect(presentSystemCheckpoint(reclaimed)).toMatchObject({
-      text: '后台服务重启，工单 #2 的执行停了 · Paimon 会判断要不要重新派发', needsUser: false, ok: false,
+      text: `后台服务重启，工单 #2 的执行停了 · ${DEFAULT_LEAD_NAME} 会判断要不要重新派发`, needsUser: false, ok: false,
     });
     expect(presentSystemCheckpoint(reclaimed)!.details).toContain('Recover or redispatch the interrupted item.');
   });
@@ -277,13 +277,13 @@ describe('the failure words in English', () => {
   it('says an empty reply and offers a resend', () => {
     const empty = presentTurnFailureIn({ ...base, failure: { kind: 'turn-error', code: null, message: 'Lead 未生成回复，请重试。' } });
     expect(empty.label).toBe('No answer');
-    expect(empty.headline).toBe('Paimon gave no answer this time. You can select "Resend" to ask again.');
-    expect(empty.facts).toEqual([{ key: 'reason', label: 'Reason', value: 'Paimon gave no answer this time' }]);
+    expect(empty.headline).toBe(`${DEFAULT_LEAD_NAME} gave no answer this time. You can select "Resend" to ask again.`);
+    expect(empty.facts).toEqual([{ key: 'reason', label: 'Reason', value: `${DEFAULT_LEAD_NAME} gave no answer this time` }]);
   });
 
   it('says a restart stopped the reply', () => {
     const restart = presentTurnFailureIn({ ...base, failure: { kind: 'turn-error', code: null, message: LEAD_RESTART_INTERRUPTED_ERROR } });
-    expect(restart.headline).toBe('A restart stopped the reply. Paimon will continue the reply.');
+    expect(restart.headline).toBe(`A restart stopped the reply. ${DEFAULT_LEAD_NAME} will continue the reply.`);
     expect(restart.label).toBe('Restart stopped it · reply will continue');
   });
 

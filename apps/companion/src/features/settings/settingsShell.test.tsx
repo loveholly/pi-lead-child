@@ -10,6 +10,7 @@ import SettingsLayout from '../../app/settings/_layout';
 import { CompanionRuntimeProvider } from '../../state/CompanionStateProvider';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { SettingsDesktopShell } from './SettingsDesktopShell';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 const nav = vi.hoisted(() => ({
   pathname: '/settings',
@@ -60,12 +61,12 @@ describe('settings on desktop', () => {
     expect(within(sidebar).getByText('Settings')).toBeTruthy();
     expect(within(sidebar).getByText('Account')).toBeTruthy();
     expect(within(sidebar).getByText('Devices')).toBeTruthy();
-    // Lead 分组的标题是它的名字（缺省 Paimon），排在最上面（2026-10-22）。
-    expect(within(sidebar).getByText('Paimon')).toBeTruthy();
+    // Lead 分组的标题是它的名字（缺省是 DEFAULT_LEAD_NAME），排在最上面（2026-10-22）。
+    expect(within(sidebar).getByText(DEFAULT_LEAD_NAME)).toBeTruthy();
     expect(within(sidebar).queryByText('Lead')).toBeNull();
     expect(within(sidebar).getByText('Execution')).toBeTruthy();
     const text = sidebar.textContent ?? '';
-    expect(text.indexOf('Paimon')).toBeLessThan(text.indexOf('Account'));
+    expect(text.indexOf(DEFAULT_LEAD_NAME)).toBeLessThan(text.indexOf('Account'));
     const labels = ['Identity & style', 'Appearance', 'Models', 'Memory', 'Standing orders', 'Connections', 'Message channels', 'This device', 'Paired devices', 'Runtimes'];
     expect(labels.map((label) => within(sidebar).getByText(label).textContent)).toEqual(labels);
     // 还没有界面的功能不出现，也就没有点了没反应的条目。
@@ -87,7 +88,7 @@ describe('settings on desktop', () => {
     renderUI(<CompanionRuntimeProvider runtime={runtime}><SettingsLayout /></CompanionRuntimeProvider>);
     const sidebar = screen.getByTestId('settings-sidebar');
     expect(within(sidebar).getByText('Jarvis')).toBeTruthy();
-    expect(within(sidebar).queryByText('Paimon')).toBeNull();
+    expect(within(sidebar).queryByText(DEFAULT_LEAD_NAME)).toBeNull();
   });
 
   it('lands on the first entry at /settings and selects the section in the address', () => {

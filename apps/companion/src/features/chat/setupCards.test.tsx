@@ -40,18 +40,18 @@ function hint(state: SetupHintCard['state'], version = 1): SetupHintCard {
 describe('the checklist card', () => {
   it('lists the seven items, with a way to each one that is missing', () => {
     const onOpen = vi.fn();
-    renderUI(<SetupChecklistCardView card={checklist(['brain', 'github'])} leadName="Paimon" onOpen={onOpen} />);
+    renderUI(<SetupChecklistCardView card={checklist(['brain', 'github'])} leadName="Juniper" onOpen={onOpen} />);
     expect(screen.getByTestId('setup-checklist-count').textContent).toBe('2/7');
     expect(screen.getByTestId('setup-row-brain').textContent).toContain('brain 好了');
     expect(screen.queryByTestId('setup-open-brain')).toBeNull();
     // 文字里的 {lead} 换成用户给 Lead 起的名字。
-    expect(screen.getByTestId('setup-row-memory').textContent).toContain('Without it, Paimon can only recall by keyword');
+    expect(screen.getByTestId('setup-row-memory').textContent).toContain('Without it, Juniper can only recall by keyword');
     fireEvent.click(screen.getByTestId('setup-open-jira'));
     expect(onOpen).toHaveBeenCalledWith('jira');
   });
 
   it('folds into one line once everything is set up', () => {
-    renderUI(<SetupChecklistCardView card={checklist([...SETUP_ITEM_KEYS])} leadName="Paimon" onOpen={() => {}} />);
+    renderUI(<SetupChecklistCardView card={checklist([...SETUP_ITEM_KEYS])} leadName="Juniper" onOpen={() => {}} />);
     expect(screen.getByTestId('setup-checklist-done').textContent).toBe('Ready: all 7 key settings are set up');
     expect(screen.queryByTestId('setup-checklist-count')).toBeNull();
   });
@@ -60,9 +60,9 @@ describe('the checklist card', () => {
 describe('the hint card', () => {
   it('suggests one item with a way there', () => {
     const onOpen = vi.fn();
-    renderUI(<SetupHintCardView card={hint('open')} leadName="Paimon" onOpen={onOpen} onAction={() => {}} />);
+    renderUI(<SetupHintCardView card={hint('open')} leadName="Juniper" onOpen={onOpen} onAction={() => {}} />);
     expect(screen.getByTestId('setup-hint-title').textContent).toBe('Connect Jira');
-    expect(screen.getByTestId('setup-hint-1').textContent).toContain('After you connect it, Paimon can look up issues');
+    expect(screen.getByTestId('setup-hint-1').textContent).toContain('After you connect it, Juniper can look up issues');
     fireEvent.click(screen.getByTestId('setup-hint-1-open'));
     expect(onOpen).toHaveBeenCalledWith('jira');
     expect(setupHintTitle('memory', 'en')).toBe('Add embedding to memory');
@@ -70,14 +70,14 @@ describe('the hint card', () => {
   });
 
   it('becomes one line after 以后再说, 不用再提, or once the item is set up', () => {
-    const first = renderUI(<SetupHintCardView card={hint('snoozed', 2)} leadName="Paimon" onOpen={() => {}} onAction={() => {}} />);
+    const first = renderUI(<SetupHintCardView card={hint('snoozed', 2)} leadName="Juniper" onOpen={() => {}} onAction={() => {}} />);
     expect(screen.getByTestId('setup-hint-line').textContent).toBe('OK. No more reminders about "Jira" for 7 days.');
     expect(screen.queryByTestId('setup-hint-1-open')).toBeNull();
     first.unmount();
-    const second = renderUI(<SetupHintCardView card={hint('dismissed', 3)} leadName="Paimon" onOpen={() => {}} onAction={() => {}} />);
+    const second = renderUI(<SetupHintCardView card={hint('dismissed', 3)} leadName="Juniper" onOpen={() => {}} onAction={() => {}} />);
     expect(screen.getByTestId('setup-hint-line').textContent).toBe('OK. No more reminders about "Jira".');
     second.unmount();
-    renderUI(<SetupHintCardView card={hint('ready', 4)} leadName="Paimon" onOpen={() => {}} onAction={() => {}} />);
+    renderUI(<SetupHintCardView card={hint('ready', 4)} leadName="Juniper" onOpen={() => {}} onAction={() => {}} />);
     expect(screen.getByTestId('setup-hint-line').textContent).toBe('"Jira" is set up');
   });
 });

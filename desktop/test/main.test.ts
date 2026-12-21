@@ -7,6 +7,7 @@ import { tempDir } from "@pi-lead-child/core/testing";
 import type { InstallProgress } from "../src/install.js";
 import type { InstallView } from "../src/install-view.js";
 import { IPC, startShell, type ShellElectron, type ShellOptions } from "../src/main.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 type Listener = (...args: any[]) => any;
 
@@ -514,10 +515,10 @@ describe("pairing in release mode", () => {
 });
 
 describe("the window title", () => {
-  it("is the product name on the first install", async () => {
+  it(`is ${DEFAULT_LEAD_NAME} on the first install`, async () => {
     const shell = setup({ install: async () => progress("working") });
     await shell.ready();
-    expect(shell.windows[0]!.title).toBe("Bytezard Lead");
+    expect(shell.windows[0]!.title).toBe(DEFAULT_LEAD_NAME);
   });
 
   it("is the remembered Lead name on the install page", async () => {
@@ -611,7 +612,7 @@ describe("desktop notifications", () => {
     const shell = setup({ notifications: true, dataDir });
     await shell.ready();
     await shell.invoke(IPC.act, shell.installPageUrl, "notify-test");
-    expect(shell.notes.map((note) => [note.options.title, note.shown])).toEqual([["Bytezard Lead", 1]]);
+    expect(shell.notes.map((note) => [note.options.title, note.shown])).toEqual([[DEFAULT_LEAD_NAME, 1]]);
     expect(shell.notes[0]!.options.body).toContain("I See It");
     const sent = shell.windows[0]!.webContents.lastView();
     expect(sent.actions.map((action) => action.id)).toEqual(["notify-seen", "notify-missing"]);

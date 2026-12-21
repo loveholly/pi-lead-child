@@ -12,6 +12,7 @@ import { renderWithRuntime } from '../../../test/connections';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { BackgroundSection } from './BackgroundSection';
 import { backgroundMessages } from './background.messages';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), usePathname: () => '/settings/model', Slot: () => null, Stack: () => null }));
@@ -88,7 +89,7 @@ describe('the background work card', () => {
     expect(text('background-model-value')).toBe(`Automatic: cheapest suitable (${LUNA})`);
     expect(text('background-model-source')).toBe(`In use: ${LUNA}, the newest cheap model.`);
     expect(text('background-model')).toContain(`at most a quarter of the price of ${MAIN}`);
-    expect(text('background-model')).toContain('Paimon can change this model, but only to a cheap model.');
+    expect(text('background-model')).toContain(`${DEFAULT_LEAD_NAME} can change this model, but only to a cheap model.`);
   });
 
   it('lists the cheap models first, then the other catalog models as not cheap', async () => {
@@ -109,7 +110,7 @@ describe('the background work card', () => {
       `background-model-${TERRA}`,
     ]);
     expect(text(`background-model-${FLASH}`)).toContain('Cheap');
-    expect(text(`background-model-${TERRA}`)).toContain('Not cheap. You can choose it. Paimon cannot.');
+    expect(text(`background-model-${TERRA}`)).toContain(`Not cheap. You can choose it. ${DEFAULT_LEAD_NAME} cannot.`);
   });
 
   it('saves only the picked model, then reads the state again', async () => {
@@ -120,7 +121,7 @@ describe('the background work card', () => {
     expect(setCalls(client)).toEqual([['background_model', 'lead', 'set', { input: { model: TERRA } }]]);
     expect(client.performUiAction.mock.calls.filter((call) => call[2] === 'read')).toHaveLength(2);
     expect(text('background-model-value')).toBe(TERRA);
-    expect(text('background-model-source')).toBe(`In use: ${TERRA}. You or Paimon chose it.`);
+    expect(text('background-model-source')).toBe(`In use: ${TERRA}. You or ${DEFAULT_LEAD_NAME} chose it.`);
 
     await openModels();
     await act(async () => { fireEvent.click(screen.getByTestId('background-model-auto')); });

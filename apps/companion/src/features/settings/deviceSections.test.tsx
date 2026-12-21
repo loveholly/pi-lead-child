@@ -13,6 +13,7 @@ import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '
 import type { ControlPlanePhase } from '../../state/types';
 import { DeviceSection } from './DeviceSection';
 import { DevicesSection } from './DevicesSection';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), back: vi.fn() }));
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
@@ -179,7 +180,7 @@ describe('This device', () => {
   it('does not ask the daemon who it is before the device is paired', () => {
     const { runtime, fake } = setup({}, 'unpaired');
     render(<DeviceSection />, runtime);
-    expect(screen.getByText('Pair with Paimon')).toBeTruthy();
+    expect(screen.getByText(`Pair with ${DEFAULT_LEAD_NAME}`)).toBeTruthy();
     expect(fake.getOwnBinding).not.toHaveBeenCalled();
   });
 });

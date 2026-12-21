@@ -26,7 +26,7 @@ function renderIdentity(phase: ControlPlanePhase) {
 
 beforeEach(() => router.push.mockClear());
 
-describe('the Paimon identity', () => {
+describe('the Juniper identity', () => {
   it('opens This device in settings when the device is paired', () => {
     renderIdentity('ready');
     fireEvent.click(screen.getByTestId('lead-identity'));

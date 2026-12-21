@@ -8,7 +8,7 @@ import { RuntimeRegistry } from "@pi-lead-child/runtime";
 import {
   createAgendaFeed, createItem, createTurn, getItem, listAgendaEntries, openDb, setItemTime, syncAgendaFeed, type Db,
 } from "@pi-lead-child/store";
-import { TimelineResponseSchema } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, TimelineResponseSchema } from "@pi-lead-child/protocol";
 import { Value } from "typebox/value";
 import {
   patchGatewayMilestone,
@@ -96,7 +96,7 @@ describe("the agenda through the gateway", () => {
     });
     const handled = (await readGatewayInbox(db)).leadHandled;
     expect(handled).toEqual([expect.objectContaining({
-      ticketId: ticket, problem: `#${ticket} 的「发布」是你定的，Paimon 改了日期`, action: "#72 还阻塞，发布顺延一天",
+      ticketId: ticket, problem: `#${ticket} 的「发布」是你定的，${DEFAULT_LEAD_NAME} 改了日期`, action: "#72 还阻塞，发布顺延一天",
     })]);
   });
 

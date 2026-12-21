@@ -99,14 +99,14 @@ describe('the Lead activity block', () => {
     activity(110, '2026-10-15T10:14:40.000Z', 'no_action', '这些是核查的发现，不是故障'),
   ];
 
-  // 2026-10-27 画布「后台处理记录」：记录块，标题「Paimon 在后台处理了 2 件事 · 时间」；展开在浮层里。
+  // 2026-10-27 画布「后台处理记录」：记录块，标题「Juniper 在后台处理了 2 件事 · 时间」；展开在浮层里。
   it('lists each thing with its disposition and reason, and collapses again', async () => {
-    renderUI(<LeadActivityBlockView items={items} leadName="Paimon" defaultExpanded onOpenTicket={() => {}} />);
+    renderUI(<LeadActivityBlockView items={items} leadName="Juniper" defaultExpanded onOpenTicket={() => {}} />);
     const panel = await screen.findByTestId('lead-activity-panel');
-    expect(screen.getAllByText(/^Paimon handled 2 items in the background · /).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/^Juniper handled 2 items in the background · /).length).toBeGreaterThan(0);
     expect(within(panel).getByText('Deferred')).toBeTruthy();
     expect(within(panel).getByText('No action')).toBeTruthy();
-    expect(within(panel).getByText('Paimon: 这些是核查的发现，不是故障')).toBeTruthy();
+    expect(within(panel).getByText('Juniper: 这些是核查的发现，不是故障')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Collapse the record' }));
     expect(screen.queryByTestId('lead-activity-panel')).toBeNull();
     expect(screen.getByRole('button', { name: 'Expand' })).toBeTruthy();
@@ -115,7 +115,7 @@ describe('the Lead activity block', () => {
   // 2026-10-24 用户反馈：收起时只有一行「动态 · 4 件」，每次都要点开。收起时每件事一行摘要；展开才看依据。
   it('shows a one-line summary of each thing while collapsed, and the basis only when expanded', async () => {
     const withBasis = items.map((item) => ({ ...item, basis: [{ kind: 'order' as const, id: 'inbox.wake_lead', version: 1 }] }));
-    renderUI(<LeadActivityBlockView items={withBasis} leadName="Paimon" onOpenTicket={() => {}} />);
+    renderUI(<LeadActivityBlockView items={withBasis} leadName="Juniper" onOpenTicket={() => {}} />);
     // 摘要里的数字加粗，文字拆成了几段：按整行读。
     expect(screen.getByTestId('lead-activity-inbox:108').textContent).toContain('事件 108');
     expect(screen.getByTestId('lead-activity-inbox:110').textContent).toContain('事件 110');
@@ -123,7 +123,7 @@ describe('the Lead activity block', () => {
     expect(screen.queryByTestId('lead-activity-basis')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
     expect((await screen.findAllByTestId('lead-activity-note')).map((note) => note.textContent))
-      .toEqual(['Paimon: 等最终结论一起说', 'Paimon: 这些是核查的发现，不是故障']);
+      .toEqual(['Juniper: 等最终结论一起说', 'Juniper: 这些是核查的发现，不是故障']);
     expect(screen.getAllByTestId('lead-activity-basis')).toHaveLength(2);
   });
 
@@ -131,11 +131,11 @@ describe('the Lead activity block', () => {
   it('merges the things Lead handled with one disposition into one row', async () => {
     const at = '2026-10-24T13:44:31.814Z';
     const same = [264, 265, 267, 266].map((id) => activity(id, at, 'handled', '已明确原因并提供终端切换命令'));
-    renderUI(<LeadActivityBlockView items={same} leadName="Paimon" defaultExpanded onOpenTicket={() => {}} />);
+    renderUI(<LeadActivityBlockView items={same} leadName="Juniper" defaultExpanded onOpenTicket={() => {}} />);
     const panel = await screen.findByTestId('lead-activity-panel');
     expect(screen.getAllByTestId(/^lead-activity-inbox:/)).toHaveLength(1);
     expect(within(panel).getByText('4 items')).toBeTruthy();
-    expect(screen.getAllByText('Paimon: 已明确原因并提供终端切换命令')).toHaveLength(1);
+    expect(screen.getAllByText('Juniper: 已明确原因并提供终端切换命令')).toHaveLength(1);
     expect(screen.getAllByTestId('lead-activity-thing').map((thing) => thing.textContent)).toEqual(['事件 265', '事件 267', '事件 266']);
   });
 });

@@ -3,6 +3,7 @@
 // 会话快照（include=placement）也带着它。用户的消息下面写「排队中」「已插入」「下一轮回答」；
 // 没有自己回答、和后面那一条一起答了的消息，写「和下一条一起回答」，不是失败卡片。Lead 正忙时，输入框上面可以选插话或排队。
 import {
+  DEFAULT_LEAD_NAME,
   CHAT_FOLLOW_UP_ACTIONS_CAPABILITY, CHAT_PLACEMENT_CAPABILITY, CHAT_PLACEMENT_PREFERENCE_CAPABILITY, PROTOCOL_VERSION,
   type ConversationTurn, type GatewayEvent, type LeadStatus, type Overview,
 } from '@pi-lead-child/protocol';
@@ -80,7 +81,7 @@ describe('a message sent while Lead is busy', () => {
   it('shows it is queued, inserted, or answered in the next round', () => {
     const runtime = setup([turn('turn-1', { state: 'queued' })]);
     started(runtime, 'turn-1', { mode: 'queued', placement: 'queued' });
-    expect(screen.getByTestId('placement-status').textContent).toBe('In queue · Paimon answers it after this turn');
+    expect(screen.getByTestId('placement-status').textContent).toBe(`In queue · ${DEFAULT_LEAD_NAME} answers it after this turn`);
 
     started(runtime, 'turn-1', { mode: 'steered', placement: 'steered' });
     expect(screen.getByTestId('placement-status').textContent).toBe('Steered in');
@@ -104,10 +105,10 @@ describe('a message sent while Lead is busy', () => {
   it('turns a delivered steer into a reply that started when Lead got it', () => {
     const runtime = setup([turn('turn-1', { state: 'queued', createdAt: '2026-10-17T01:00:00.000Z', updatedAt: '2026-10-17T01:00:00.000Z' })]);
     started(runtime, 'turn-1', { mode: 'steered', placement: 'steered' });
-    expect(screen.getByText('Steered in. Paimon sees it after the current step')).toBeTruthy();
+    expect(screen.getByText(`Steered in. ${DEFAULT_LEAD_NAME} sees it after the current step`)).toBeTruthy();
 
     started(runtime, 'turn-1', { mode: 'started', placement: 'delivered' });
-    expect(screen.queryByText('Steered in. Paimon sees it after the current step')).toBeNull();
+    expect(screen.queryByText(`Steered in. ${DEFAULT_LEAD_NAME} sees it after the current step`)).toBeNull();
     expect(screen.queryByTestId('placement-status')).toBeNull();
     const state = runtime.control.getState();
     const assistant = state.messagesById[state.turnsById['turn-1']!.assistantMessageId]!;

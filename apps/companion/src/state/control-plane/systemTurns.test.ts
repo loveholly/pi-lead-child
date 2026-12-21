@@ -1,7 +1,7 @@
 // lead 自己发起的回合（blocker、即时通知、心跳、整理笔记）和 daemon 的系统通知是会话流里的一轮，
 // originKind 以 system: 开头，没有用户消息。companion 要把它们显示成带标签的 Lead 消息，
 // 不显示空的用户气泡。实时事件和刷新后的快照要得到同样的结果。
-import { PROTOCOL_VERSION, type ConversationTurn, type GatewayEvent } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, PROTOCOL_VERSION, type ConversationTurn, type GatewayEvent } from '@pi-lead-child/protocol';
 import { describe, expect, it } from 'vitest';
 
 import { leadSenderLabel } from '../../features/chat/senderLabel';
@@ -46,7 +46,7 @@ describe('a turn the Lead started itself', () => {
     const turn = state.turnsById['turn-system']!;
     expect(turn.originKind).toBe('system:blocker');
     // 2026-10-15 用户决定（方案 A）：Lead 主动发起的回合也只写「Lead」。
-    expect(leadSenderLabel(turn.originKind)).toBe('Paimon');
+    expect(leadSenderLabel(turn.originKind)).toBe(DEFAULT_LEAD_NAME);
     // 它在主会话里（不属于某张工单）。
     expect(state.messageIdsBySession[SESSION]).toContain(turn.assistantMessageId);
     // 没有人发过消息：用户那一侧是实时外壳（没有命令 id），会话列表不渲染它。
@@ -76,14 +76,14 @@ describe('a turn the Lead started itself', () => {
     const projection = normalizeConversationSnapshot(previous, SESSION, [systemTurn]);
     const turn = projection.turnsById['turn-system']!;
     expect(turn.originKind).toBe('system:heartbeat');
-    expect(leadSenderLabel(turn.originKind)).toBe('Paimon');
+    expect(leadSenderLabel(turn.originKind)).toBe(DEFAULT_LEAD_NAME);
     expect(projection.messageIdsBySession[SESSION]).toEqual([turn.assistantMessageId]);
   });
 
   it('labels user-originated turns as the Lead, as before', () => {
-    expect(leadSenderLabel('paired:companion')).toBe('Paimon');
-    expect(leadSenderLabel('live')).toBe('Paimon');
-    expect(leadSenderLabel(undefined)).toBe('Paimon');
+    expect(leadSenderLabel('paired:companion')).toBe(DEFAULT_LEAD_NAME);
+    expect(leadSenderLabel('live')).toBe(DEFAULT_LEAD_NAME);
+    expect(leadSenderLabel(undefined)).toBe(DEFAULT_LEAD_NAME);
     expect(leadSenderLabel('system:fallback-notice')).toBe('System notice');
   });
 });

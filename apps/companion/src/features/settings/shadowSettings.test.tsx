@@ -2,7 +2,7 @@
 // 设置 → Shadow（2026-11-19，用户：「在 UI 上开设置功能」）：模式是一组单选（关、试运行、开），每类来源一行比例的分段选择，
 // 模型一个下拉，合批等待一行分段选择。改了马上保存（操作层的 lead_shadow.set），只写改的那个字段；没保存成功时写原因，控件退回。
 // 旧 daemon 不支持时不给改。契约在 packages/protocol/src/lead-shadow.ts；客户端方法是假的。
-import { DEFAULT_LEAD_SHADOW, LEAD_SHADOW_SETTINGS_CAPABILITY, type LeadShadowDto, type SetLeadShadowRequest } from '@pi-lead-child/protocol';
+import { DEFAULT_LEAD_NAME, DEFAULT_LEAD_SHADOW, LEAD_SHADOW_SETTINGS_CAPABILITY, type LeadShadowDto, type SetLeadShadowRequest } from '@pi-lead-child/protocol';
 import { act, fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -67,7 +67,7 @@ describe('the shadow settings', () => {
     expect(checked('shadow-mode-on')).toBe('true');
     expect(checked('shadow-mode-off')).toBe('false');
     expect(screen.getByTestId('shadow-mode-trial').textContent)
-      .toBe('TrialThe shadow handles the same events as Paimon, but its actions do not take effect. It only records what it would do, so you can compare.');
+      .toBe(`TrialThe shadow handles the same events as ${DEFAULT_LEAD_NAME}, but its actions do not take effect. It only records what it would do, so you can compare.`);
     expect(pressed('shadow-share-channel-50')).toBe('true');
     expect(pressed('shadow-share-ticket-0')).toBe('true');
     expect(screen.getByTestId('shadow-model').textContent).toContain(MODELS[1]);

@@ -8,7 +8,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import { getChannelCard, listEvents, openDb, type Db } from "@pi-lead-child/store";
 import { AUTHORITY_REFUSAL_TEXT, ChannelHub, ChannelRegistry, createSlackChannelAdapter, type ChannelHubOptions } from "../src/index.js";
 import { agentTaskResult, cardIdOf, FakeAgentTaskDispatcher, FakeSlack, scriptedSmartModel, type ScriptedSmartModel } from "../testing/index.js";
@@ -82,7 +82,7 @@ const leadReply = (channels: ChannelHub, cardId: number, text: string) => channe
   text, words: "assistant", by: "lead", forUser: false, event: eventOf(cardId),
 });
 const decisions = () => listEvents(db, { kind: "channel.lead.decided" });
-const replies = (channel?: string) => slack.sent(channel).filter((message) => !message.text.startsWith(":robot_face: Paimon (Assistant) is "));
+const replies = (channel?: string) => slack.sent(channel).filter((message) => !message.text.startsWith(`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) is `));
 
 describe("B1: a request that needs work or needs you goes to Lead first", () => {
   it("hands a review request to Lead as a message event with the words, the PR and the grant ceiling, and pushes nothing", async () => {
@@ -179,7 +179,7 @@ describe("B5: whatever could be answered for you goes to Lead first", () => {
     });
     await channels.idle();
     expect(getChannelCard(db, asks.cardId)).toMatchObject({ state: "auto_replied" });
-    expect(replies("D0LISI").map((message) => message.text)).toEqual([`:robot_face: Paimon (Assistant) · auto-reply for 我\n${AUTHORITY_REFUSAL_TEXT}`]);
+    expect(replies("D0LISI").map((message) => message.text)).toEqual([`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我\n${AUTHORITY_REFUSAL_TEXT}`]);
     expect(decisions().at(-1)).toMatchObject({ payload: { cardId: asks.cardId, decision: "refuse", by: "lead" } });
   });
 
@@ -225,7 +225,7 @@ describe("B2: Lead decides", () => {
     expect(sent!.untrusted.message).toContain("帮忙 review 一下");
     expect(decisions()).toMatchObject([{ payload: { decision: "dispatch", by: "lead", runId: dispatched.runId, itemId: dispatched.itemId } }]);
     await channels.idle();
-    expect(slack.sent("D0ETHAN").map((message) => message.text)).toEqual([":robot_face: Paimon (Assistant) is reviewing…"]);
+    expect(slack.sent("D0ETHAN").map((message) => message.text)).toEqual([`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) is reviewing…`]);
     // 同一个请求不能再派一次。
     await expect(channels.leadDispatch(eventOf(item.cardId), { summary: "再派一次" })).rejects.toMatchObject({ code: "invalid_action" });
 
@@ -242,7 +242,7 @@ describe("B2: Lead decides", () => {
     const card = getChannelCard(db, item.cardId)!;
     expect(card).toMatchObject({ state: "auto_replied", draft: { drafter: "agent" }, sent: { key: `task:card:${item.cardId}:run:${dispatched.runId}` } });
     expect(slack.sent("D0ETHAN").map((message) => [message.text, message.edits])).toEqual([[
-      ":robot_face: Paimon (Assistant) · auto-reply for 我\n已在 PR 留了 1 条评论：https://github.com/acme/orders/pull/12#pullrequestreview-1", 1,
+      `:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我\n已在 PR 留了 1 条评论：https://github.com/acme/orders/pull/12#pullrequestreview-1`, 1,
     ]]);
     expect(listEvents(db, { kind: "channel.task.finished" })).toMatchObject([{
       level: "record", payload: { runId: dispatched.runId, status: "finished", decision: "auto_send", actions: 1 },

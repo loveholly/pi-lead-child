@@ -21,7 +21,7 @@ function nameOf(value: unknown): string | null {
   return clean && [...clean].length <= LEAD_NAME_MAX_LENGTH ? clean : null;
 }
 
-/** 现在的名字、人格和互动风格。从没改过时是缺省值（名字 Paimon，另外两段空）。 */
+/** 现在的名字、人格和互动风格。从没改过时是缺省值（名字是 DEFAULT_LEAD_NAME，另外两段空）。 */
 export function getLeadProfile(db: Db): LeadProfileDto {
   const row = db.prepare("SELECT value FROM kv WHERE key = ?").get(LEAD_PROFILE_KEY) as { value: string } | undefined;
   if (!row) return { ...DEFAULT_LEAD_PROFILE };

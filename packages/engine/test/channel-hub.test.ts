@@ -5,7 +5,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { CHANNEL_CARD_OPEN_STATES, CHANNEL_EVENT_KINDS, CHANNEL_POLICY_DEFAULTS } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, CHANNEL_CARD_OPEN_STATES, CHANNEL_EVENT_KINDS, CHANNEL_POLICY_DEFAULTS } from "@pi-lead-child/protocol";
 import {
   CHANNEL_LANE_CONTEXT_LIMIT, appendEvent, getChannelCard, getChannelLane, getEvent, listChannelCardsForObject, listEvents, listLeadActivityEvents, openDb,
   getStandingOrder, proposeStandingOrderChange, updateChannelCard, type Db,
@@ -586,7 +586,7 @@ describe("the authority table decides what the channel does", () => {
       state: "auto_replied", delivery: "card", gate: null, revokeUntil: "2026-10-17T10:10:00.000Z", sent: { by: "auto", status: "sent" },
     });
     expect(slack.sent("D0ZHANG").map((message) => message.text))
-      .toEqual([":robot_face: Paimon (Assistant) · auto-reply for 我\n抱歉，这涉及个人或公司的敏感信息，我这边不方便提供。"]);
+      .toEqual([`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我\n抱歉，这涉及个人或公司的敏感信息，我这边不方便提供。`]);
     expect(pushes).toEqual([]);
     expect(listEvents(db, { kind: "channel.authority.decided" })).toMatchObject([{ level: "record", payload: { action: "refuse", intent: "knowledge" } }]);
     // 2026-11-03 截图：这句话在「Lead 动态」里给你看。以前写死中文，用了「授权表」这类内部的词，还写着
@@ -762,7 +762,7 @@ describe("the authority table decides what the channel does", () => {
     await channels.sendMessage(bye.objectKey, { text: "好的，回头见", words: "assistant", by: "lead", forUser: false, event });
     await channels.idle();
     expect(slack.sent("D0ZHANG").map((message) => [message.text, message.thread_ts])).toEqual([
-      [":robot_face: Paimon (Assistant) · auto-reply for 我\n好的，回头见", thread],
+      [`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我\n好的，回头见`, thread],
     ]);
   });
 

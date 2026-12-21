@@ -22,7 +22,7 @@ const { DesktopNotifier, desktopSubscription, osascriptNotifier, OSASCRIPT_NOTIF
 const KEY = "a".repeat(64);
 
 function setup(enabled = true) {
-  let name = "Paimon";
+  let name = "Juniper";
   const fallback: Array<[string, string]> = [];
   const notifier = new DesktopNotifier({ leadName: () => name, fallback: (body, title) => fallback.push([body, title]), enabled });
   const connection = () => {
@@ -44,7 +44,7 @@ describe("DesktopNotifier", () => {
     notifier.notify("#12 需要你重新登录");
     rename("Nina");
     notifier.notify("#14 的评审写完了");
-    expect(fallback).toEqual([["#12 需要你重新登录", "Paimon"], ["#14 的评审写完了", "Nina"]]);
+    expect(fallback).toEqual([["#12 需要你重新登录", "Juniper"], ["#14 的评审写完了", "Nina"]]);
   });
 
   it("uses only the fallback when desktop notifications are off", () => {
@@ -53,7 +53,7 @@ describe("DesktopNotifier", () => {
     app.sub.handle({ type: "subscribe_desktop_notifications", id: "s", key: KEY });
     notifier.notify("一");
     expect(app.lines).toEqual([{ type: "response", id: "s", success: true }]);
-    expect(fallback).toEqual([["一", "Paimon"]]);
+    expect(fallback).toEqual([["一", "Juniper"]]);
   });
 });
 
@@ -70,7 +70,7 @@ describe("desktop app subscription", () => {
     expect(app.lines).toEqual([
       { type: "response", id: "s", success: true },
       { type: "response", id: "s2", success: true },
-      { type: "desktop_notification", title: "Paimon", body: "#15 卡住了，需要你决定" },
+      { type: "desktop_notification", title: "Juniper", body: "#15 卡住了，需要你决定" },
       { type: "desktop_notification", title: "韩梅梅", body: "提醒：下午 3 点和 Ethan 1:1" },
     ]);
     expect(fallback).toEqual([]);
@@ -95,7 +95,7 @@ describe("desktop app subscription", () => {
       { type: "response", id: "short", success: false, error: "wrong key", code: "unauthorized" },
       { type: "response", id: "f", success: false, error: "not subscribed", code: "unauthorized" },
     ]);
-    expect(fallback).toEqual([["#12 需要你重新登录", "Paimon"]]);
+    expect(fallback).toEqual([["#12 需要你重新登录", "Juniper"]]);
   });
 
   it("shows a notification through the fallback when the app reports that it failed", () => {
@@ -104,7 +104,7 @@ describe("desktop app subscription", () => {
     app.sub.handle({ type: "subscribe_desktop_notifications", key: KEY });
     notifier.notify("#12 需要你重新登录");
     app.sub.handle({ type: "desktop_notification_failed", id: "f", body: "#12 需要你重新登录" });
-    expect(fallback).toEqual([["#12 需要你重新登录", "Paimon"]]);
+    expect(fallback).toEqual([["#12 需要你重新登录", "Juniper"]]);
     expect(app.lines.at(-1)).toEqual({ type: "response", id: "f", success: true });
   });
 
@@ -121,14 +121,14 @@ describe("osascript fallback", () => {
   it("passes the body and the Lead name as arguments, not inside the script", () => {
     vi.stubEnv("PLC_DESKTOP_NOTIFY", undefined);
     const body = '需要你看一下 "发布" \\ 这一步\n" with title "x';
-    osascriptNotifier()(body, "Paimon");
-    expect(osascript.calls).toEqual([[...OSASCRIPT_NOTIFY_ARGS, body, "Paimon"]]);
+    osascriptNotifier()(body, "Juniper");
+    expect(osascript.calls).toEqual([[...OSASCRIPT_NOTIFY_ARGS, body, "Juniper"]]);
     expect(OSASCRIPT_NOTIFY_ARGS.join(" ")).not.toContain(body);
   });
 
   it("does not run osascript when PLC_DESKTOP_NOTIFY is off", () => {
     vi.stubEnv("PLC_DESKTOP_NOTIFY", "off");
-    osascriptNotifier()("一", "Paimon");
+    osascriptNotifier()("一", "Juniper");
     expect(osascript.calls).toEqual([]);
   });
 });

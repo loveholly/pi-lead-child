@@ -241,10 +241,10 @@ describe('an action Lead did for the user in conversation', () => {
   it('offers 「撤销」 on the card, asks once more, and keeps the credential', async () => {
     const disownOwnerAction = vi.fn(async () => UNDONE);
     renderCard({ getOwnerAction: vi.fn(async () => leadView()), disownOwnerAction });
-    // 2026-10-27 画布「代你操作」状态 1–4：右对齐的注脚「Paimon 据此…」，点「撤销」原地换成确认，撤销以后原句划掉。
+    // 2026-10-27 画布「代你操作」状态 1–4：右对齐的注脚「Juniper 据此…」，点「撤销」原地换成确认，撤销以后原句划掉。
     await vi.waitFor(() => expect(screen.getByTestId(`owner-action-card-disown-${EVENT_ID}`).textContent).toBe('Undo'));
     const card = screen.getByTestId(`owner-action-card-${EVENT_ID}`);
-    // 摘要自己写了是谁做的（engine 的 byLead）：卡上照原样写，不再套一层「Paimon did this for you:」（2026-11-03 截图）。
+    // 摘要自己写了是谁做的（engine 的 byLead）：卡上照原样写，不再套一层「Juniper did this for you:」（2026-11-03 截图）。
     expect(card.textContent).toContain('Lead 代你确认了工单 #5「登录页」');
     expect(card.textContent).not.toContain('did this for you');
     fireEvent.click(screen.getByTestId(`owner-action-card-disown-${EVENT_ID}`));
@@ -307,8 +307,8 @@ describe('an action Lead did for the user in conversation', () => {
 // 2026-11-03 截图：子 agent 在 GitHub 上提交的 review，卡上写成「Fairy did this for you: A sub-agent that Fairy sent
 // did this for you: …」，还给了「Undo」。可这次写入已经在 GitHub 上了，撤销只会回一个链接（网关的 revertAgentWrite）。
 describe('a write a sub-agent made to an external service', () => {
-  const AGENT_SUMMARY = 'A sub-agent that Paimon sent did this for you: Submitted a review (COMMENT) on Acme/x#101';
-  const AGENT_TEXT = `${AGENT_SUMMARY}\nA sub-agent from Paimon did this with the permission list of Ticket #12.\nLink: https://github.com/Acme/x/pull/101`;
+  const AGENT_SUMMARY = 'A sub-agent that Juniper sent did this for you: Submitted a review (COMMENT) on Acme/x#101';
+  const AGENT_TEXT = `${AGENT_SUMMARY}\nA sub-agent from Juniper did this with the permission list of Ticket #12.\nLink: https://github.com/Acme/x/pull/101`;
   const NOTE = 'The write is already on the external service. It cannot be undone here. Change or delete it there. Link: https://github.com/Acme/x/pull/101';
   const agentView = () => view({
     action: 'connection.agent_write', summary: AGENT_SUMMARY,
@@ -343,7 +343,7 @@ describe('a write a sub-agent made to an external service', () => {
 });
 
 // 2026-10-27 画布「代你操作」状态 5：你说「都关了吧」，Lead 据此做了几件事。会话里连着几条代做的操作，
-// 合成一行「Paimon 据此做了 3 件事：…」，点「逐件看」在浮层里一件一行，每一件照常能撤销。
+// 合成一行「Juniper 据此做了 3 件事：…」，点「逐件看」在浮层里一件一行，每一件照常能撤销。
 // 中间隔着你说的话时不合并：那是两句话促成的。
 describe('several actions one sentence led to', () => {
   const EVENTS = ['0199f1a2-0000-7000-8000-000000000001', '0199f1a2-0000-7000-8000-000000000002', '0199f1a2-0000-7000-8000-000000000003'];

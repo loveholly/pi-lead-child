@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 import { pickLocale } from "../src/locale.js";
 import { shellMessages } from "../src/shell.messages.js";
 
@@ -28,7 +29,7 @@ describe("shell messages", () => {
   it("name only Bytezard Lead, never an internal code name", () => {
     for (const locale of ["en", "zh"] as const) {
       for (const [key, text] of Object.entries(flatten(shellMessages(locale)))) {
-        expect(text, `${locale} ${key}`).not.toMatch(/Fairy|Paimon|pi-lead-child|plc|Electron|launchd|daemon/i);
+        expect(text, `${locale} ${key}`).not.toMatch(new RegExp(`Fairy|${DEFAULT_LEAD_NAME}|pi-lead-child|plc|Electron|launchd|daemon`, "i"));
       }
     }
   });

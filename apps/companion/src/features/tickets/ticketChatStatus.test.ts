@@ -10,7 +10,7 @@ describe('the receipt of your latest action', () => {
       { actor: 'system', kind: 'decision', payload: { decision: 'dispatch_requested' }, createdAt: '2026-10-14T10:10:53.000Z' },
       { actor: 'user', kind: 'decision', payload: { decision: 'review_requested_by_user' }, createdAt: '2026-10-14T10:10:53.000Z' },
       { actor: 'lead', kind: 'comment', payload: { content: '分类' }, createdAt: '2026-10-14T10:11:00.000Z' },
-    ], 'Paimon');
+    ], 'Juniper');
     expect(receipt).toEqual({ title: 'You requested an independent review', createdAt: '2026-10-14T10:10:53.000Z' });
   });
 
@@ -18,8 +18,8 @@ describe('the receipt of your latest action', () => {
     expect(latestUserAction([
       { actor: 'user', kind: 'transition', payload: { from: 'review', to: 'done' }, createdAt: '2026-10-14T10:00:00.000Z' },
       { actor: 'system', kind: 'transition', payload: { from: 'active', to: 'blocked' }, createdAt: '2026-10-14T11:00:00.000Z' },
-    ], 'Paimon')).toEqual({ title: 'You accepted this ticket', createdAt: '2026-10-14T10:00:00.000Z' });
-    expect(latestUserAction([], 'Paimon')).toBeNull();
+    ], 'Juniper')).toEqual({ title: 'You accepted this ticket', createdAt: '2026-10-14T10:00:00.000Z' });
+    expect(latestUserAction([], 'Juniper')).toBeNull();
   });
 
   it('calls Lead by its name in the receipt', () => {

@@ -9,7 +9,7 @@ import WebSocket from "ws";
 import {
   addInbox, createItem, createPairing, listInbox, openDb, redeemPairing, writeBusyPlacement, type Db,
 } from "@pi-lead-child/store";
-import { SYSTEM_TURN_ORIGINS } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, SYSTEM_TURN_ORIGINS } from "@pi-lead-child/protocol";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { startDaemon } from "../src/server.js";
 import { shortenDigestWait } from "./digest-wait.js";
@@ -585,7 +585,7 @@ describe("immediate notifications", () => {
        VALUES (?, 'terminal_handoff_failed', 'immediate', ?, '', ?)`,
     ).run(itemId, "没人播报的通知", new Date(Date.now() - 60_000).toISOString());
     const { desktop } = await start(stubLead("error"));
-    await vi.waitFor(() => expect(desktop.some((text) => text.startsWith("Paimon offline "))).toBe(true));
+    await vi.waitFor(() => expect(desktop.some((text) => text.startsWith(`${DEFAULT_LEAD_NAME} offline `))).toBe(true));
     const [summary] = db.prepare("SELECT assistant_text, state, origin_binding_id FROM channel_turns WHERE origin_kind=?")
       .all(SYSTEM_TURN_ORIGINS.fallbackNotice) as Array<{ assistant_text: string; state: string; origin_binding_id: string | null }>;
     expect(summary).toMatchObject({ state: "completed", origin_binding_id: null });

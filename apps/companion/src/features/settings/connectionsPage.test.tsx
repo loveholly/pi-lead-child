@@ -11,6 +11,7 @@ import { ConnectionDetail } from './ConnectionDetail';
 import { ConnectionsSection } from './ConnectionsSection';
 import { connectionSecondLine, connectionStatus, groupConnections, serverUrlProblem, toolCountLabel } from './connectionModel';
 import { SettingsHome } from './SettingsHome';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 const nav = vi.hoisted(() => ({
   pathname: '/settings/connections',
@@ -220,7 +221,7 @@ describe('a connection’s detail', () => {
     renderWithRuntime(<ConnectionDetail connectionKey="atlassian" />, runtime);
 
     fireEvent.click(screen.getByTestId('connection-disconnect'));
-    expect(screen.getByTestId('connection-disconnect-confirm').textContent).toContain('After you disconnect, Paimon cannot use this account.');
+    expect(screen.getByTestId('connection-disconnect-confirm').textContent).toContain(`After you disconnect, ${DEFAULT_LEAD_NAME} cannot use this account.`);
     fireEvent.click(within(screen.getByTestId('connection-disconnect-confirm')).getByText('Cancel'));
     expect(screen.queryByTestId('connection-disconnect-confirm')).toBeNull();
     expect(client.disconnectConnection).not.toHaveBeenCalled();

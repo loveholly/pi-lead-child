@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { connectionsRuntime, renderWithRuntime, type FakeConnectionClient } from '../../../test/connections';
 import { SurfaceView } from './SurfaceView';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -74,7 +75,7 @@ describe('the memory switch card', () => {
       confirmMemorySwitch: vi.fn(async () => ({ memory: {}, switch: { ...rerankOnly, state: 'applied' } })),
     });
     await act(async () => { renderWithRuntime(<SurfaceView surface={surface()} />, runtime); });
-    expect(screen.getByTestId('surface-memory-switch-hint').textContent).toBe('If you do not switch: Reranking changes to "Off". You can also change this later in Settings → Paimon → Memory.');
+    expect(screen.getByTestId('surface-memory-switch-hint').textContent).toBe(`If you do not switch: Reranking changes to "Off". You can also change this later in Settings → ${DEFAULT_LEAD_NAME} → Memory.`);
     await act(async () => { fireEvent.click(screen.getByTestId('surface-memory-switch-approve')); });
     expect(screen.getByTestId('surface-memory-switch-result').textContent).toBe('Switched. Reranking now uses the decision model.');
   });
@@ -86,7 +87,7 @@ describe('the memory switch card', () => {
       confirmMemorySwitch: vi.fn(async () => ({ memory: {}, switch: { ...both, state: 'rejected' } })),
     });
     await act(async () => { renderWithRuntime(<SurfaceView surface={surface()} />, runtime); });
-    expect(screen.getByTestId('surface-memory-switch-hint').textContent).toBe('If you do not switch: Embedding stays the same. Reranking changes to "Off". You can also change this later in Settings → Paimon → Memory.');
+    expect(screen.getByTestId('surface-memory-switch-hint').textContent).toBe(`If you do not switch: Embedding stays the same. Reranking changes to "Off". You can also change this later in Settings → ${DEFAULT_LEAD_NAME} → Memory.`);
     await act(async () => { fireEvent.click(screen.getByTestId('surface-memory-switch-reject')); });
     expect(screen.getByTestId('surface-memory-switch-result').textContent).toBe('Not switched. Embedding stays the same. Reranking changes to "Off".');
   });

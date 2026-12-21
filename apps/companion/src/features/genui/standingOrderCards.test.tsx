@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// 会话里的常设指令确认卡（工单 10）：Paimon 提了更放开的修改后发一张 StandingOrderChangeConfirm，卡片只带审批号，
+// 会话里的常设指令确认卡（工单 10）：Lead 提了更放开的修改后发一张 StandingOrderChangeConfirm，卡片只带审批号，
 // 内容和状态从 /v1/standing-order-proposals/:id 实时读取；批准只来自你按的按钮。
 import { ControlPlaneClientError } from '@pi-lead-child/client';
 import type { UiSurface } from '@pi-lead-child/protocol';
@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { connectionsRuntime, renderWithRuntime, type FakeConnectionClient } from '../../../test/connections';
 import { proposal } from '../../../test/standingOrders';
 import { SurfaceView } from './SurfaceView';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -17,7 +18,7 @@ const APPROVAL = 42;
 
 function surface(): UiSurface {
   return {
-    id: 'surface-standing-order', catalogVersion: 1, root: 'card', fallbackText: 'Paimon 想改一条常设指令，要你批准。',
+    id: 'surface-standing-order', catalogVersion: 1, root: 'card', fallbackText: `${DEFAULT_LEAD_NAME} 想改一条常设指令，要你批准。`,
     nodes: [{ id: 'card', type: 'StandingOrderChangeConfirm', props: { approval: APPROVAL } }],
   };
 }
@@ -36,8 +37,8 @@ describe('the standing order change card', () => {
     await act(async () => { renderWithRuntime(<SurfaceView surface={surface()} />, runtime); });
     expect((client as any).standingOrderProposal).toHaveBeenCalledWith(APPROVAL, expect.any(AbortSignal));
     const card = screen.getByTestId(`surface-standing-order-${APPROVAL}`);
-    expect(card.textContent).toContain('Paimon wants to change "要叫醒 Paimon 的事告诉 Paimon"');
-    expect(screen.getByTestId(`surface-standing-order-${APPROVAL}-reason`).textContent).toBe('Reason from Paimon: blocker 太多，先进摘要');
+    expect(card.textContent).toContain(`${DEFAULT_LEAD_NAME} wants to change "要叫醒 ${DEFAULT_LEAD_NAME} 的事告诉 ${DEFAULT_LEAD_NAME}"`);
+    expect(screen.getByTestId(`surface-standing-order-${APPROVAL}-reason`).textContent).toBe(`Reason from ${DEFAULT_LEAD_NAME}: blocker 太多，先进摘要`);
     // 只列更放开的几项：这是要你看的理由。
     expect(screen.getByTestId(`surface-standing-order-${APPROVAL}-concern-0`).textContent).toContain('交给人的更少');
     expect(screen.queryByTestId(`surface-standing-order-${APPROVAL}-concern-1`)).toBeNull();

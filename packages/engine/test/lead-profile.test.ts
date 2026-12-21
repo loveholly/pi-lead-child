@@ -11,6 +11,7 @@ import {
 } from "@pi-lead-child/store";
 import { updateDesignPreferences } from "../src/design-preferences.js";
 import { LeadProfileError, revertLeadProfile, updateLeadProfile } from "../src/lead-profile.js";
+import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
 let db: Db;
 
@@ -30,9 +31,9 @@ function performed() {
 }
 
 describe("updateLeadProfile", () => {
-  it("starts as Paimon with no persona or interaction style", () => {
-    expect(getLeadProfile(db)).toEqual({ name: "Paimon", persona: "", interactionStyle: "", updatedAt: null, updatedBy: null });
-    expect(leadDisplayName(db)).toBe("Paimon");
+  it(`starts as ${DEFAULT_LEAD_NAME} with no persona or interaction style`, () => {
+    expect(getLeadProfile(db)).toEqual({ name: DEFAULT_LEAD_NAME, persona: "", interactionStyle: "", updatedAt: null, updatedBy: null });
+    expect(leadDisplayName(db)).toBe(DEFAULT_LEAD_NAME);
   });
 
   it("saves the user's change, records an owner action and asks clients to reload", () => {
@@ -54,11 +55,11 @@ describe("updateLeadProfile", () => {
     expect(performed()[0]!.payload).toMatchObject({
       action: "lead.profile",
       target: { label: "Identity and style of Jarvis" },
-      summary: 'Changed the assistant name from "Paimon" to "Jarvis", changed how Jarvis interacts with you',
+      summary: `Changed the assistant name from "${DEFAULT_LEAD_NAME}" to "Jarvis", changed how Jarvis interacts with you`,
       detail: { fields: ["name", "interactionStyle"] },
       undo: {
         kind: "lead_profile",
-        before: { name: "Paimon", persona: "", interactionStyle: "" },
+        before: { name: DEFAULT_LEAD_NAME, persona: "", interactionStyle: "" },
         after: { name: "Jarvis", persona: "", interactionStyle: "先给结论，最多三句" },
       },
     });
@@ -68,7 +69,7 @@ describe("updateLeadProfile", () => {
     const binding = web();
     const published: string[] = [];
     const outcome = updateLeadProfile(db, {
-      request: { name: "Paimon" }, caller: { kind: "user", credential: binding, source: SOURCE },
+      request: { name: DEFAULT_LEAD_NAME }, caller: { kind: "user", credential: binding, source: SOURCE },
       publish: (resource) => published.push(resource),
     });
     expect(outcome.changed).toBe(false);
@@ -113,7 +114,7 @@ describe("updateLeadProfile", () => {
     createTurn(db, { id: "turn-revoked", originBindingId: other.id, originKind: "paired:companion", userText: "…", state: "streaming" });
     revokeBinding(db, other.id);
     expect(refused("turn-revoked").message).toContain("设置 → 身份与风格");
-    expect(getLeadProfile(db).name).toBe("Paimon");
+    expect(getLeadProfile(db).name).toBe(DEFAULT_LEAD_NAME);
 
     createTurn(db, { id: "turn-user", originBindingId: binding.id, originKind: "paired:companion", userText: "以后叫你 Jarvis", state: "streaming" });
     const outcome = updateLeadProfile(db, { request: { name: "Jarvis" }, caller: { kind: "lead", turnId: "turn-user" } });
@@ -123,7 +124,7 @@ describe("updateLeadProfile", () => {
       level: "interrupt",
       payload: {
         action: "lead.profile",
-        summary: 'Jarvis changed the assistant name from "Paimon" to "Jarvis" for you',
+        summary: `Jarvis changed the assistant name from "${DEFAULT_LEAD_NAME}" to "Jarvis" for you`,
         detail: { sourceTurnId: "turn-user" },
         credential: { bindingId: binding.id },
         source: { client: "lead" },
@@ -142,7 +143,7 @@ describe("updateLeadProfile in Chinese", () => {
     });
     expect(performed()[0]!.payload).toMatchObject({
       target: { label: "Jarvis 的身份与风格" },
-      summary: "把助手的名字从「Paimon」改成「Jarvis」，改了 Jarvis 的人格",
+      summary: `把助手的名字从「${DEFAULT_LEAD_NAME}」改成「Jarvis」，改了 Jarvis 的人格`,
     });
     expect(() => updateLeadProfile(db, { request: { name: "   " }, caller: { kind: "user" } })).toThrow("名字不能是空的");
     expect(() => updateLeadProfile(db, { request: { name: 7 } as never, caller: { kind: "user" } }))
@@ -152,7 +153,7 @@ describe("updateLeadProfile in Chinese", () => {
 
 describe("revertLeadProfile", () => {
   it("restores the earlier profile only while it is still the changed one", () => {
-    const before = { name: "Paimon", persona: "", interactionStyle: "" };
+    const before = { name: DEFAULT_LEAD_NAME, persona: "", interactionStyle: "" };
     const after = { name: "Jarvis", persona: "管家", interactionStyle: "" };
     updateLeadProfile(db, { request: after, caller: { kind: "user" } });
     expect(revertLeadProfile(db, { before, after })).toBe("reverted");

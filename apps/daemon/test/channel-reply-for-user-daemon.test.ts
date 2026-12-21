@@ -16,7 +16,7 @@ import { tempDir } from "@pi-lead-child/core/testing";
 import { createLeadTools } from "@pi-lead-child/lead";
 import { withCallObserver } from "@pi-lead-child/engine";
 import { cardIdOf, FakeSlack, scriptedSmartModel } from "@pi-lead-child/engine/testing";
-import { MESSAGE_EVENT_KIND, UI_ACTION_PERFORMED_KIND } from "@pi-lead-child/protocol";
+import { DEFAULT_LEAD_NAME, MESSAGE_EVENT_KIND, UI_ACTION_PERFORMED_KIND } from "@pi-lead-child/protocol";
 import {
   addLeadFollowUp, completeTurn, createLoopbackBinding, createTurn, getChannelCard, getEvent, getLeadProfile, listEvents, listInbox, openDb,
   recordDecisionModelCall, type Db,
@@ -100,7 +100,7 @@ describe("Lead replies in a channel for the user", () => {
       target_type: "channel_card", target_id: String(lisi), action: "send_edited", input: { text: "开，十点" }, reason: "用户早上说明天的会照常十点",
     });
     expect(woken).toMatchObject({ authority: "lead", result: { card: { id: lisi, state: "auto_replied" } } });
-    expect(slack.sent("D0LISI").map((message) => message.text)).toEqual([":robot_face: Paimon (Assistant) · auto-reply for 我\n开，十点"]);
+    expect(slack.sent("D0LISI").map((message) => message.text)).toEqual([`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · auto-reply for 我\n开，十点`]);
 
     // 2. 用户本人在网页上说「帮我回张三，说能来，三点以后到」：Lead 用 reply_to_source 代他回复，不过信心检验，带 confirmed by 署名。
     await userTurn("turn-reply", "帮我回张三，说能来，三点以后到");
@@ -111,7 +111,7 @@ describe("Lead replies in a channel for the user", () => {
     expect(sent).toMatchObject({
       authority: "on_behalf", on_behalf_of_turn: "turn-reply", result: { sent: { outcome: "sent", card: { id: zhang, state: "replied" } } },
     });
-    expect(slack.sent("D0ZHANG").map((message) => message.text)).toEqual([":robot_face: Paimon (Assistant) · confirmed by 我\n能来，三点以后到。"]);
+    expect(slack.sent("D0ZHANG").map((message) => message.text)).toEqual([`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · confirmed by 我\n能来，三点以后到。`]);
     // 卡写明是 Lead 凭用户哪一轮代他回的。
     expect(getChannelCard(db, zhang)).toMatchObject({ state: "replied", resolution: { by: "lead for user via turn:turn-reply", action: "send_message" } });
 
@@ -159,7 +159,7 @@ describe("Lead replies in a channel for the user", () => {
       target_type: "channel_conversation", target_id: "slack:@U0OLIVER", action: "send_message",
       input: { text: "demo 明天上线。", words: "assistant" }, reason: "用户说跟 oliver 说一声 demo 明天上线",
     });
-    expect(slack.sent("D0OLIVER").map((message) => message.text)).toEqual([":robot_face: Paimon (Assistant) · confirmed by 我\ndemo 明天上线。"]);
+    expect(slack.sent("D0OLIVER").map((message) => message.text)).toEqual([`:robot_face: ${DEFAULT_LEAD_NAME} (Assistant) · confirmed by 我\ndemo 明天上线。`]);
 
     // 被事件叫醒的一轮也能直接发，记成 Lead 自己做的。
     const woken = await result("perform_action", null, {

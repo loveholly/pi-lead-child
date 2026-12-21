@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Lead 的名字（设置 → 身份与风格，2026-10-22）：会话里称呼 Lead 的地方都用它，缺省是 Paimon。
+// Lead 的名字（设置 → 身份与风格，2026-10-22）：会话里称呼 Lead 的地方都用它，缺省名是 DEFAULT_LEAD_NAME。
 // 改名以后 Lead 的回复照样是 Lead 的回复：「是不是系统通知」看这一轮的来源，不看发送者标签的文字。
 // 以前的判断是 sender !== 'Lead'：名字一改，Lead 的每一条回复都会铺上系统通知的底色。
 import type { ConversationTurn, LeadProfileDto } from '@pi-lead-child/protocol';
@@ -10,6 +10,7 @@ import { cssVar, renderUI } from '../../../test/render';
 import { CompanionRuntimeProvider } from '../../state/CompanionStateProvider';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { formatConversationTime, LeadConversation } from './LeadConversation';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 // 方案 C（2026-10-28，主题 11.14）：顶栏的 Lead 身份只在手机上和左栏收起时出现，这里按左栏收起渲染。
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
@@ -65,13 +66,13 @@ describe('the name of Lead in the conversation', () => {
     render(JARVIS);
     const identity = screen.getByTestId('lead-identity');
     expect(identity.textContent).toContain('Jarvis');
-    expect(identity.textContent).not.toContain('Paimon');
+    expect(identity.textContent).not.toContain(DEFAULT_LEAD_NAME);
     expect(screen.getByTestId('lead-status-dot').getAttribute('aria-label')).toBe('Jarvis is online');
     expect(screen.getByPlaceholderText('Message Jarvis')).toBeTruthy();
     expect(screen.getByText(`Jarvis · ${formatConversationTime(reply.createdAt, undefined, 'en')}`)).toBeTruthy();
     // Lead 自己发起的回合也只写 Lead 的名字（方案 A）。
     expect(screen.getByText(`Jarvis · ${formatConversationTime(proactive.createdAt, undefined, 'en')}`)).toBeTruthy();
-    expect(screen.queryByText(/Paimon|Lead ·/)).toBeNull();
+    expect(screen.queryByText(new RegExp(`${DEFAULT_LEAD_NAME}|Lead ·`))).toBeNull();
   });
 
   it('regression 2026-10-22: keeps Lead replies off the system notice surface after a rename', () => {
@@ -83,11 +84,11 @@ describe('the name of Lead in the conversation', () => {
     expect(onNoticeSurface(screen.getByText('有人绕过 API 改了账本里的设置。'))).toBe(true);
   });
 
-  it('says Paimon before the profile arrives', () => {
+  it(`says ${DEFAULT_LEAD_NAME} before the profile arrives`, () => {
     render(null);
-    expect(screen.getByTestId('lead-identity').textContent).toContain('Paimon');
-    expect(screen.getByPlaceholderText('Message Paimon')).toBeTruthy();
-    expect(screen.getByText(`Paimon · ${formatConversationTime(reply.createdAt, undefined, 'en')}`)).toBeTruthy();
+    expect(screen.getByTestId('lead-identity').textContent).toContain(DEFAULT_LEAD_NAME);
+    expect(screen.getByPlaceholderText(`Message ${DEFAULT_LEAD_NAME}`)).toBeTruthy();
+    expect(screen.getByText(`${DEFAULT_LEAD_NAME} · ${formatConversationTime(reply.createdAt, undefined, 'en')}`)).toBeTruthy();
     expect(onNoticeSurface(screen.getByText('今天有三件事。'))).toBe(false);
   });
 });

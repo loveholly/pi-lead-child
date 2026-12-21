@@ -84,7 +84,7 @@ function preRenameMachine(overrides: Partial<DesktopInstallDeps> = {}) {
   const { home, supportDir } = fakeHome("plc-takeover-a-");
   const runtime = installedRuntime(supportDir);
   mkdirSync(join(runtime.dataDir, "shell"), { recursive: true });
-  writeFileSync(join(runtime.dataDir, "shell", "lead-name.json"), "{\"name\":\"Paimon\"}\n");
+  writeFileSync(join(runtime.dataDir, "shell", "lead-name.json"), "{\"name\":\"Juniper\"}\n");
   const oldDir = join(home, ".pi-lead-child");
   seedLedger(oldDir);
   const checkout = join(home, "src", "plc");
@@ -132,7 +132,7 @@ describe("taking over an installation with the pre-rename names (case A)", () =>
     // 数据：旧目录没了，新目录里是旧目录的全部内容加上 App 的 runtime/、shell/。
     expect(existsSync(f.oldDir)).toBe(false);
     expect(listing(f.runtime.dataDir)).toEqual(expect.arrayContaining(["backups", "config.json", "hindsight", "plc.db", "runtime", "shell"]));
-    expect(readFileSync(join(f.runtime.dataDir, "shell", "lead-name.json"), "utf8")).toContain("Paimon");
+    expect(readFileSync(join(f.runtime.dataDir, "shell", "lead-name.json"), "utf8")).toContain("Juniper");
     expect(readdirSync(join(f.runtime.dataDir, "backups"))).toEqual([expect.stringMatching(/^pre-rename-.*\.db$/)]);
     const after = ledger(f.runtime.dataDir);
     expect(after.items.map((item) => item.workdir)).toEqual(before.items.map((item) => item.workdir.replace(f.oldDir, f.runtime.dataDir)));

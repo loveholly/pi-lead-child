@@ -12,6 +12,7 @@ import { renderUI } from '../../../test/render';
 import { CompanionRuntimeProvider } from '../../state/CompanionStateProvider';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { formatConversationDate, formatConversationTime, LeadConversation } from './LeadConversation';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -70,8 +71,8 @@ describe('the order of the Lead conversation', () => {
     // 兜底通知画成停摆卡片（incidentCard.test.tsx）。
     const notice = screen.getByTestId('incident-card');
     const voiced = screen.getByText('通知播报：#66 的对话没答上。');
-    // 2026-10-15 用户决定（方案 A）：Lead 主动发起的回合也只写「Lead 的名字 · 时间」（缺省 Paimon）。
-    expect(screen.getByText(`Paimon · ${formatConversationTime(voicing.createdAt, undefined, 'en')}`)).toBeTruthy();
+    // 2026-10-15 用户决定（方案 A）：Lead 主动发起的回合也只写「Lead 的名字 · 时间」（缺省是 DEFAULT_LEAD_NAME）。
+    expect(screen.getByText(`${DEFAULT_LEAD_NAME} · ${formatConversationTime(voicing.createdAt, undefined, 'en')}`)).toBeTruthy();
     expect(before(voiced, notice)).toBe(true);
   });
 

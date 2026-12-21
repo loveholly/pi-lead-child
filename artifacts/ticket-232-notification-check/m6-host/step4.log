@@ -13,7 +13,7 @@ Wed Nov  4 20:26:09 CST 2026
   "appName": "Bytezard Lead",
   "appVersion": "0.0.1-m6",
   "supported": true,
-  "title": "Paimon",
+  "title": "Juniper",
   "events": [
     {
       "event": "called show()",

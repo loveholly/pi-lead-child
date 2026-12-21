@@ -21,6 +21,7 @@ import {
   ticketRailCaption,
   type Ticket,
 } from './model';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 const groupedTickets: Ticket[] = [
   { id: '42', title: 'A', summary: '', kind: 'task', hasRun: true, status: 'active', statusLabel: '', priority: 'high', priorityLabel: '', project: 'pi-lead-child', runtimeLabel: '运行中', heartbeat: true, needsAttention: false, agentLabel: 'child #73', runtimeName: 'codex', elapsedMs: 372_000, progressPercent: 62, turn: 'running' },
@@ -320,10 +321,10 @@ describe('workspace model', () => {
     expect(handled).toMatchObject({ needsAttention: false, needsUser: null, leadHandling: true, turn: 'lead' });
     // 它是 Lead 的回合（ticketTurn），进展开的「Lead 处理中」组，不进「等你」，也不标红。
     expect(groupForTicket(handled)).toBe('lead');
-    expect(formatTicketHeartbeatLabel(handled)).toBe('Paimon is handling it');
-    expect(ticketRailCaption(handled)).toBe('#91 · Paimon is handling it');
+    expect(formatTicketHeartbeatLabel(handled)).toBe(`${DEFAULT_LEAD_NAME} is handling it`);
+    expect(ticketRailCaption(handled)).toBe(`#91 · ${DEFAULT_LEAD_NAME} is handling it`);
     expect(ticketAttentionReason(handled)).toBeNull();
-    expect(ticketNextActionPresentation(handled)).toMatchObject({ label: 'Paimon is handling it', tone: 'info' });
+    expect(ticketNextActionPresentation(handled)).toMatchObject({ label: `${DEFAULT_LEAD_NAME} is handling it`, tone: 'info' });
 
     // Lead 处理不了、升级给了用户：又是「需要你介入」。
     const escalated = ticketSummaryToTicket({ ...base, attention: { pendingApprovalCount: 0, blockerCount: 1 } });
@@ -347,9 +348,9 @@ describe('workspace model', () => {
     };
     const ticket = ticketSummaryToTicket(owed);
     expect(ticket.needsUser).toBe('decision');
-    expect(ticket.statusLabel).not.toBe('Paimon is handling it');
-    expect(ticket.runtimeLabel).not.toBe('Paimon is handling it');
-    expect(formatTicketHeartbeatLabel(ticket)).not.toBe('Paimon is handling it');
+    expect(ticket.statusLabel).not.toBe(`${DEFAULT_LEAD_NAME} is handling it`);
+    expect(ticket.runtimeLabel).not.toBe(`${DEFAULT_LEAD_NAME} is handling it`);
+    expect(formatTicketHeartbeatLabel(ticket)).not.toBe(`${DEFAULT_LEAD_NAME} is handling it`);
   });
 
   it('keeps ticket details focused on tabs and ticket-level elapsed timing', () => {

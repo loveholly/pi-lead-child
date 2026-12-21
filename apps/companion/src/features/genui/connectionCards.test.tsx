@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { connection, connectionsRuntime, deferred, renderWithRuntime } from '../../../test/connections';
 import { SurfaceView } from './SurfaceView';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -55,7 +56,7 @@ describe('the connect card', () => {
     const card = screen.getByTestId('surface-connection-notion');
     expect(card.textContent).toContain('Connect: Notion');
     expect(card.textContent).toContain('要读你上周的会议记录');
-    expect(card.textContent).toContain('After you connect, Paimon can 搜索和读 Notion 页面');
+    expect(card.textContent).toContain(`After you connect, ${DEFAULT_LEAD_NAME} can 搜索和读 Notion 页面`);
 
     fireEvent.click(screen.getByTestId('surface-connect-notion'));
     // 和设置页一样：新窗口在点击里打开，再发请求。

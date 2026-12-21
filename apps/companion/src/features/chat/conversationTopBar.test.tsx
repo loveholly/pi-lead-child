@@ -9,6 +9,7 @@ import { renderUI } from '../../../test/render';
 import { CompanionRuntimeProvider } from '../../state/CompanionStateProvider';
 import { createCompanionStateRuntime, type CompanionRuntimeDependencies } from '../../state/runtime';
 import { LeadConversation } from './LeadConversation';
+import { DEFAULT_LEAD_NAME } from '@pi-lead-child/protocol';
 
 vi.mock('expo-crypto', () => ({ getRandomBytesAsync: vi.fn(), digest: vi.fn(), CryptoDigestAlgorithm: {} }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useFocusEffect: () => {} }));
@@ -45,16 +46,16 @@ describe('the conversation top bar', () => {
   it('brings Fairy back to the top bar when the rail is closed', () => {
     render({ railOpen: false });
     const identity = screen.getByTestId('lead-identity');
-    expect(within(identity).getByRole('img', { name: 'Paimon' })).toBeTruthy();
+    expect(within(identity).getByRole('img', { name: DEFAULT_LEAD_NAME })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open the work list' })).toBeTruthy();
   });
 
   // 手机上没有顶栏，左上角是悬浮圆钮里的 Lead 形象（主题 11.20 H-2，2026-11-14 方案 F）。正常状态不写名字和「在线」。
   it('shows Fairy in the floating menu button on the phone, thinking while Lead is in a turn', () => {
     render({ compact: true }, { busy: true, entries: [] });
-    expect(within(screen.getByTestId('home-menu')).getByRole('img', { name: 'Paimon is thinking' })).toBeTruthy();
+    expect(within(screen.getByTestId('home-menu')).getByRole('img', { name: `${DEFAULT_LEAD_NAME} is thinking` })).toBeTruthy();
     expect(screen.queryByTestId('lead-identity')).toBeNull();
-    expect(within(screen.getByTestId('home-top-bar')).queryByText('Paimon')).toBeNull();
+    expect(within(screen.getByTestId('home-top-bar')).queryByText(DEFAULT_LEAD_NAME)).toBeNull();
   });
 
   it('hides the waiting button on the phone when nothing waits for you', () => {

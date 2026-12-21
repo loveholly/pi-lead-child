@@ -6,6 +6,7 @@
 //   · interrupt 级在输入框上方显示横幅，用户点「知道了」之前一直在；别的客户端确认了、别处已处理了，横幅也收起。
 import { ControlPlaneClientError } from '@pi-lead-child/client';
 import {
+  DEFAULT_LEAD_NAME,
   PROTOCOL_VERSION, type GatewayEvent, type LeadActivityCard, type LeadInterrupt, type LeadStatus, type Overview,
 } from '@pi-lead-child/protocol';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -124,7 +125,7 @@ describe('cards in Lead activity', () => {
       ],
     }));
 
-    expect(screen.getByText(/^Paimon handled 6 items in the background · /)).toBeTruthy();
+    expect(screen.getByText(new RegExp(`^${DEFAULT_LEAD_NAME} handled 6 items in the background · `))).toBeTruthy();
     // 块默认收起，每行只有一行字（2026-10-24）；依据和 Lead 的补充展开后才有。
     expect(screen.queryByTestId('lead-activity-basis')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
@@ -136,8 +137,8 @@ describe('cards in Lead activity', () => {
     expect(row('standing_order:inbox.no_wake@30').getAllByTestId('lead-activity-basis-item').map((item) => item.textContent)).toEqual(['Tell you about standing order changes']);
     expect(row('inbox:40').getByTestId('lead-activity-label').textContent).toBe('Deferred');
     expect(row('inbox:40').getByText('#9 核查报了缺陷')).toBeTruthy();
-    expect(row('inbox:40').getByTestId('lead-activity-note').textContent).toBe('Paimon: 等最终结论一起说');
-    expect(row('ticket:10@50').getByTestId('lead-activity-note').textContent).toBe('Paimon: Handled · 已经合进主分支');
+    expect(row('inbox:40').getByTestId('lead-activity-note').textContent).toBe(`${DEFAULT_LEAD_NAME}: 等最终结论一起说`);
+    expect(row('ticket:10@50').getByTestId('lead-activity-note').textContent).toBe(`${DEFAULT_LEAD_NAME}: Handled · 已经合进主分支`);
     expect(row('ticket:10@50').getAllByTestId('lead-activity-basis-item').map((item) => item.textContent)).toEqual(['inbox.no_wake v1', 'inbox.merge_attention v1']);
     expect(row('ticket:10@50').getByText('2 entries')).toBeTruthy();
     expect(row('ticket:11@60').getByTestId('lead-activity-label').textContent).toBe('Handled elsewhere');
@@ -168,7 +169,7 @@ describe('cards in Lead activity', () => {
       }),
     });
     expect(screen.getAllByTestId(/^lead-activity-ticket:/)).toHaveLength(1);
-    expect(row('ticket:7@10').getByTestId('lead-activity-note').textContent).toBe('Paimon: No action · 重试成功了，不用管');
+    expect(row('ticket:7@10').getByTestId('lead-activity-note').textContent).toBe(`${DEFAULT_LEAD_NAME}: No action · 重试成功了，不用管`);
     expect(screen.getAllByTestId('lead-activity-block')).toHaveLength(1);
     expect(runtime.control.getState().messageIdsBySession[SESSION] ?? []).toEqual([]);
 
@@ -183,7 +184,7 @@ describe('cards in Lead activity', () => {
 describe('the button on a Lead activity card', () => {
   const changed = (overrides: Partial<LeadActivityCard> = {}) => card({
     key: 'core_memory:12@70', entityKey: 'core_memory:12', entityVersion: 70, lastSeq: 70, ticketId: null, state: 'seen',
-    at: '2026-10-17T02:00:00.000Z', summary: 'Paimon 改了常驻偏好「周报语言」：原来「周报用中文」，现在「周报用英文」。依据：你上周说过',
+    at: '2026-10-17T02:00:00.000Z', summary: `${DEFAULT_LEAD_NAME} 改了常驻偏好「周报语言」：原来「周报用中文」，现在「周报用英文」。依据：你上周说过`,
     basis: [{ kind: 'rule', name: 'core_memory_change_reported' }],
     action: { target: { type: 'core_memory_change', id: '31' }, action: 'undo', label: '撤销' },
     ...overrides,
@@ -202,10 +203,10 @@ describe('the button on a Lead activity card', () => {
     await waitFor(() => expect(row('core_memory:12@70').getByTestId('lead-activity-action-core_memory:12@70').textContent).toBe('Done: 撤销'));
 
     // 网关推来同一张卡的新版本：没有 action，按钮消失，还是一行。
-    push(runtime, { card: changed({ entityVersion: 72, lastSeq: 71, summary: '你撤销了 Paimon 对常驻偏好「周报语言」的改动', action: undefined }) });
+    push(runtime, { card: changed({ entityVersion: 72, lastSeq: 71, summary: `你撤销了 ${DEFAULT_LEAD_NAME} 对常驻偏好「周报语言」的改动`, action: undefined }) });
     expect(screen.getAllByTestId(/^lead-activity-core_memory:/)).toHaveLength(1);
     expect(row('core_memory:12@70').queryByTestId('lead-activity-action-core_memory:12@70')).toBeNull();
-    expect(row('core_memory:12@70').getByText('你撤销了 Paimon 对常驻偏好「周报语言」的改动')).toBeTruthy();
+    expect(row('core_memory:12@70').getByText(`你撤销了 ${DEFAULT_LEAD_NAME} 对常驻偏好「周报语言」的改动`)).toBeTruthy();
   });
 
   it('draws no button on a card without an action', () => {

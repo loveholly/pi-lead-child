@@ -27,10 +27,10 @@ const AVATAR: LeadAvatarDto = {
 };
 
 function preview(code: string): SlackEmojiPreview {
-  if (!code) return { code: '', status: 'none', imageUrl: null, reason: null, byline: 'Paimon (Assistant) · auto-reply for Leo' };
+  if (!code) return { code: '', status: 'none', imageUrl: null, reason: null, byline: 'Juniper (Assistant) · auto-reply for Leo' };
   return code === ':robot_face:'
-    ? { code, status: 'custom', imageUrl: 'https://emoji.slack-edge.com/T1/robot_face/abc.gif', reason: null, byline: 'Paimon (Assistant) · auto-reply for Leo' }
-    : { code, status: 'not_found', imageUrl: null, reason: null, byline: 'Paimon (Assistant) · auto-reply for Leo' };
+    ? { code, status: 'custom', imageUrl: 'https://emoji.slack-edge.com/T1/robot_face/abc.gif', reason: null, byline: 'Juniper (Assistant) · auto-reply for Leo' }
+    : { code, status: 'not_found', imageUrl: null, reason: null, byline: 'Juniper (Assistant) · auto-reply for Leo' };
 }
 
 function avatarRuntime(initial: LeadAvatarDto) {
@@ -78,7 +78,7 @@ describe('the avatar card', () => {
     const { runtime, client } = avatarRuntime(AVATAR);
     renderWithRuntime(<LeadAvatarSection />, runtime);
     await waitFor(() => expect(screen.getByTestId('slack-byline-preview-emoji')).toBeTruthy());
-    expect(screen.getByTestId('slack-byline-preview-text').textContent).toBe('Paimon (Assistant) · auto-reply for Leo');
+    expect(screen.getByTestId('slack-byline-preview-text').textContent).toBe('Juniper (Assistant) · auto-reply for Leo');
     expect(screen.getByTestId('slack-byline-emoji-save').getAttribute('aria-disabled')).toBe('true');
 
     // 写法不对：说明，不能保存，不去查。
