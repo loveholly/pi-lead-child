@@ -13,7 +13,14 @@ describe("the fake model of the Linux end-to-end check", () => {
   it("answers an executor that also has review_verdict as an executor: bash first, then ticket_update", () => {
     expect(isReviewer(executor)).toBe(false);
     expect(nextTurn(executor).tool).toBe("bash");
-    expect(nextTurn({ ...executor, messages: [...executor.messages, { role: "tool", content: "ok" }] }).tool).toBe("ticket_update");
+    expect(nextTurn({ ...executor, messages: [...executor.messages, { role: "tool", content: "written on Linux in the sandbox" }] }).tool)
+      .toBe("ticket_update");
+  });
+
+  it("does not move the ticket to review when bash did not write the proof file", () => {
+    const turn = nextTurn({ ...executor, messages: [...executor.messages, { role: "tool", content: "bwrap: setting up uid map: Permission denied" }] });
+    expect(turn.tool).toBeUndefined();
+    expect(turn.text).toContain("Permission denied");
   });
 
   it("answers a reviewer, named in the prompt, with review_verdict pass", () => {

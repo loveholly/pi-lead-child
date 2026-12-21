@@ -146,7 +146,7 @@ jobs:
           EOF
           echo '{"defaultProvider":"e2e-fake","defaultModel":"fake-model"}' > ~/.pi/agent/settings.json
           mkdir -p "$RUNNER_TEMP/evidence"
-          nohup node scripts/linux/e2e/fake-model.mjs --port 18080 --log "$RUNNER_TEMP/evidence/fake-model.jsonl" > "$RUNNER_TEMP/evidence/fake-model.out" 2>&1 &
+          nohup node scripts/linux/e2e/fake-model.mjs --port 18080 --log "$RUNNER_TEMP/evidence/fake-model.log" > "$RUNNER_TEMP/evidence/fake-model.out" 2>&1 &
           sleep 1
 
       - name: Install as the README says (apt-get installs the packages)
@@ -239,7 +239,7 @@ jobs:
   install-arch:
     needs: [package]
     runs-on: ubuntu-24.04
-    # --privileged：容器里的 root 才能让 bubblewrap 建命名空间，最小任务的命令要在沙箱里跑。
+    # --privileged：容器里才能放开用户命名空间（见下面的步骤），最小任务的命令要在 bubblewrap 沙箱里跑。
     container:
       image: archlinux:latest
       options: --privileged
@@ -260,28 +260,41 @@ jobs:
       - name: Let bubblewrap create user namespaces
         run: echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns || true
 
-      - name: Point pi at the local fake model
+      # 和 install-ubuntu、和 Omarchy 上的用户一样，用普通用户装和跑：容器里缺省是 root，HOME 是 /github/home，
+      # 沙箱在 root 下走另一条路（sandbox-runtime 给 uid 0 套嵌套的用户命名空间），install.sh 平常也拒绝 root。
+      # 2026-12-21：以 root 跑时最小任务的执行者没在工作目录里写出 e2e-proof.txt。
+      # sudo 不要密码，install.sh 用它跑 pacman，和桌面机器上一样。
+      - name: Create a normal user with sudo
         run: |
-          mkdir -p ~/.pi/agent evidence
+          # 新容器的软件包数据库是空的：先同步并升级一次（Arch 不支持只同步不升级）。
+          pacman -Syu --noconfirm sudo 2>&1 | tail -n 3
+          useradd --create-home --shell /bin/bash plcuser
+          echo 'plcuser ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/plcuser
+          chmod 0440 /etc/sudoers.d/plcuser
+          mkdir -p evidence
+          chown -R plcuser:plcuser "$GITHUB_WORKSPACE"
+          # 每一步的脚本写在 RUNNER_TEMP 里，plcuser 要能读到。
+          chmod 755 "$RUNNER_TEMP"
+
+      - name: Point pi at the local fake model
+        shell: sudo -u plcuser -H bash --noprofile --norc -eo pipefail {0}
+        run: |
+          mkdir -p ~/.pi/agent
           cat > ~/.pi/agent/models.json <<'EOF'
           {"providers":{"e2e-fake":{"baseUrl":"http://127.0.0.1:18080/v1","api":"openai-completions","apiKey":"not-a-secret","models":[{"id":"fake-model","name":"Fake model","contextWindow":32000,"maxTokens":1000}]}}}
           EOF
           echo '{"defaultProvider":"e2e-fake","defaultModel":"fake-model"}' > ~/.pi/agent/settings.json
 
-      # 容器里只有 root。install.sh 平常拒绝 root（它用 sudo 装包），这里明确允许；root 装包不用 sudo。
-      # --install-deps 让脚本自己用 pacman 装缺的包；不加时它只列出命令并停下。
+      # --install-deps 让脚本自己用 pacman（经 sudo）装缺的包；不加时它只列出命令并停下。
       - name: Install with the script (pacman installs the packages)
-        env:
-          PLC_ALLOW_ROOT: "1"
+        shell: sudo -u plcuser -H bash --noprofile --norc -eo pipefail {0}
         run: |
-          mkdir -p evidence
-          # 新容器的软件包数据库是空的：先同步并升级一次（Arch 不支持只同步不升级），install.sh 再装依赖。
-          pacman -Syu --noconfirm 2>&1 | tail -n 3
           bash dist-linux/install-linux.sh --install-deps \
             --archive dist-linux/bytezard-lead-runtime-*-linux-x64.tar.gz \
             --manifest dist-linux/manifest-linux-x64.json 2>&1 | tee evidence/install.log
 
       - name: The daemon runs
+        shell: sudo -u plcuser -H bash --noprofile --norc -eo pipefail {0}
         run: |
           for command in bwrap socat rg git secret-tool; do command -v "$command"; done | tee evidence/packages.txt
           ~/.local/bin/plc daemon status | tee evidence/daemon-status.txt
@@ -289,14 +302,16 @@ jobs:
 
       # 容器里没有 Node：假模型和最小任务都用装好的运行包自带的 Node（bin/lead-agent）跑。
       - name: Dispatch a minimal task (pi executor, sandboxed bash)
+        shell: sudo -u plcuser -H bash --noprofile --norc -eo pipefail {0}
         run: |
           node=~/.local/share/bytezard-lead/runtime/current/bin/lead-agent
-          nohup "$node" scripts/linux/e2e/fake-model.mjs --port 18080 --log evidence/fake-model.jsonl > evidence/fake-model.out 2>&1 &
+          nohup "$node" scripts/linux/e2e/fake-model.mjs --port 18080 --log evidence/fake-model.log > evidence/fake-model.out 2>&1 &
           sleep 1
           "$node" scripts/linux/e2e/minimal-task.mjs --timeout 600 2>&1 | tee evidence/minimal-task.log
 
       # 容器没有 systemd 用户实例和桌面会话，报告里服务和 Secret Service 那几项不算问题：这里只存报告，不按它判成败。
       - name: Host report (verify-linux-host.sh)
+        shell: sudo -u plcuser -H bash --noprofile --norc -eo pipefail {0}
         run: bash dist-linux/verify-linux-host.sh | tee evidence/verify-host.txt
 
       # 把证据的最后几行写成注释（annotation）：注释不用登录也能经 API 读到，作业日志和产物要登录才能看。

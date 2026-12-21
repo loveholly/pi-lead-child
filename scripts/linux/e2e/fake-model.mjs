@@ -44,6 +44,11 @@ function promptText(messages) {
     .join("\n");
 }
 
+function messageText(message) {
+  if (!message) return "";
+  return typeof message.content === "string" ? message.content : (message.content ?? []).map((part) => part?.text ?? "").join("");
+}
+
 export function isReviewer(body) {
   return promptText(body.messages ?? []).includes(REVIEWER_MARK);
 }
@@ -63,6 +68,10 @@ export function nextTurn(body) {
     return { tool: "bash", args: { command: `echo "written on $(uname -s) in the sandbox" > ${PROOF_FILE} && cat ${PROOF_FILE}` } };
   }
   if (toolResults === 1) {
+    // Only report the task done when bash really wrote the file; otherwise say what bash returned, so the ticket
+    // does not reach review without a proof file (2026-12-21, Arch).
+    const result = messageText(messages.filter((message) => message.role === "tool").at(-1));
+    if (!result.includes("written on")) return { text: `bash did not write ${PROOF_FILE}: ${result.slice(0, 500)}` };
     return {
       tool: "ticket_update",
       args: {
@@ -139,7 +148,11 @@ const server = createServer((request, response) => {
     const id = `fake${counter}`;
     const turn = nextTurn(body);
     const last = (body.messages ?? []).at(-1);
-    record({ request: counter, stream: Boolean(body.stream), lastRole: last?.role ?? null, tools: toolNames(body).length, reply: turn.tool ?? "text" });
+    record({
+      request: counter, stream: Boolean(body.stream), lastRole: last?.role ?? null, tools: toolNames(body).length,
+      reply: turn.tool ?? "text", ...(last?.role === "tool" ? { toolResult: messageText(last).slice(0, 300) } : {}),
+      ...(turn.text ? { text: turn.text.slice(0, 300) } : {}),
+    });
     if (body.stream) {
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       for (const chunk of streamChunks(body, turn, id)) response.write(`data: ${JSON.stringify(chunk)}\n\n`);
