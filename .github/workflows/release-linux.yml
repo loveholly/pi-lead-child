@@ -199,14 +199,19 @@ jobs:
           test "$(readlink ~/.local/share/bytezard-lead/runtime/current)" = "versions/0.0.2-ci.upgrade"
           ~/.local/bin/plc daemon status
 
-      # 失败时把证据的最后几行写成注释（annotation）：注释不用登录也能经 API 读到，作业日志要登录才能看。
+      # 把证据的最后几行写成注释（annotation）：注释不用登录也能经 API 读到，作业日志和产物要登录才能看。
+      # 通过时是 notice（工单里贴的实测证据从这里取），失败时是 error。一个步骤最多 10 条同类注释，这里的文件不超过 10 个。
       - name: Show the evidence as annotations
-        if: failure()
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
         run: |
+          level=notice
+          [ "$JOB_STATUS" = "success" ] || level=error
           for f in "$RUNNER_TEMP"/evidence/*.log "$RUNNER_TEMP"/evidence/*.txt; do
             [ -f "$f" ] || continue
             body="$(tail -n 40 "$f" | tr -d '\r' | sed -e 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
-            echo "::error title=$(basename "$f")::$body"
+            echo "::$level title=$(basename "$f")::$body"
           done
 
       - name: Keep the evidence
@@ -260,14 +265,19 @@ jobs:
       - name: Host report (verify-linux-host.sh)
         run: bash dist-linux/verify-linux-host.sh | tee evidence/verify-host.txt
 
-      # 失败时把证据的最后几行写成注释（annotation）：注释不用登录也能经 API 读到，作业日志要登录才能看。
+      # 把证据的最后几行写成注释（annotation）：注释不用登录也能经 API 读到，作业日志和产物要登录才能看。
+      # 通过时是 notice（工单里贴的实测证据从这里取），失败时是 error。一个步骤最多 10 条同类注释，这里的文件不超过 10 个。
       - name: Show the evidence as annotations
-        if: failure()
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
         run: |
+          level=notice
+          [ "$JOB_STATUS" = "success" ] || level=error
           for f in evidence/*.log evidence/*.txt; do
             [ -f "$f" ] || continue
             body="$(tail -n 40 "$f" | tr -d '\r' | sed -e 's/%/%25/g' | awk 'BEGIN { ORS = "%0A" } { print }')"
-            echo "::error title=$(basename "$f")::$body"
+            echo "::$level title=$(basename "$f")::$body"
           done
 
       - name: Upload the evidence
