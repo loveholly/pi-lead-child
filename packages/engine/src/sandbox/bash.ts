@@ -188,9 +188,10 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
         } finally {
           if (linux) sandbox.cleanupAfterCommand?.();
         }
-        // 别的进程（执行者、测试）共用同一个 home：它刚为不存在的路径建的占位文件，被这里当成已有的文件去挂载；
-        // 它的命令结束时删掉了占位文件，bubblewrap 在建沙箱时就报「Can't get type of source」，命令没有运行。
-        // 这时重新包一次再跑（最多 BWRAP_SETUP_ATTEMPTS 次）。别的失败照原样交出去。
+        // 别的进程（执行者、测试）共用同一个 home 和工作目录，也在同样的路径上建占位文件，命令结束时删掉。
+        // sandbox-runtime 只在同一个进程里等别的沙箱结束再删，管不到别的进程。被别的进程删掉时，沙箱没建成，
+        // 命令没有运行（BWRAP_SETUP_RACE 列出这几种报错）。这时重新包一次再跑（最多 BWRAP_SETUP_ATTEMPTS 次）。
+        // 别的失败照原样交出去。
         if (gate && result.exitCode !== 0 && gate.isSetupRace() && attempt < BWRAP_SETUP_ATTEMPTS) {
           await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
           continue;
@@ -202,8 +203,16 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
   };
 }
 
-// bubblewrap 建沙箱时找不到要挂载的源（别的进程刚删掉的占位文件）。只有这一种启动失败会重试。
-const BWRAP_SETUP_RACE = /^bwrap: Can't (?:get type of|find) source [^\n]*No such file or directory\s*$/;
+// 别的进程删掉占位文件时 bubblewrap 的报错。只有这几种启动失败会重试：
+// - 找不到要挂载的源：这里把别的进程建的占位文件当成已有的文件去挂载，挂载前它被删掉了。
+// - 绑定之后，重新挂载（加只读）时找不到目标、或者挂载表里没有它（工单 #816）：bubblewrap 已经把 /dev/null 绑到占位
+//   文件上，主机上的文件这时被删掉。Linux 删掉别的挂载命名空间里的挂载点时，会摘掉那里的挂载。
+//   重新挂载因别的原因失败（例如 Operation not permitted）不算。
+const BWRAP_SETUP_RACE = new RegExp(
+  "^bwrap: (?:Can't (?:get type of|find) source [^\\n]*No such file or directory"
+  + "|Can't bind mount [^\\n]* on [^\\n]*: (?:Unable to remount destination [^\\n]* with correct flags: No such file or directory"
+  + "|Unable to find [^\\n]* in mount table))\\s*$",
+);
 export const BWRAP_SETUP_ATTEMPTS = 3;
 
 /**

@@ -52,6 +52,27 @@ describe("BwrapSetupGate", () => {
     expect(gate.isSetupRace()).toBe(true);
   });
 
+  // 工单 #816，2026-12-21 PR #161、#162 的 CI：同一个竞争晚一步发生。bubblewrap 已经把 /dev/null 绑到占位文件上，
+  // 别的进程这时删掉了主机上的占位文件，绑定跟着脱落，bubblewrap 重新挂载或者查挂载表时找不到它。报错原文照抄。
+  it.each([
+    "bwrap: Can't bind mount /oldroot/dev/null on /newroot/home/alice/.local/share/keyrings: Unable to remount destination "
+      + "\"/newroot/home/alice/.local/share/keyrings\" with correct flags: No such file or directory\n",
+    "bwrap: Can't bind mount /oldroot/dev/null on /newroot/home/alice/work/acme/.gitconfig: Unable to find "
+      + "\"/newroot/home/alice/work/acme/.gitconfig\" in mount table\n",
+  ])("holds a mount point that vanished after the bind, and calls it a race: %s", (message) => {
+    const { out, gate } = collect();
+    gate.push(Buffer.from(message));
+    expect(out).toEqual([]);
+    expect(gate.isSetupRace()).toBe(true);
+  });
+
+  it("does not call a remount refused for another reason a race", () => {
+    const { gate } = collect();
+    gate.push(Buffer.from("bwrap: Can't bind mount /oldroot/dev/null on /newroot/home/alice/.bashrc: Unable to remount destination "
+      + "\"/newroot/home/alice/.bashrc\" with correct flags: Operation not permitted\n"));
+    expect(gate.isSetupRace()).toBe(false);
+  });
+
   it("passes other bwrap errors through when flushed, and does not call them a race", () => {
     const { out, gate } = collect();
     gate.push(Buffer.from("bwrap: setting up uid map: Permission denied\n"));
