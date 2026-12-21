@@ -1,3 +1,43 @@
+diff --git a/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.d.ts b/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.d.ts
+index 9a16855..675e07c 100644
+--- a/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.d.ts
++++ b/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.d.ts
+@@ -205,6 +205,11 @@ export declare class WorkingDirectoryChanged extends Error {
+ export declare function cleanupBwrapMountPoints(opts?: {
+     force?: boolean;
+ }): void;
++/**
++ * Hands the mount points tracked so far over to the caller and forgets them
++ * (pi-lead-child patch). The caller removes them from then on.
++ */
++export declare function takeBwrapMountPoints(): string[];
+ /**
+  * Detailed status of Linux sandbox dependencies
+  */
+diff --git a/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js b/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js
+index b3acba6..39a3fec 100644
+--- a/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js
++++ b/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js
+@@ -984,6 +984,19 @@ export function cleanupBwrapMountPoints(opts) {
+         closeBwrapArgsProfile(argsFd);
+     }
+ }
++/**
++ * Hands the mount points tracked so far over to the caller and forgets them
++ * (pi-lead-child patch). From then on the caller removes them, and neither
++ * cleanupBwrapMountPoints() nor the process-exit handler touches them. The
++ * per-process count above cannot see sandboxes of other processes that share
++ * the same home or working directory; a caller that coordinates with those
++ * removes a mount point only when none of them is running.
++ */
++export function takeBwrapMountPoints() {
++    const taken = [...bwrapMountPoints];
++    bwrapMountPoints.clear();
++    return taken;
++}
+ function isExecutable(p) {
+     try {
+         fs.accessSync(p, fs.constants.X_OK);
 diff --git a/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/macos-sandbox-utils.js b/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/macos-sandbox-utils.js
 index 0e598b6..fc84dfd 100644
 --- a/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/macos-sandbox-utils.js

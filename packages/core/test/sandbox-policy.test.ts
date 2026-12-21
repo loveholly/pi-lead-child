@@ -10,7 +10,7 @@ import {
 } from "../src/sandbox-policy.js";
 import {
   claudeSandboxSettings, deniedHomeWritesIn, parseSecretHosts, SANDBOX_DENY_WRITE_HOME, sandboxDenyWriteHomeLabels, SANDBOX_DEFAULT_DOMAINS, SANDBOX_EXTRA_DOMAINS_ENV, SANDBOX_SECRET_HOSTS_ENV,
-  sandboxAllowedDomains, sandboxCacheEnv, sandboxEnv, sandboxPolicy, sandboxWriteBlocker, sandboxRuntimeConfig, sandboxSecrets, sandboxToolNote,
+  sandboxAllowedDomains, sandboxCacheEnv, sandboxEnv, SANDBOX_MOUNT_POINT_DIR_ENV, sandboxMountPointDir, sandboxPolicy, sandboxWriteBlocker, sandboxRuntimeConfig, sandboxSecrets, sandboxToolNote,
 } from "../src/sandbox-policy.js";
 
 // Lead 要写这些路径时直接走 run_on_host（lead 的 hands.ts）：判断和清单都从 SANDBOX_DENY_WRITE_HOME 来。
@@ -338,6 +338,30 @@ describe("the Linux boundary", () => {
     expect(policy.denyRead).toContain(join(home, ".ssh/id_*"));
     expect(policy.denyRead).toContain(join(home, ".local/share/bytezard-lead", "connections.key"));
     resetHomeGitRepoCacheForTests();
+  });
+});
+
+// 工单 #817：占位挂载点的锁目录。沙箱里的命令能写的话，它可以换掉锁文件，让别的进程删掉它正用着的占位文件。
+describe("sandboxMountPointDir", () => {
+  it("is the same for every process of the account, whatever HOME says", () => {
+    expect(sandboxMountPointDir({})).toBe(sandboxMountPointDir({ HOME: "/home/alice/fake-home" }));
+    expect(sandboxMountPointDir({})).toMatch(/\/\.cache\/plc\/sandbox-mount-points$/);
+    expect(sandboxMountPointDir({ [SANDBOX_MOUNT_POINT_DIR_ENV]: "/tmp/plc-test-locks" })).toBe("/tmp/plc-test-locks");
+  });
+
+  it("is write-protected in the Linux sandbox only", () => {
+    const home = realpathSync(tempDir("plc-mp-home-"));
+    const dir = realpathSync(tempDir("plc-mp-locks-"));
+    const saved = process.env[SANDBOX_MOUNT_POINT_DIR_ENV];
+    process.env[SANDBOX_MOUNT_POINT_DIR_ENV] = dir;
+    try {
+      const input = { role: "executor" as const, writable: [], home, dataDir: join(home, ".plc"), env: {} };
+      expect(sandboxPolicy({ ...input, platform: "linux" }).denyWrite).toContain(dir);
+      expect(sandboxPolicy({ ...input, platform: "darwin" }).denyWrite).not.toContain(dir);
+    } finally {
+      if (saved === undefined) delete process.env[SANDBOX_MOUNT_POINT_DIR_ENV];
+      else process.env[SANDBOX_MOUNT_POINT_DIR_ENV] = saved;
+    }
   });
 });
 

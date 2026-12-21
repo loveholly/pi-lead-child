@@ -14,10 +14,10 @@
 // 这里只有边界，不调沙箱：Claude Code 用它自带的 sandbox 设置（claudeSandboxSettings），pi 和 Lead 用
 // @anthropic-ai/sandbox-runtime（engine 的 sandbox/bash.ts）。
 import { execFile, execFileSync } from "node:child_process";
-import { accessSync, constants as fsConstants, existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSecretEnvName, KNOWN_SECRET_ENV_NAMES } from "@pi-lead-child/protocol";
 import { installedDataDir } from "./pre-rename.js";
@@ -170,6 +170,41 @@ function realPath(path: string): string {
       return path;
     }
   }
+}
+
+// 测试用：换掉占位挂载点的锁所在的目录（sandboxMountPointDir）。同一次测试里的进程要用同一个值。
+export const SANDBOX_MOUNT_POINT_DIR_ENV = "PLC_SANDBOX_MOUNT_POINT_DIR";
+
+/**
+ * Linux：占位挂载点的锁和待删清单所在的目录（工单 #817，engine 的 sandbox/mount-points.ts）。
+ * daemon 里的 Lead、pi 执行者和并发跑的测试文件都要用同一个，所以按账号在系统里登记的 home 定，不跟 HOME 和 TMPDIR 走：
+ * 测试会换 HOME，每次执行有自己的 TMPDIR（工单 #809）。
+ */
+export function sandboxMountPointDir(env: Record<string, string | undefined> = process.env): string {
+  const override = env[SANDBOX_MOUNT_POINT_DIR_ENV];
+  if (override && isAbsolute(override)) return resolve(override);
+  let home = homedir();
+  try {
+    home = userInfo().homedir || home;
+  } catch {
+    // 系统里没有这个账号（容器里随便给的 uid）：用 HOME。
+  }
+  return join(home, ".cache", "plc", "sandbox-mount-points");
+}
+
+// Linux：沙箱里的命令不能写占位挂载点的锁目录。能写的话，它可以换掉锁文件，让别的进程以为没有沙箱在跑，
+// 删掉它的占位文件，它的禁写规则就脱落了。先建好目录：不存在时 sandbox-runtime 会在它的位置建占位文件，
+// 本进程之后就建不了这个目录。只在真的 Linux 上建（别的系统上测 Linux 的策略时不建）；建不了时照样挡住这个路径。
+function sandboxMountPointDenyWrite(): string[] {
+  const dir = sandboxMountPointDir();
+  if (process.platform === "linux") {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch {
+      // 建不了（例如上级是只读的）：挡住路径就够了。
+    }
+  }
+  return [dir];
 }
 
 // PATH 里在 home 下面的目录：往里放一个同名的程序（例如假的 git），用户下次在沙箱外跑这个命令时它就执行了。
@@ -544,6 +579,7 @@ export function sandboxPolicy(input: SandboxPolicyInput): SandboxPolicy {
       ...(linux ? linuxRepoDenyWrite(home) : []),
       ...dataDirDenyWrite(dataDir),
       ...homePathDirs(env, resolve(home)),
+      ...(linux ? sandboxMountPointDenyWrite() : []),
     ].map(realPath))],
     denyRead: [
       ...sandboxDenyReadHome(platform).map((path) => join(home, path)),
