@@ -8,7 +8,7 @@
 #   （签 bin/lead-agent，scripts/desktop/lib/agent-signing.ts）和打 dmg（electron-builder 的签名钩子 desktop/scripts/sign-app.cjs）
 #   这两步传进去，不打印。没有证书时这一步失败：ad-hoc 签名的 App 每次更新
 #   都会让 macOS 的隐私授权失效。证书用 scripts/desktop/make-signing-cert.sh 生成。
-#   只有这个 workflow 有 contents: write；第三方 action 固定到 commit SHA。
+#   contents: write 只给往 release 上传附件的地方（scripts/desktop/test/release-workflow.test.ts 核对）；第三方 action 固定到 commit SHA。
 # - 事件或输入里的 tag 先校验格式，再经 env 带引号传给 shell，不用 ${{ }} 拼进脚本。
 name: release-macos
 
