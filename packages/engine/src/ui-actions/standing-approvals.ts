@@ -83,7 +83,7 @@ function ruleFromCard(db: Db, input: CreateStandingApprovalRequest, services: Ui
     if (stored.state === "declined") throw new UiActionError("unavailable", "这张确认卡上点的是「不改」，不能从它定规则");
     const { operation } = stored;
     if (operation.kind !== "lead_tool" || operation.tool !== "run_on_host") {
-      throw new UiActionError("unavailable", "这种确认卡还不能定常设规则：现在只有在 Mac 上跑命令和连接写入的卡能定");
+      throw new UiActionError("unavailable", "这种确认卡还不能定常设规则：现在只有在这台电脑上跑命令和连接写入的卡能定");
     }
     const command = hostCommandInputOf(operation.input);
     const dataDir = services?.dataDir ?? defaultDataDir();

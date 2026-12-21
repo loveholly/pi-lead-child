@@ -11,11 +11,11 @@ export const diagnosticsMessages = defineMessages({
   en: {
     title: 'Local telemetry',
     intro: (leadName: string) =>
-      `This Mac records how long model calls and tool calls take, and how many tokens they use, for ${leadName}'s turns and for runs.`
+      `This computer records how long model calls and tool calls take, and how many tokens they use, for ${leadName}'s turns and for runs.`
       + ' The data stays in the data directory. It records numbers and categories only: no prompts, replies or tool arguments.',
     loading: 'Loading the telemetry settings…',
     loadFailed: (reason: string) => `Could not load the telemetry settings: ${reason}`,
-    unsupported: 'The daemon on this Mac is too old for this setting. Update Bytezard Lead.',
+    unsupported: 'The daemon on this computer is too old for this setting. Update Bytezard Lead.',
     switchLabel: 'Recording',
     on: 'On',
     off: 'Off',
@@ -57,10 +57,10 @@ export const diagnosticsMessages = defineMessages({
   zh: {
     title: '本机遥测',
     intro: (leadName) =>
-      `这台 Mac 记下 ${leadName} 的回合和每次执行里模型调用、工具调用的耗时和 token。数据只存在数据目录里。只记数字和类别，不记提示词、回复和工具参数。`,
+      `这台电脑记下 ${leadName} 的回合和每次执行里模型调用、工具调用的耗时和 token。数据只存在数据目录里。只记数字和类别，不记提示词、回复和工具参数。`,
     loading: '正在读取遥测设置…',
     loadFailed: (reason) => `没有读到遥测设置：${reason}`,
-    unsupported: '这台 Mac 上的 daemon 太旧，没有这一项。请更新 Bytezard Lead。',
+    unsupported: '这台电脑上的 daemon 太旧，没有这一项。请更新 Bytezard Lead。',
     switchLabel: '记录',
     on: '开',
     off: '关',

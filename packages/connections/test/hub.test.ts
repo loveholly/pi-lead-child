@@ -360,7 +360,7 @@ describe("GitHub", () => {
       fetch: async () => new Response(JSON.stringify({ login: "octo-dev" }), { status: 200, headers: { "content-type": "application/json" } }),
     };
     const h = hub({ fetch: combinedFetch({ owns: owns(github), fetch: github.fetch }, apiGithub), gh: { token: async () => ghToken }, ghInstalled: () => true });
-    expect(h.get("github")).toMatchObject({ state: "not_connected", setupHint: "Uses the gh login on this Mac" });
+    expect(h.get("github")).toMatchObject({ state: "not_connected", setupHint: "Uses the gh login on this computer" });
     const started = await h.start("github");
     expect(started).toMatchObject({ flow: "connected", connection: { state: "connected", account: "@octo-dev", tokenSource: "gh_cli" } });
     expect(getConnectionByServer(db, "https://api.githubcopilot.com/mcp/")!.secret_cipher).toBeNull();

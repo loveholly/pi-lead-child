@@ -41,7 +41,7 @@ const linear = connection({
   key: 'custom-a1b2', provider: 'custom', label: 'linear.app', state: 'degraded', account: 'me', tokenSource: 'oauth',
   problem: { kind: 'transient', message: '暂时连不上 linear.app，daemon 会自动重试', since: null, nextAttemptAt: '2026-10-16T09:41:00.000Z' },
 });
-const github = connection({ key: 'github', provider: 'github', label: 'GitHub', capability: '读 PR 和 issue，写评论', setupHint: '会使用这台 Mac 上 gh 的登录' });
+const github = connection({ key: 'github', provider: 'github', label: 'GitHub', capability: '读 PR 和 issue，写评论', setupHint: '会使用这台电脑上 gh 的登录' });
 const slack = connection({ key: 'slack', provider: 'slack', label: 'Slack', state: 'needs_setup', setupHint: '需要先在 daemon 上配置你们工作区的 Slack app（client ID）' });
 const google = connection({ key: 'google', provider: 'google', label: 'Google', state: 'unavailable', setupHint: 'Gmail、日历、云端硬盘的 MCP 还在预览期' });
 

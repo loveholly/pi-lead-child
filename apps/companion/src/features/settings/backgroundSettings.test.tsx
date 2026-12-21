@@ -164,7 +164,7 @@ describe('the background work card', () => {
   it('says the daemon is too old when it does not know the operation', async () => {
     const { runtime } = backgroundRuntime(READ, { read: new ControlPlaneClientError('没有这种目标：background_model', 'not_found', 404) });
     await render(runtime);
-    expect(text('background-unsupported')).toBe('The daemon on this Mac is too old for this setting. Update Bytezard Lead.');
+    expect(text('background-unsupported')).toBe('The daemon on this computer is too old for this setting. Update Bytezard Lead.');
     expect(screen.queryByTestId('background-section')).toBeNull();
   });
 

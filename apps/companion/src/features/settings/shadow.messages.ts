@@ -10,7 +10,7 @@ export const shadowMessages = defineMessages({
   en: {
     loading: 'Loading the shadow setting…',
     loadFailed: (reason: string) => `Could not load the shadow setting: ${reason}`,
-    unsupported: 'The daemon on this Mac is too old for this setting. Update Bytezard Lead.',
+    unsupported: 'The daemon on this computer is too old for this setting. Update Bytezard Lead.',
     title: (leadName: string) => `${leadName}'s shadow`,
     intro: (leadName: string) =>
       `The shadow is ${leadName} in a small session without the conversation history. It handles background events, and hands back to ${leadName} what it cannot or should not handle. It uses far fewer tokens.`,
@@ -47,7 +47,7 @@ export const shadowMessages = defineMessages({
   zh: {
     loading: '正在读取 shadow 的设置…',
     loadFailed: (reason) => `没有读到 shadow 的设置：${reason}`,
-    unsupported: '这台 Mac 上的 daemon 太旧，没有这一项。请更新 Bytezard Lead。',
+    unsupported: '这台电脑上的 daemon 太旧，没有这一项。请更新 Bytezard Lead。',
     title: (leadName) => `${leadName} 的分身 shadow`,
     intro: (leadName) =>
       `shadow 是不带会话历史的 ${leadName}，在一个小会话里处理后台事件，处理不了或不该处理的交回给 ${leadName}。它用的 token 少得多。`,

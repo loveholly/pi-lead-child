@@ -82,7 +82,7 @@ describe("run_on_host confirmed on the card", () => {
         operation: { kind: "lead_tool", tool: "run_on_host", input: { command: "echo from-card", cwd: dir, timeout_seconds: 30 } },
         reason: "test", why: "沙箱里做不了", externalContent: [],
       },
-      label: "在你的 Mac 上跑一条命令（沙箱外）", name: null, where: "会话里的确认卡",
+      label: "在你的电脑上跑一条命令（沙箱外）", name: null, where: "会话里的确认卡",
     });
     await runUiAction(db, {
       target: { type: "rule_change", id }, action: "resolve", input: { decision: "confirm" }, reason: "在确认卡上决定",

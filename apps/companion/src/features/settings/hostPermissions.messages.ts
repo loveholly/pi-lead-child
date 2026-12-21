@@ -1,5 +1,6 @@
-// Text for the "Permissions on this Mac" card (Settings → Sandbox bypass, ticket #541, theme 11.28).
+// Text for the "Permissions on this computer" card (Settings → Sandbox bypass, ticket #541, theme 11.28).
 // 两项 macOS 隐私保护被拦时写清楚：拦住了什么、去系统设置的哪里打开哪一项。
+// 标题和 notMac 在每个系统上都显示，不写 Mac（工单 #815）；intro、fix、footnote 只在后台服务跑在 macOS 上时显示。
 import type { HostPermissionIdDto } from '@pi-lead-child/protocol';
 
 import { defineMessages } from '@/i18n';
@@ -8,8 +9,8 @@ type States = { granted: string; denied: string; unknown: string };
 
 export const hostPermissionsMessages = defineMessages({
   en: {
-    title: 'Permissions on this Mac',
-    intro: (leadName: string) => `${leadName} and its agents run commands on this Mac. Two macOS privacy settings can stop these commands. `
+    title: 'Permissions on this computer',
+    intro: (leadName: string) => `${leadName} and its agents run commands on this computer. Two macOS privacy settings can stop these commands. `
       + 'Then a command shows "No route to host" or "Operation not permitted".',
     names: { local_network: 'Local Network', app_data: 'Data from other apps' } satisfies Record<HostPermissionIdDto, string>,
     states: { granted: 'Allowed', denied: 'Blocked', unknown: 'Not known' } satisfies States,
@@ -29,14 +30,15 @@ export const hostPermissionsMessages = defineMessages({
     recheck: 'Check again',
     checking: 'Checking…',
     footnote: (time: string) => `Checked at ${time}. After you change System Settings, click "Check again".`,
+    footnoteNotMac: (time: string) => `Checked at ${time}.`,
     loading: 'Checking…',
     loadFailed: (reason: string) => `Cannot check the permissions: ${reason}`,
-    unsupported: 'The background service on this Mac is too old for this check. Update Bytezard Lead.',
-    notMac: 'The background service does not run on macOS. There is nothing to check.',
+    unsupported: 'The background service on this computer is too old for this check. Update Bytezard Lead.',
+    notMac: 'These checks are for two macOS privacy settings. The background service on this computer does not run on macOS, so there is nothing to check.',
   },
   zh: {
-    title: '这台 Mac 的权限',
-    intro: (leadName) => `${leadName} 和执行者在这台 Mac 上跑命令。macOS 的两项隐私保护可能拦住这些命令，`
+    title: '这台电脑的权限',
+    intro: (leadName) => `${leadName} 和执行者在这台电脑上跑命令。macOS 的两项隐私保护可能拦住这些命令，`
       + '这时命令只报 No route to host 或 Operation not permitted。',
     names: { local_network: '本地网络', app_data: '其他 App 的数据' },
     states: { granted: '允许', denied: '被拦', unknown: '说不准' },
@@ -56,9 +58,10 @@ export const hostPermissionsMessages = defineMessages({
     recheck: '重新检查',
     checking: '正在检查…',
     footnote: (time) => `${time} 检查的。改了系统设置以后，点「重新检查」。`,
+    footnoteNotMac: (time) => `${time} 检查的。`,
     loading: '正在检查…',
     loadFailed: (reason) => `查不了权限：${reason}`,
-    unsupported: '这台 Mac 上的后台服务太旧，查不了这一项。请更新 Bytezard Lead。',
-    notMac: '后台服务不在 macOS 上运行，没有要查的。',
+    unsupported: '这台电脑上的后台服务太旧，查不了这一项。请更新 Bytezard Lead。',
+    notMac: '这里查的是 macOS 的两项隐私保护。这台电脑上的后台服务不在 macOS 上运行，没有要查的。',
   },
 });

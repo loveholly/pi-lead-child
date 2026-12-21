@@ -8,7 +8,7 @@ export const channelsMessages = defineMessages({
     description: (leadName: string) =>
       `External message sources. ${leadName} reads the messages here with your own account, looks things up for you, and replies for you when it is sure.`,
     readOnlyNote: (leadName: string) =>
-      `You can enter the secrets only on the web page of this Mac. Open the web page on the Mac that runs ${leadName}, then go to Settings → Message channels.`,
+      `You can enter the secrets only on the web page of this computer. Open the web page on the computer that runs ${leadName}, then go to Settings → Message channels.`,
     status: {
       connected: 'Connected', connecting: 'Connecting', error: 'Error', not_configured: 'Not set up',
     } satisfies Record<ChannelSourceSettingsDto['status'], string>,
@@ -82,19 +82,19 @@ export const channelsMessages = defineMessages({
     riskTitle: 'Unofficial method. Read these 4 points first',
     risks: {
       api: 'This is a private API of Slack on the web. Your company IT policy comes first. Slack or an admin can end this session.',
-      power: 'The session has the power of your whole Slack account, in every workspace it signs in to. It stays only on this Mac.',
+      power: 'The session has the power of your whole Slack account, in every workspace it signs in to. It stays only on this computer.',
       breaks: 'When Slack changes this API, this method stops until an update.',
       label: 'Messages sent for you have no "Sent using" label, only the signature.',
     },
     acceptAndSignIn: 'Accept the risks and sign in',
-    waiting: 'A sign-in window is open on this Mac. Sign in to Slack there. The window closes when you finish.',
+    waiting: 'A sign-in window is open on this computer. Sign in to Slack there. The window closes when you finish.',
     timeLeft: (time: string) => `Time left ${time}`,
     waitingButton: 'Waiting for you to sign in…',
     signInResult: {
       cancelled: 'Sign-in cancelled. Nothing changed.',
       window_closed: 'The sign-in window closed before you signed in. Nothing changed.',
       timed_out: 'The sign-in window closed after 5 minutes. Nothing changed. Try again.',
-      no_browser: 'Google Chrome is not on this Mac. Install Chrome, then try again.',
+      no_browser: 'Google Chrome is not on this computer. Install Chrome, then try again.',
       checks_failed: 'You signed in, but the checks did not pass. Nothing was saved.',
       failed: 'The sign-in did not finish. Nothing changed.',
     } as Record<'cancelled' | 'window_closed' | 'timed_out' | 'no_browser' | 'checks_failed' | 'failed', string>,
@@ -122,7 +122,7 @@ export const channelsMessages = defineMessages({
   },
   zh: {
     description: (leadName) => `外部的消息来源。${leadName} 用你本人的账号读这里的消息，替你查资料，有把握时代你回复。`,
-    readOnlyNote: (leadName) => `密钥只能在这台 Mac 的网页上填。在运行 ${leadName} 的那台 Mac 上打开网页，再进设置 → 消息通道。`,
+    readOnlyNote: (leadName) => `密钥只能在这台电脑的网页上填。在运行 ${leadName} 的那台电脑上打开网页，再进设置 → 消息通道。`,
     status: { connected: '已连接', connecting: '连接中', error: '出错', not_configured: '没有配置' },
     connectedDetail: '已连接。',
     connectingDetail: '正在连接…',
@@ -189,19 +189,19 @@ export const channelsMessages = defineMessages({
     riskTitle: '非官方方式，先读这 4 点',
     risks: {
       api: '这是 Slack 网页版的非公开接口。公司的 IT 政策优先，Slack 或管理员可能撤销这个会话。',
-      power: '会话等于你整个 Slack 账号的权限，覆盖它登录的所有工作区。它只存在这台 Mac 上。',
+      power: '会话等于你整个 Slack 账号的权限，覆盖它登录的所有工作区。它只存在这台电脑上。',
       breaks: 'Slack 改了接口后，这种方式会停止工作，要等更新。',
       label: '代你发的消息没有「Sent using」标记，只有署名。',
     },
     acceptAndSignIn: '接受风险并登录',
-    waiting: '已在这台 Mac 上打开登录窗口。在窗口里登录 Slack，完成后窗口自动关闭。',
+    waiting: '已在这台电脑上打开登录窗口。在窗口里登录 Slack，完成后窗口自动关闭。',
     timeLeft: (time) => `还剩 ${time}`,
     waitingButton: '正在等你登录…',
     signInResult: {
       cancelled: '登录取消了，什么都没有改。',
       window_closed: '登录窗口在登录前关掉了，什么都没有改。',
       timed_out: '等了 5 分钟，登录窗口已经关掉，什么都没有改。可以再试一次。',
-      no_browser: '这台 Mac 上没有 Google Chrome。装好 Chrome 以后再试。',
+      no_browser: '这台电脑上没有 Google Chrome。装好 Chrome 以后再试。',
       checks_failed: '登录了，但检查没有通过，什么都没有保存。',
       failed: '登录没有完成，什么都没有改。',
     },
