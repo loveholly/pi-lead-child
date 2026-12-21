@@ -64,7 +64,18 @@ const EXCEPTIONS: Record<string, Partial<Record<Kind, { count: number; reason: s
     "sync-child-process": { count: 1, reason: "启动时读一次内置 SoL-Pi 的 commit（main.ts，在 daemon 开始服务之前）" },
   },
   "packages/engine/src/sandbox/bash.ts": {
-    "sync-child-process": { count: 1, reason: "沙箱自检：/usr/bin/true，1 秒超时，只在 bash 起不来时查原因" },
+    "sync-child-process": {
+      count: 2,
+      reason: "沙箱自检：/usr/bin/true，1 秒超时，只在 bash 起不来时查原因；"
+        + "Linux 上 bubblewrap 能不能建隔离的探测（bwrap /bin/true），10 秒超时，每个进程只在沙箱第一次初始化时跑一次（initSandbox 记住结果）",
+    },
+  },
+  "packages/core/src/secret-service.ts": {
+    "sync-child-process": {
+      count: 2,
+      reason: "Linux 的 Secret Service 同步读写（secret-tool lookup、store），和 vault.ts 的钥匙串一样：只在第一次新建保险库密钥、"
+        + "或者调用方没预热时用；daemon 先用异步的 secretToolLookupAsync 预热（lazyVault.preload）",
+    },
   },
   "packages/connections/src/vault.ts": {
     "sync-child-process": { count: 3, reason: "钥匙串的同步读（security），只在第一次用到连接的密钥时；daemon 先用异步的 read 预热（lazyVault.preload）" },

@@ -124,11 +124,12 @@ describe("Companion client against a real daemon", () => {
         onStateChange: (state) => states.push(state),
         onEvent: (event) => events.push(event),
       });
-      await vi.waitFor(() => expect(states).toContain("connected"));
+      // 起 daemon、子进程和 socket 的测试等 10 秒（同 test/ 里别的 socket、子进程测试）：缺省的 1 秒在 CI 的负载下不够。
+      await vi.waitFor(() => expect(states).toContain("connected"), { timeout: 10_000 });
 
       const sent = await client.sendChat("继续", itemId);
       expect(sent).toMatchObject({ mode: "started" });
-      await vi.waitFor(() => expect(events.some((event) => event.type === "lead.message.completed" && event.turnId === sent.turnId)).toBe(true));
+      await vi.waitFor(() => expect(events.some((event) => event.type === "lead.message.completed" && event.turnId === sent.turnId)).toBe(true), { timeout: 10_000 });
       // 这一轮工单对话的事件都带着工单号。（启动修复补的审批 blocker 会马上叫醒 Lead，工单 04：那是 Lead 自己的一轮，不算在这里。）
       const ticketTurnEvents = events.filter((event) => event.type.startsWith("lead.") && event.turnId === sent.turnId);
       expect(ticketTurnEvents.length).toBeGreaterThan(0);
@@ -166,5 +167,5 @@ describe("Companion client against a real daemon", () => {
       client.disconnect();
       await daemon.close();
     }
-  }, 15_000);
+  }, 30_000);
 });

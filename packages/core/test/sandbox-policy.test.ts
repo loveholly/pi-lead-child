@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
 import { mkdirSync, realpathSync } from "node:fs";
+import { promisify } from "node:util";
 import { join } from "node:path";
 import { tempDir } from "../testing/temp-dirs.js";
 import {
-  LINUX_SANDBOX_COMMANDS, resetHomeGitRepoCacheForTests, sandboxDenyWriteHome, SANDBOX_DENY_WRITE_HOME_LINUX, SANDBOX_DENY_READ_HOME_LINUX,
-  sandboxDependencyProblem, scanHomeGitRepos,
+  homeGitRepoFindArgs, LINUX_SANDBOX_COMMANDS, reposFromFindOutput, resetHomeGitRepoCacheForTests, sandboxDenyWriteHome, SANDBOX_DENY_WRITE_HOME_LINUX, SANDBOX_DENY_READ_HOME_LINUX,
+  sandboxDependencyProblem, scanHomeGitRepos, warmHomeGitRepos,
 } from "../src/sandbox-policy.js";
 import {
   claudeSandboxSettings, deniedHomeWritesIn, parseSecretHosts, SANDBOX_DENY_WRITE_HOME, sandboxDenyWriteHomeLabels, SANDBOX_DEFAULT_DOMAINS, SANDBOX_EXTRA_DOMAINS_ENV, SANDBOX_SECRET_HOSTS_ENV,
@@ -293,6 +295,26 @@ describe("the Linux boundary", () => {
     for (const entry of SANDBOX_DENY_WRITE_HOME_LINUX) expect(sandboxDenyWriteHome("darwin")).not.toContain(entry);
     expect(deniedHomeWritesIn("cp x ~/.config/systemd/user/evil.service", "/home/alice", "linux")).toEqual(["~/.config/systemd/user"]);
     expect(deniedHomeWritesIn("cp x ~/.config/systemd/user/evil.service", "/home/alice", "darwin")).toEqual([]);
+  });
+
+  // daemon 在子进程里用 find 扫（warmHomeGitRepos），不占主线程：找到的仓库要和进程内的扫描一样。
+  it("finds the same repositories with find as the in-process scan, in the same depth and skip limits", async () => {
+    const home = realpathSync(tempDir("plc-linux-find-"));
+    for (const repo of [
+      "Workspace/app", ".local/share/omarchy", "node_modules/pkg", ".cache/x/repo", ".local/share/Trash/old",
+      "a/b/c/d/e/f", "a/b/c/d/e/f/g", "Workspace/app/vendor/lib",
+    ]) {
+      mkdirSync(join(home, repo, ".git", "hooks"), { recursive: true });
+    }
+    const expected = scanHomeGitRepos(home);
+    expect(expected).toEqual([join(home, ".local/share/omarchy"), join(home, "Workspace/app"), join(home, "Workspace/app/vendor/lib"), join(home, "a/b/c/d/e/f")]);
+    const { stdout } = await promisify(execFile)("find", homeGitRepoFindArgs(home), { encoding: "utf8" });
+    expect(reposFromFindOutput(stdout)).toEqual(expected);
+    resetHomeGitRepoCacheForTests();
+    await warmHomeGitRepos(home);
+    const policy = sandboxPolicy({ role: "executor", writable: [], home, dataDir: join(home, ".local/share/bytezard-lead"), env: {}, platform: "linux" });
+    for (const repo of expected) expect(policy.denyWrite).toContain(join(repo, ".git", "hooks"));
+    resetHomeGitRepoCacheForTests();
   });
 
   it("turns the repositories in home into concrete hook and config paths, and drops glob entries", () => {

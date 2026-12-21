@@ -355,11 +355,59 @@ export function scanHomeGitRepos(home: string): string[] {
   return repos.sort();
 }
 
-/** scanHomeGitRepos 的异步版：daemon 构建沙箱策略以前在后台扫，不占主线程。 */
+// 用 find 扫的时限：超时就用已经找到的（和目录数的上限一样，扫不全的部分挡不住，见上）。
+export const LINUX_REPO_SCAN_TIMEOUT_MS = 20_000;
+const REPO_SCAN_SKIP_PATHS = [...REPO_SCAN_SKIP].filter((entry) => entry.includes("/"));
+const REPO_SCAN_SKIP_NAMES = [...REPO_SCAN_SKIP].filter((entry) => !entry.includes("/"));
+
+/**
+ * find 的参数：和 scanHomeGitRepos 找同样的仓库。不跟软链接，跳过 REPO_SCAN_SKIP，找到 .git 目录就打印、不往里走。
+ * 仓库最深在 LINUX_REPO_SCAN_MAX_DEPTH 层，它的 .git 在下一层。
+ */
+export function homeGitRepoFindArgs(root: string): string[] {
+  const skipNames = REPO_SCAN_SKIP_NAMES.flatMap((name, index) => [...(index ? ["-o"] : []), "-name", name]);
+  const skipPaths = REPO_SCAN_SKIP_PATHS.flatMap((path) => ["-o", "-path", join(root, path)]);
+  return [
+    root, "-mindepth", "1", "-maxdepth", String(LINUX_REPO_SCAN_MAX_DEPTH + 1),
+    "-type", "d", "-name", ".git", "-print", "-prune",
+    "-o", "-type", "d", "(", ...skipNames, ...skipPaths, ")", "-prune",
+  ];
+}
+
+/** find 打印的 .git 目录换成仓库目录，排好序。 */
+export function reposFromFindOutput(stdout: string): string[] {
+  return stdout.split("\n").filter((line) => line.endsWith("/.git")).map((line) => dirname(line)).sort();
+}
+
+/**
+ * scanHomeGitRepos 的异步版：daemon 构建沙箱策略以前扫好。扫描在子进程里跑（find），不占 daemon 的主线程和 libuv 线程池。
+ * 没有 find 时退回到进程内的异步遍历。
+ */
 export async function warmHomeGitRepos(home: string, now: number = Date.now()): Promise<void> {
   const root = resolve(home);
   const cached = repoScanCache.get(root);
   if (cached && now - cached.scannedAt < LINUX_REPO_SCAN_TTL_MS) return;
+  const found = await findHomeGitRepos(root);
+  repoScanCache.set(root, { repos: found ?? await walkHomeGitRepos(root), scannedAt: now });
+}
+
+/** 用 find 找 home 下的仓库。find 起不来时返回 null；没扫完（超时、有读不了的目录）时返回已经找到的。 */
+async function findHomeGitRepos(root: string): Promise<string[] | null> {
+  try {
+    const { stdout } = await execFileAsync("find", homeGitRepoFindArgs(root), {
+      timeout: LINUX_REPO_SCAN_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, encoding: "utf8",
+    });
+    return reposFromFindOutput(stdout);
+  } catch (error) {
+    const failed = error as NodeJS.ErrnoException & { stdout?: string };
+    if (failed.code === "ENOENT") return null;
+    // find 遇到读不了的目录时退出码是 1，超时时被杀掉：两种情况都用它已经打印的。
+    return reposFromFindOutput(failed.stdout ?? "");
+  }
+}
+
+/** 进程内的异步遍历（没有 find 时）。和 scanHomeGitRepos 一样的范围和上限。 */
+async function walkHomeGitRepos(root: string): Promise<string[]> {
   const { readdir } = await import("node:fs/promises");
   const repos: string[] = [];
   let visited = 0;
@@ -379,7 +427,7 @@ export async function warmHomeGitRepos(home: string, now: number = Date.now()): 
       else if (depth < LINUX_REPO_SCAN_MAX_DEPTH && !skipRepoScan(root, dir, entry.name)) queue.push({ dir: join(dir, entry.name), depth: depth + 1 });
     }
   }
-  repoScanCache.set(root, { repos: repos.sort(), scannedAt: now });
+  return repos.sort();
 }
 
 /** 缓存里 home 下的仓库；没扫过时同步扫一次。 */

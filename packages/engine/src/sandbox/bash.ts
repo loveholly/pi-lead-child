@@ -172,35 +172,51 @@ export function sandboxedBashOperations(policy: () => SandboxPolicy | Promise<Sa
       } catch (error) {
         throw explainSpawnFailure(error) ?? error;
       }
-      return await new Promise((resolve, reject) => {
-        const child = spawn(wrapped.argv[0]!, wrapped.argv.slice(1), {
-          cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], env: sandboxEnv({ ...process.env, ...env }),
-        });
-        let timedOut = false;
-        const timer = timeout && timeout > 0
-          ? setTimeout(() => {
-            timedOut = true;
-            kill(child.pid, child);
-          }, timeout * 1000)
-          : undefined;
-        child.stdout?.on("data", onData);
-        child.stderr?.on("data", onData);
-        const onAbort = () => kill(child.pid, child);
-        signal?.addEventListener("abort", onAbort, { once: true });
-        child.on("spawn", () => markSandboxSpawnHealthy());
-        child.on("error", (error) => {
-          if (timer) clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-          reject(explainSpawnFailure(error) ?? error);
-        });
-        child.on("close", (code, killedBy) => {
-          if (timer) clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-          if (signal?.aborted) reject(new Error("aborted"));
-          else if (timedOut) reject(new Error(`timeout:${timeout}`));
-          else resolve({ exitCode: code ?? (killedBy ? 128 : null) });
-        });
-      });
+      // Linux：bubblewrap 给不存在的禁写路径在主机上建空文件当挂载点（例如还没有的 config.json、~/.zshrc）。
+      // sandbox-runtime 要求每条命令结束后调 cleanupAfterCommand 删掉它们，不然主机上会留下空文件。macOS 上不调。
+      const linux = process.platform === "linux";
+      const sandbox = manager;
+      try {
+        return await runWrapped(wrapped.argv, cwd, { onData, signal, timeout, env });
+      } finally {
+        if (linux) sandbox.cleanupAfterCommand?.();
+      }
     },
   };
+}
+
+/** 跑包好的命令，等它结束。超时和中止时整组杀掉。 */
+function runWrapped(
+  argv: string[], cwd: string,
+  { onData, signal, timeout, env }: Pick<Parameters<BashOperations["exec"]>[2], "onData" | "signal" | "timeout" | "env">,
+): Promise<{ exitCode: number | null }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(argv[0]!, argv.slice(1), {
+      cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], env: sandboxEnv({ ...process.env, ...env }),
+    });
+    let timedOut = false;
+    const timer = timeout && timeout > 0
+      ? setTimeout(() => {
+        timedOut = true;
+        kill(child.pid, child);
+      }, timeout * 1000)
+      : undefined;
+    child.stdout?.on("data", onData);
+    child.stderr?.on("data", onData);
+    const onAbort = () => kill(child.pid, child);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.on("spawn", () => markSandboxSpawnHealthy());
+    child.on("error", (error) => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      reject(explainSpawnFailure(error) ?? error);
+    });
+    child.on("close", (code, killedBy) => {
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (signal?.aborted) reject(new Error("aborted"));
+      else if (timedOut) reject(new Error(`timeout:${timeout}`));
+      else resolve({ exitCode: code ?? (killedBy ? 128 : null) });
+    });
+  });
 }

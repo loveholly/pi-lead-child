@@ -1,7 +1,8 @@
-// 沙箱里的密钥和本机端口（2026-10-28）：用真的沙箱跑，只在 macOS 上跑。
+// 沙箱里的密钥和本机端口（2026-10-28）：用真的沙箱跑（macOS 和装了 bubblewrap 的 Linux，见下面的 supported）。
 // 用户：「让它读不到真正的内容，但是当他调用某些工具要用到环境变量却又可以」。绑定了主机的密钥，沙箱里只是占位值
 // （发往那个主机时沙箱的代理换成真值，这一步要连外网，在本机用 Claude Code 和 postman-echo.com 核实过）；
 // 没绑定主机的，沙箱里没有。
+import { createServer, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { sandboxPolicy, SANDBOX_SECRET_HOSTS_ENV } from "@pi-lead-child/core";
 import { tempDir, realSandboxAvailable } from "@pi-lead-child/core/testing";
@@ -46,9 +47,25 @@ describe.runIf(supported)("secrets and local ports in the sandbox", () => {
   }, 90_000);
 
   // 网关在本机端口上，本机网页能自动配对：Lead 的命令连不了本机端口。
+  // macOS：sandbox-exec 不让 Lead 的命令在本机端口上监听和连接。
+  // Linux：bubblewrap 给沙箱一个自己的网络命名空间，里面的 127.0.0.1 是沙箱自己的，在里面监听再连上去碰不到主机。
+  // 要挡的是主机上的端口（网关）：主机这边监听，沙箱里连不上（工单 #789）。
   it("keeps Lead's commands off local ports", async () => {
     const dir = tempDir("plc-sbx-port-");
     const ops = sandboxedBashOperations(() => sandboxPolicy({ role: "lead", writable: [dir], env: {} }));
+    if (process.platform === "linux") {
+      const server = createServer((socket) => socket.end());
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const port = (server.address() as AddressInfo).port;
+      try {
+        const result = await run(ops, connectTo(port), dir);
+        expect(result.output).toContain("connect failed");
+        expect(result.output).not.toContain("connected");
+      } finally {
+        server.close();
+      }
+      return;
+    }
     const result = await run(ops, LISTEN_AND_CONNECT, dir);
     expect(result.output).not.toContain("connected");
   }, 90_000);
@@ -63,3 +80,10 @@ server.listen(0, "127.0.0.1", () => {
   const client = net.connect(server.address().port, "127.0.0.1", () => { console.log("connected"); client.end(); server.close(); });
   client.on("error", (error) => { console.log("connect failed: " + error.code); server.close(); });
 });'`;
+
+// 连主机这边已经在监听的端口。连上时打印 connected。
+function connectTo(port: number): string {
+  return `node -e '
+const client = require("net").connect(${port}, "127.0.0.1", () => { console.log("connected"); client.end(); });
+client.on("error", (error) => console.log("connect failed: " + error.code));'`;
+}
