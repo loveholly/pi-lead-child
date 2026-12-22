@@ -328,10 +328,12 @@ function safeBranchHint(value: string): string {
   return branch;
 }
 
+// 工单的 workdir 可以写成 ~/...（Lead 和用户都这样写），先展开成家目录再判断。
 function assertAbsolutePath(value: string, field: string): string {
-  const path = resolve(value.trim());
-  if (!value.trim() || !isAbsolute(value.trim())) throw new Error(`${field} must be absolute`);
-  return path;
+  const trimmed = value.trim();
+  const expanded = trimmed === "~" ? homedir() : trimmed.startsWith("~/") ? join(homedir(), trimmed.slice(2)) : trimmed;
+  if (!expanded || !isAbsolute(expanded)) throw new Error(`${field} must be absolute`);
+  return resolve(expanded);
 }
 
 function sourceWorkspace(db: Db, input: ProvisionWorkspaceInput): Workspace {
