@@ -97,7 +97,7 @@ import {
 } from "@pi-lead-child/store";
 import { channelDeliveryDecision } from "./delivery.js";
 import {
-  AUTHORITY_ANSWER_WINDOW_MS, AUTHORITY_ORDER, AUTHORITY_REFUSAL_TEXT, AUTHORITY_REVOKE_WINDOW_MS, closingReaction, type AuthorityAction,
+  AUTHORITY_ANSWER_WINDOW_MS, AUTHORITY_NO_REPLY_BELOW, AUTHORITY_ORDER, AUTHORITY_REFUSAL_TEXT, AUTHORITY_REVOKE_WINDOW_MS, closingReaction, type AuthorityAction,
 } from "./authority.js";
 import { DELEGATION_GATE_LABELS } from "./delegation-gate.js";
 import { channelHubMessages } from "./hub.messages.js";
@@ -463,7 +463,7 @@ export const CHANNEL_UNNOTICED_LOOKBACK_MS = 4 * DAY_MS;
 // Lead 拿到没提醒过用户的卡以后的下一步（交给 Lead 的消息事件和升级事件里写的）。
 const UNNOTICED_NEXT_STEP = "决定怎样让用户知道：用户在看会话，就在会话里用一两句话告诉他谁找他、什么事，"
   + "再用 record_disposition（told_user，带你写的给对方的回复草稿）记下；用户不在、事情要紧时，用 notify_user 推给他（带草稿）。"
-  + "确实不用让用户知道的，用 record_disposition（no_action）写明理由";
+  + "确实不用让用户知道的，用 record_disposition（no_action）写明理由；交接说明那一句要回对方时，先用 repick_situation 改选一句并写理由";
 // 要干活的请求：授权表的结论是要干活，或者意图是代码评审、批准（工单 #619）。
 const WORK_INTENTS: ReadonlySet<ChannelIntent> = new Set<ChannelIntent>(["code_review", "approve"]);
 const isWorkRequest = (request: Pick<LeadRequest, "action" | "intent">): boolean =>
@@ -491,6 +491,73 @@ export function shadowCloseRefusal(event: Pick<EventRecord, "kind" | "payload">)
   return `${reasons.join("，")}：shadow 不能把它记成不用管或已处理。这一件交给主会话（finish_shadow 的 escalate），`
     + "写清对方要什么、你查到了什么；也可以带你写的回复草稿记 told_user，卡留给用户";
 }
+/**
+ * 收件判断、交接说明说这条消息要处理时为什么（工单 #868）；不用处理时是 null。要处理的：
+ *   - 授权表的结论是要干活（work），或者意图是要干活的（isWorkRequest）；
+ *   - 交接说明起作用的一句要回对方：做法是放手、做好给你看、交给你或者婉拒。兜底的一句（「上面都不像的」，自己判断）、
+ *     收尾的话、只告诉你的不算；收件判断认为多半不用回（要回的概率低于 noReplyBelow）的也不算。
+ * 改选过的一句（channel.situation.repicked）只按句子和做法算：authority、intent 传空。
+ */
+export function mustHandleReason(
+  input: { authority: string; intent: ChannelIntent | null; situation: { id: string; text: string } | null; final: HandbookMode | null; needsReply: number | null },
+  handbook: Pick<ChannelHandbook, "situations">, noReplyBelow: number = AUTHORITY_NO_REPLY_BELOW,
+): string | null {
+  if (isWorkRequest({ action: input.authority, intent: input.intent })) return "授权表定的是要干活";
+  if (!input.situation || !input.final || input.final === "tell" || input.situation.id === HANDBOOK_FALLBACK_ID) return null;
+  const situation = handbook.situations.find((candidate) => candidate.id === input.situation!.id);
+  if (situation && situationIntent(situation) === "closing") return null;
+  if (input.needsReply !== null && input.needsReply < noReplyBelow) return null;
+  return `交接说明按「${input.situation.text}」，做法是「${HANDBOOK_MODE_LABELS[input.final]}」，要回对方`;
+}
+
+/**
+ * Lead（主会话和 shadow）想把一条外部消息记成不用管（no_action）时的代码守卫（工单 #868）。要拒绝时返回说明，可以记时是 null。
+ * 12-23 的事：收件判断和交接说明都说要回，shadow 只看到「没有请求」，记成不用回，卡关了，用户没看到同事同步的进展。
+ *   - shadow：这条消息提到了用户在跟的 PR 或工单（上下文包的 tracked），不能记 no_action，改选也不行：回 ✅（handled）或者交给主会话。
+ *     主会话看得到和用户聊过的内容：用户在跟的事和下面一样算要处理。
+ *   - 都要守：收件判断、交接说明说要处理（mustHandleReason）时，先用 repick_situation 改选一句、写理由；
+ *     改到不用回的一句（例如「只是通知我一声的」「闲聊」）以后可以记。改选以后还是要处理的一句，照样拒绝。
+ * repicked：这条消息改选以后的一句和做法（没改选过是 null）。
+ */
+export function noActionRefusal(
+  event: Pick<EventRecord, "kind" | "payload">,
+  input: {
+    via?: "shadow"; repicked: { situation: { id: string; text: string }; final: HandbookMode } | null;
+    handbook: Pick<ChannelHandbook, "situations">; noReplyBelow?: number;
+  },
+): string | null {
+  if (event.kind !== MESSAGE_EVENT_KIND) return null;
+  const inbound = event.payload.inbound as { intent?: unknown; needsReply?: unknown } | null | undefined;
+  const ceiling = event.payload.ceiling as Record<string, unknown> | null | undefined;
+  const context = event.payload.context as { tracked?: unknown } | null | undefined;
+  const shadow = input.via === "shadow";
+  const tracked = Array.isArray(context?.tracked)
+    ? context.tracked.flatMap((entry) => (entry && typeof entry === "object" && typeof (entry as { ref?: unknown }).ref === "string" ? [(entry as { ref: string }).ref] : []))
+    : [];
+  if (shadow && tracked.length) {
+    return `这条消息提到了用户最近在跟的 ${tracked.slice(0, 3).join("、")}（上下文包里「用户在跟的事」）：shadow 不能把它记成不用管。`
+      + "对方在同步进展的：用 record_disposition 记 handled（系统在对方的消息上回 ✅），reason 写清同步了什么；"
+      + "要用户知道或者决定的：交给主会话（finish_shadow 的 escalate）";
+  }
+  const needsReply = typeof inbound?.needsReply === "number" ? inbound.needsReply : null;
+  const handbook = ceiling ? handbookOfCeiling(ceiling) : null;
+  // 主会话看得到和用户聊过的内容：用户在跟的事也算要处理，确实不用回时改选一句、写理由就能记。
+  const original = (tracked.length ? `这条消息提到了用户最近在跟的 ${tracked.slice(0, 3).join("、")}` : null) ?? mustHandleReason({
+    authority: typeof ceiling?.authority === "string" ? ceiling.authority : "",
+    intent: isChannelIntent(inbound?.intent) ? inbound.intent : null,
+    situation: handbook?.situation ?? null, final: handbook?.final ?? null, needsReply,
+  }, input.handbook, input.noReplyBelow);
+  if (!original) return null;
+  const next = shadow ? "拿不准就交给主会话（finish_shadow 的 escalate）" : "要用户决定的用 notify_user 或者 told_user（带草稿）";
+  if (input.repicked) {
+    const after = mustHandleReason({ authority: "", intent: null, situation: input.repicked.situation, final: input.repicked.final, needsReply }, input.handbook, input.noReplyBelow);
+    if (!after) return null;
+    return `改选以后${after}：不能记成不用管。回复对方、回 ✅（record_disposition 的 handled），或者${next}`;
+  }
+  return `${original}：不能直接记成不用管。确实不用回的，先用 repick_situation 改选一句（例如「只是通知我一声的」「闲聊」）并写理由，再记 no_action；`
+    + `要处理的，回复对方、回 ✅（record_disposition 的 handled），或者${next}`;
+}
+
 // 收件判断没做成时（超时、不可用），每一拍查一遍，带退避再问一次（工单 #743）：第 n 次重试在上一次之后
 // CHANNEL_INTAKE_RETRY_BASE_MS × 2^(n-1)，最多 CHANNEL_INTAKE_RETRY_MAX 次（1、2、4、8、16 分钟）。只重试还开着的卡上、
 // Lead 还没定的消息；只看 CHANNEL_WORK_RESURFACE_LOOKBACK_MS 以内的（启动修复有界）。
@@ -3289,6 +3356,18 @@ export class ChannelHub {
     };
   }
 
+  // 这条消息事件改选以后的一句（channel.situation.repicked 最新的一条，工单 #868）。没改选过是 null。
+  private repickedFor(cardId: number, event: EventRecord): { situation: { id: string; text: string }; final: HandbookMode } | null {
+    const forSeq = typeof event.payload.forSeq === "number" ? event.payload.forSeq : null;
+    if (forSeq === null) return null;
+    const row = this.db.prepare(
+      `SELECT payload FROM events WHERE source = 'system' AND kind = ? AND json_valid(payload)
+         AND json_extract(payload, '$.cardId') = ? AND json_extract(payload, '$.forSeq') = ? ORDER BY seq DESC LIMIT 1`,
+    ).get(CHANNEL_EVENT_KINDS.situationRepicked, cardId, forSeq) as { payload: string } | undefined;
+    const repicked = row ? handbookOfCeiling(JSON.parse(row.payload) as Record<string, unknown>) : null;
+    return repicked ? { situation: repicked.situation, final: repicked.final } : null;
+  }
+
   /**
    * Lead 改选交接说明里的一句（repick_situation，用户 2026-10-30 定 D1，issue 03）：Lead 认为收件判断选错了句子时改选，要写理由。
    * 代码按新的一句重算上限，对方的上限和底线照样生效（同一个 decideByHandbook）。记一条 channel.situation.repicked：
@@ -3385,6 +3464,13 @@ export class ChannelHub {
     const held = open && input.via === "shadow" && (input.disposition === "no_action" || input.disposition === "handled")
       ? shadowCloseRefusal(event) : null;
     if (held) throw new ChannelActionError("invalid_action", held);
+    // 要处理的消息不能无声地记成不用管（工单 #868）：先改选一句并写理由。
+    const silenced = open && input.disposition === "no_action"
+      ? noActionRefusal(event, {
+        ...(input.via ? { via: input.via } : {}), repicked: this.repickedFor(card.id, event), handbook: this.handbookNow(),
+        noReplyBelow: this.noReplyBelowOption ?? AUTHORITY_NO_REPLY_BELOW,
+      }) : null;
+    if (silenced) throw new ChannelActionError("invalid_action", silenced);
     if (!open) {
       this.decidePending(card.id, "closed", `卡已经结束：${this.describeCard(card)}`);
     } else if (input.disposition === "told_user") {

@@ -13,7 +13,7 @@ import { backgroundFailingLines } from "./background-health-text.js";
 import {
   BACKGROUND_FAILING_KIND, CHANNEL_INTENT_LABELS, CHANNEL_RULE_CHANGE_FLAG, CHAT_IMAGE_ID_PATTERN, formatChatFileSize, channelRuleChangeNotice, isChannelIntent, isChannelRuleChangeKind,
   HANDBOOK_ABILITY_LABELS, HANDBOOK_MODE_LABELS, HANDBOOK_MODE_PHRASES, isHandbookMode, isSenderTrust, isUserActionRequest, messageEventConversationKey, redactAndCap,
-  SENDER_TRUST_LABELS, type HandbookAbility, type HandbookMode,
+  MESSAGE_CONTEXT_TRACKED_DAYS, SENDER_TRUST_LABELS, type HandbookAbility, type HandbookMode,
 } from "@pi-lead-child/protocol";
 
 export type LeadSystemEventKind =
@@ -410,6 +410,8 @@ export function leadMessageEventBlock(event: LeadEventLike, options: { contextIn
   const packed = isRecord(payload.context) ? payload.context : null;
   const shared = packed !== null && options.contextIn !== undefined && options.contextIn !== event.seq;
   const context = shared ? null : packed;
+  // 用户在跟的事（工单 #868）：是这一条消息自己的，上下文包和别的消息事件共用时也写。
+  if (packed) lines.push(...trackedLines(packed));
   if (context) lines.push(contextPackFacts(context), ...contextPackCautions(context));
   if (shared) lines.push(`上下文包和同一个对话里的消息事件 #${options.contextIn} 是同一份，只在那一条后面给最新的一份。`);
   const head = leadSystemEvent("message", lines.join("\n"), {
@@ -425,6 +427,29 @@ export function leadMessageEventBlock(event: LeadEventLike, options: { contextIn
     conversation: `卡 #${sibling.cardId}（${sibling.thread ? "thread" : "主对话"}）`, part: "sibling_last_message",
   }, sibling.text));
   return [head, message, ...siblingTexts, ...(context ? leadContextPackBlocks(context) : [])].join("\n");
+}
+
+const TRACKED_REASON_LABELS: Record<string, string> = {
+  acted: "用户做过操作（或者替他做的，例如批准、评审、评论）", said: "用户本人或者替用户在来源里说过", chat: "用户在会话里和你说过",
+  mentioned: "别人 @ 用户时提到过",
+};
+
+/**
+ * 这条消息提到的、用户在跟的 PR 和工单（工单 #868，代码按账本认的，上下文包的 tracked）。shadow 记 no_action 会被拒绝；
+ * 主会话要记，先 repick_situation 改选一句并写理由（hub 的 noActionRefusal）。
+ */
+function trackedLines(context: Record<string, unknown>): string[] {
+  const tracked = recordsOf(context.tracked).flatMap((entry) => {
+    const ref = textOf(entry.ref);
+    if (!ref) return [];
+    const why = (Array.isArray(entry.why) ? entry.why : []).flatMap((reason) => (typeof reason === "string" && TRACKED_REASON_LABELS[reason] ? [TRACKED_REASON_LABELS[reason]] : []));
+    return [`${CONTEXT_OBJECT_LABELS[textOf(entry.kind) ?? ""] ?? "对象"} ${capped(ref, FIELD_MAX)}${why.length ? `（${why.join("、")}）` : ""}`];
+  });
+  if (!tracked.length) return [];
+  return [`用户在跟的事（代码按账本最近 ${MESSAGE_CONTEXT_TRACKED_DAYS} 天的记录认出，这条消息提到了它们）：${tracked.join("；")}。`
+    + "这条消息不能直接记成不用管（no_action）：对方在同步进展的，用 record_disposition 记 handled（系统在对方的消息上回 ✅），"
+    + "后面还要盯的用 follow_up 设检查点；要用户知道或者决定的，告诉用户。shadow 记 no_action 会被拒绝，交给主会话；"
+    + "主会话确实不用回时，先用 repick_situation 改选一句并写理由。"];
 }
 
 interface MessageSibling { cardId: number; conversation: string; thread: boolean; sender: string; at: string | null; messageEvent: number | null; text: string }

@@ -42,12 +42,14 @@ export const SHADOW_CORE_TOOLS = [
 export const SHADOW_EXTRA_TOOLS = [
   "dispatch_agent_task", "recover_ticket_run", "ticket_action", "watch", "find_channel_conversations", "get_runtime_health",
   "read_notifications", "list_ticket_actions", "read_connection_result", "list_actions", "perform_action", "agenda",
+  // 工单 #868：要处理的外部消息记 no_action 以前要先改选交接说明的一句并写理由，shadow 也要能改选。
+  "repick_situation",
 ] as const;
 
 /** 改东西的工具：试运行时不执行，只记下来。call_connection_tool 只放行只读的调用，所以不在这里。 */
 export const SHADOW_WRITE_TOOLS = [
   "record_disposition", "notify_user", "follow_up", "react_channel_message", "reply_to_source", "send_channel_message",
-  "ticket_action", "recover_ticket_run", "perform_action", "dispatch_agent_task", "watch",
+  "ticket_action", "recover_ticket_run", "perform_action", "dispatch_agent_task", "watch", "repick_situation",
 ] as const;
 
 /** shadow 能用的 perform_action：低风险、处理后台事件时常用的几个。别的设置页操作交给主会话。 */
@@ -97,11 +99,18 @@ export const SHADOW_SECTION = `## 你现在是 shadow（你的分身）
 4. 告诉用户。用户说过：除非要他介入，否则只要弱反馈。
    - 只是让用户知道、不用他做什么的事（工单做完了、检查通过了、升级好了、调查有了结果、别人的消息不是找他的）：不用单独告诉他，也不交给主会话。
      用 record_disposition 记 handled 或 no_action，reason 写清楚结果；finish_shadow 的那一句也写清楚。界面的「后台处理了」一栏会显示给用户，主会话下一次开口时也会看到。用户在不在看会话都一样。
+     外部消息记 no_action（不回、卡结束）只限于下面几种以外的消息，这几种系统都会拒绝 no_action：
    - 用户不在看会话，又必须马上知道、而且要他做什么（登录、授权、付费、审批、你处理不了的失败）：先用 notify_user 推给他，再记 told_user。
    - 要用户做决定、但不急的事：交给主会话，由它在会话里给他选择卡。
    - 外部消息：授权表的结论是要干活（work），或者入站判断写着正文 @ 了用户本人，就是找用户的，
      就算消息里还点名了别人，也不能记 no_action 或 handled（系统会拒绝）。交给主会话，或者带草稿记 told_user。
-     「别人的消息不是找他的」只指这几种以外的消息。
+   - 外部消息提到了用户在跟的事（事件里写着「用户在跟的事」：用户最近批准、评审、评论过，被 @ 过，或者自己提过的 PR 和工单）：
+     不能记 no_action，改选句子也不行。同事在同步进展的，记 handled（系统在对方的消息上回 ✅），reason 写清同步了什么；
+     后面还要盯的（例如等发版、等合并），用 follow_up 设检查点。要用户知道或者决定的，交给主会话。
+   - 外部消息的交接说明那一句要回对方（做法是放手、做好给你看、交给你或者婉拒；「上面都不像的」「只是通知我一声的」「闲聊」不算）：
+     按那一句做。你认为收件判断选错了、其实不用回，先用 repick_situation（在 more_tools 后面）改选一句并写理由，再记 no_action；
+     拿不准就交给主会话。
+     「别人的消息不是找他的」只指上面这几种以外的消息：没有点名用户，也不涉及用户在跟的事。
    - 外部消息要用户自己决定或回复的：记 told_user，带你写的给对方的回复草稿，卡留给用户。你在会话里说不了话，只放草稿用户看不见：
      系统会把这一件交给主会话，由它在会话里告诉用户（用户不在、事情要紧时它决定推不推送）。你已经用 notify_user（event 填这条消息事件）推给他的，不再交。
      finish_shadow 里照常把它写进 done。

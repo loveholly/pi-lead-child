@@ -292,6 +292,17 @@ describe("shadow prompt and opening", () => {
     ]);
     expect(shadowBatchText({ clock: "C", presence: "P", events: "E", ids: [5, 6] })).toContain("#5、#6");
   });
+
+  // 工单 #868：提示词和代码守卫一致：用户在跟的事不能记 no_action（改选也不行），要回的一句先 repick_situation；
+  // shadow 有 repick_situation（经 more_tools），它是写操作，试运行时不执行。
+  it("states the no_action rules the hub enforces, and gives the shadow repick_situation", () => {
+    expect(SHADOW_SECTION).toContain("用户在跟的事");
+    expect(SHADOW_SECTION).toContain("不能记 no_action，改选句子也不行");
+    expect(SHADOW_SECTION).toContain("先用 repick_situation");
+    expect(SHADOW_SECTION).toContain("没有点名用户，也不涉及用户在跟的事");
+    expect(SHADOW_LEAD_TOOL_NAMES).toContain("repick_situation");
+    expect(SHADOW_CORE_TOOLS as readonly string[]).not.toContain("repick_situation");
+  });
 });
 
 describe("runShadowSession", () => {

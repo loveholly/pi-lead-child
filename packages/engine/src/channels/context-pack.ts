@@ -21,9 +21,10 @@
 // 哪几项；对话摘要在后台接着写完、存进缓存，下一次用。读库的几项是同步的，出错时也记成缺了。buildContextPack 不抛错。
 // 内容都是外部的：交给 Lead 时每一段都包在外部标签里（lead 的 envelope.ts）。这个文件不写任何具体来源的名字。
 import {
-  CHANNEL_EVENT_KINDS, MESSAGE_CONTEXT_FILE_LIMITS, MESSAGE_CONTEXT_LIMITS, MESSAGE_CONTEXT_PARTS, MESSAGE_CONTEXT_VERSION,
+  CHANNEL_EVENT_KINDS, MESSAGE_CONTEXT_FILE_LIMITS, MESSAGE_CONTEXT_TRACKED_DAYS, MESSAGE_CONTEXT_TRACKED_REASONS, OWNER_ACTION_PERFORMED_KIND, MESSAGE_CONTEXT_LIMITS, MESSAGE_CONTEXT_PARTS, MESSAGE_CONTEXT_VERSION,
   type MessageContext, type MessageContextCard, type MessageContextFile, type MessageContextMessage, type MessageContextNote, type MessageContextObject,
   type MessageContextObjectKind, type MessageContextPart, type MessageContextRelated, type MessageContextRelatedReason,
+  type MessageContextTracked, type MessageContextTrackedReason,
 } from "@pi-lead-child/protocol";
 import {
   CORE_KINDS, getChannelLane, getEvent, getLatestLookupForCard, listChannelCardsForObject, notesWithTag, searchNotes,
@@ -268,6 +269,8 @@ async function packWithin(deps: ContextPackDeps, input: ContextPackInput, clock:
   for (const [index, status] of statuses) objects[index]!.status = status;
 
   const memory = memoryNotes(notes, recalled === LATE ? [] : recalled);
+  // 7. 这条消息提到的、用户在跟的对象（工单 #868）。读库的，出错时不加这一项。
+  const tracked = safely("objects", [] as MessageContextTracked[], () => trackedObjects(deps, input, at));
   const context: MessageContext = {
     version: MESSAGE_CONTEXT_VERSION,
     external: true,
@@ -280,6 +283,7 @@ async function packWithin(deps: ContextPackDeps, input: ContextPackInput, clock:
     history,
     memory,
     ...(files.length ? { files } : {}),
+    ...(tracked.length ? { tracked } : {}),
     missing: MESSAGE_CONTEXT_PARTS.filter((part) => missing.has(part)),
     size: { items: 0, chars: 0 },
   };
@@ -340,8 +344,10 @@ export function repackForText(deps: ContextPackDeps, input: ContextPackInput, pr
     storedNotes(deps.db, input, objects),
     previous.memory.map((note) => ({ id: note.noteId, title: note.title, content: note.text })),
   ));
+  const { tracked: _previousTracked, ...rest } = previous;
+  const tracked = attempt("objects", previous.tracked ?? [], () => trackedObjects(deps, input, at));
   const context: MessageContext = {
-    ...previous, related, objects, memory, missing: MESSAGE_CONTEXT_PARTS.filter((part) => missing.has(part)), size: { items: 0, chars: 0 },
+    ...rest, ...(tracked.length ? { tracked } : {}), related, objects, memory, missing: MESSAGE_CONTEXT_PARTS.filter((part) => missing.has(part)), size: { items: 0, chars: 0 },
   };
   const parts = contextParts(context);
   context.size = { items: Object.values(parts).reduce((sum, count) => sum + count, 0), chars: contextChars(context) };
@@ -619,7 +625,7 @@ const REPO_LINK = /github\.com\/([\w-]+)\/([\w.-]+)(\/pull\/\d+)?/gu;
  * 一组文字里提到的对象，先出现的在前，最多 OBJECTS_MAX 个。PR 所在的仓库不再单列。已知的仓库（候选仓库）马上写上本地的位置当状态，
  * 不用等状态查询（编辑以后同步重拼时也有）；状态查询有回答时用它的。
  */
-function mentionedObjects(deps: ContextPackDeps, texts: readonly string[]): MessageContextObject[] {
+function mentionedObjects(deps: Pick<ContextPackDeps, "pullRequestOf" | "repos">, texts: readonly string[]): MessageContextObject[] {
   const found: MessageContextObject[] = [];
   const add = (kind: MessageContextObjectKind, ref: string, status: string | null = null) => {
     if (found.length < OBJECTS_MAX && !found.some((object) => object.kind === kind && object.ref.toLowerCase() === ref.toLowerCase())) {
@@ -682,6 +688,102 @@ function mentions(text: string, name: string): boolean {
     if ((before === undefined || !word.test(before)) && (after === undefined || !word.test(after))) return true;
   }
   return false;
+}
+
+// ── 7. 用户在跟的事（工单 #868）────────────────────────────────────────────────────────
+// 同事私信同步一个 PR 的进展，这个 PR 用户前几天让助手评审、批准过。shadow（Lead 的分身）看不到和用户聊过的内容，只看到「没有请求」，
+// 记成不用管，卡关了。这里按账本找这条消息自己提到的 PR 和工单里，用户最近在跟的：用户做过的操作（或者替他做的）、用户本人或者
+// 替用户在来源里说过的话、用户在和 Lead 的会话里说过的话、别人 @ 了用户又提到它的消息。仓库不算：用户的仓库总是在跟的。
+
+const TRACKED_MS = MESSAGE_CONTEXT_TRACKED_DAYS * DAY;
+// 每一种记录最多读最近的多少条。
+const TRACKED_SCAN = 2_000;
+const TRACKED_KINDS: ReadonlySet<MessageContextObjectKind> = new Set<MessageContextObjectKind>(["pull_request", "jira"]);
+
+/** 这条消息提到的、用户在跟的对象。读库，同步；出错时抛给调用方（算缺了这一项）。 */
+export function trackedObjects(deps: Pick<ContextPackDeps, "db" | "pullRequestOf">, input: Pick<ContextPackInput, "source" | "kinds" | "event" | "text">, at: number): MessageContextTracked[] {
+  const objects = [...pullRequestsIn(deps.pullRequestOf, input.text), ...mentionedObjects({ pullRequestOf: deps.pullRequestOf }, [input.text])]
+    .filter((object, index, all) => TRACKED_KINDS.has(object.kind)
+      && all.findIndex((other) => other.kind === object.kind && other.ref.toLowerCase() === object.ref.toLowerCase()) === index);
+  if (!objects.length) return [];
+  const since = new Date(at - TRACKED_MS).toISOString();
+  const found = new Map<string, { object: MessageContextObject; why: Set<MessageContextTrackedReason>; at: string }>();
+  const note = (texts: readonly string[], why: MessageContextTrackedReason, when: string) => {
+    for (const object of objects) {
+      if (!objectTokens(object).some((token) => texts.some((text) => mentions(text, token)))) continue;
+      const key = `${object.kind}:${object.ref.toLowerCase()}`;
+      const entry = found.get(key) ?? { object, why: new Set<MessageContextTrackedReason>(), at: when };
+      entry.why.add(why);
+      if (when > entry.at) entry.at = when;
+      found.set(key, entry);
+    }
+  };
+  const rows = (sql: string, ...params: unknown[]) => (deps.db.prepare(sql).all(...params) as Array<{ occurred_at: string; payload: string }>)
+    .filter((row) => row.occurred_at >= since);
+  // 用户做过的操作，或者替他做的（例如子 agent 替他在 PR 上提交了评审）。
+  for (const row of rows(
+    `SELECT occurred_at, payload FROM events WHERE kind = ? AND seq < ? ORDER BY seq DESC LIMIT ?`,
+    OWNER_ACTION_PERFORMED_KIND, input.event.seq, TRACKED_SCAN,
+  )) {
+    const payload = parsePayload(row.payload);
+    if (payload) note([typeof payload.summary === "string" ? payload.summary : "", JSON.stringify(payload.detail ?? null)], "acted", row.occurred_at);
+  }
+  // 用户在和 Lead 的会话里说过的话。
+  for (const row of rows(
+    `SELECT occurred_at, payload FROM events WHERE kind = 'user.message' AND source = 'user' AND seq < ? ORDER BY seq DESC LIMIT ?`,
+    input.event.seq, TRACKED_SCAN,
+  )) {
+    const payload = parsePayload(row.payload);
+    if (payload && typeof payload.text === "string") note([payload.text], "chat", row.occurred_at);
+  }
+  // 这个来源里的消息：用户本人说的、替用户说的；别人 @ 了用户的。
+  if (input.kinds.length) {
+    const kinds = input.kinds.map(() => "?").join(", ");
+    for (const row of rows(
+      `SELECT occurred_at, payload FROM events WHERE source = ? AND kind IN (${kinds}) AND seq < ? ORDER BY seq DESC LIMIT ?`,
+      input.source, ...input.kinds, input.event.seq, TRACKED_SCAN,
+    )) {
+      const payload = parsePayload(row.payload);
+      if (!payload || typeof payload.text !== "string") continue;
+      const role = roleOf(payload.role);
+      if (role === "me" || role === "assistant") note([payload.text], "said", row.occurred_at);
+      else if (role === "them" && payload.mentionsOwner === true) note([payload.text], "mentioned", row.occurred_at);
+    }
+  }
+  return [...found.values()].map((entry) => ({
+    kind: entry.object.kind, ref: entry.object.ref,
+    why: MESSAGE_CONTEXT_TRACKED_REASONS.filter((reason) => entry.why.has(reason)), at: entry.at,
+  }));
+}
+
+// 一句话里的几个 PR（同步进展时常常一句提两三个）：认出一个，从话里去掉它的写法，再认下一个，最多 OBJECTS_MAX 个。
+function pullRequestsIn(pullRequestOf: ContextPackDeps["pullRequestOf"], text: string): MessageContextObject[] {
+  const found: MessageContextObject[] = [];
+  let rest = text;
+  for (let pr = pullRequestOf?.(rest) ?? null; pr && found.length < OBJECTS_MAX; pr = pullRequestOf?.(rest) ?? null) {
+    const object: MessageContextObject = { kind: "pull_request", ref: `${pr.owner}/${pr.repo}#${pr.number}`, status: null };
+    found.push(object);
+    const next = objectTokens(object).reduce(withoutText, rest);
+    if (next === rest) break;
+    rest = next;
+  }
+  return found;
+}
+
+// 去掉文字里所有的 needle（不分大小写，后面紧跟数字的不算：#12 不算 #123 里的）。按原文的位置比，不用正则。
+function withoutText(text: string, needle: string): string {
+  const lower = needle.toLowerCase();
+  let out = "";
+  let from = 0;
+  for (let at = 0; at + lower.length <= text.length; at += 1) {
+    if (text.slice(at, at + lower.length).toLowerCase() !== lower) continue;
+    const next = text.charAt(at + lower.length);
+    if (next >= "0" && next <= "9") continue;
+    out += `${text.slice(from, at)} `;
+    from = at + lower.length;
+    at = from - 1;
+  }
+  return out + text.slice(from);
 }
 
 // ── 4. 这个对话以前的卡 ─────────────────────────────────────────────────────────────

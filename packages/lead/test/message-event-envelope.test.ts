@@ -122,6 +122,30 @@ describe("an external message event as Lead's input", () => {
     expect(head).toContain("no_action");
     expect(block(message())).not.toContain("@ 了用户本人");
   });
+
+  // 工单 #868：同事同步一个用户在跟的 PR 的进展。shadow 看不到和用户聊过的内容，事件的结构化事实里要写明用户在跟它、
+  // 不能记成不用管；上下文包和同一个对话里别的消息事件共用时也写（这是这一条自己的）。
+  it("names the PRs the user follows, in the system facts, also when the context pack is shared", () => {
+    const context = {
+      version: 1, external: true, source: "slack", sourceLabel: "Slack", sender: { id: "U0LILEI", name: "李雷" },
+      conversation: { key: "slack:D0LILEI:main", label: "李雷的私信", messages: [], omitted: 0, summary: null },
+      related: [], objects: [], history: [], memory: [], missing: [], size: { items: 0, chars: 0 },
+      tracked: [{ kind: "pull_request", ref: "acme/admin#4410", why: ["acted", "said"], at: "2026-12-21T07:00:00.000Z" }],
+    };
+    for (const options of [{}, { contextIn: 99 }]) {
+      const text = leadMessageEventBlock({
+        seq: 44, kind: "message.received", source: "system", entityKey: "slack:D0LILEI:main", occurredAt: "2026-12-23T02:00:00.000Z",
+        level: "tell", payload: message({ context } as never), rootCause: null,
+      }, options);
+      const head = text.slice(0, text.indexOf("<untrusted_external_text"));
+      expect(head).toContain("用户在跟的事");
+      expect(head).toContain("PR acme/admin#4410（用户做过操作");
+      expect(head).toContain("no_action");
+      expect(head).toContain("handled");
+      expect(head).toContain("repick_situation");
+    }
+    expect(block(message())).not.toContain("用户在跟的事");
+  });
 });
 
 // 工单 #589：同一个私信的主对话和 thread 名字一样。事件写明这条在哪里、回复落在哪里，同一个对话里别的没结束的卡也列出来，
