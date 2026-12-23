@@ -17,7 +17,7 @@ export {
   SLACK_ASSISTANT_EMOJI_DEFAULT, SLACK_EMOJI_SCOPE_MISSING, SLACK_SOURCE, SLACK_TEXT_OBJECT_MAX, slackDisclosureBlocks, slackEmojiCode,
   slackCatchUpWindow, slackChannelList, slackMemoryExclusion, slackMrkdwnFromMarkdown, slackTsOf,
   slackAttachmentsOnly, slackDisplayText, slackMarkupIds, slackMentionsFromNames, slackMessageText, slackOutgoing, slackMarkdownBody, markdownNeedsSlackMarkdownBlock, SLACK_MARKDOWN_BLOCK_MAX, SLACK_SESSION_SECRET_NAMES, slackSecretNames,
-  slackBroadcastOf, slackThreadAddressee, slackMessageLink, slackWorkspaceUrl,
+  slackBroadcastOf, slackMentionsUser, slackThreadAddressee, slackMessageLink, slackWorkspaceUrl,
 } from "./sources/slack.js";
 export type {
   SlackAddressee, SlackAddresseeBasis, SlackDisclosureParts, SlackBroadcastRange, SlackChannelOptions, SlackConnection, SlackMemoryExclusion, SlackMentionPerson,

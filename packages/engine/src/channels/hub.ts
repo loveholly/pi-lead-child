@@ -468,6 +468,28 @@ const UNNOTICED_NEXT_STEP = "决定怎样让用户知道：用户在看会话，
 const WORK_INTENTS: ReadonlySet<ChannelIntent> = new Set<ChannelIntent>(["code_review", "approve"]);
 const isWorkRequest = (request: Pick<LeadRequest, "action" | "intent">): boolean =>
   request.action === "work" || (request.intent !== null && WORK_INTENTS.has(request.intent));
+/**
+ * shadow（Lead 的分身）想把一条外部消息记成 no_action 或 handled、关掉开着的卡时的代码守卫（工单 #861）。要拒绝时返回给 shadow 的说明，
+ * 可以关时是 null。拒绝的情况：
+ *   - 授权表的结论是要干活（work）或者问用户（ask），或者意图是要干活的（isWorkRequest）；
+ *   - 正文 @ 了用户本人（入站判断的 mentionsOwner，按来源里的用户编号认出）。
+ * 12-23 的事故：对方 @ 了用户说「可以 approve 了」，授权表定的是要干活，shadow 只看到结尾点名了别人，记成不用回，卡关了，用户没看到。
+ * 被拒绝的这件没有记下处置，finish_shadow 以后系统把它交给主会话（resolveShadowOutcome）。只拦 shadow：主会话照旧自己判断。
+ */
+export function shadowCloseRefusal(event: Pick<EventRecord, "kind" | "payload">): string | null {
+  if (event.kind !== MESSAGE_EVENT_KIND) return null;
+  const ceiling = event.payload.ceiling as { authority?: unknown } | null | undefined;
+  const inbound = event.payload.inbound as { intent?: unknown; mentionsOwner?: unknown } | null | undefined;
+  const action = typeof ceiling?.authority === "string" ? ceiling.authority : "";
+  const intent = isChannelIntent(inbound?.intent) ? inbound.intent : null;
+  const reasons: string[] = [];
+  if (isWorkRequest({ action, intent })) reasons.push("授权表定的是要干活");
+  else if (action === "ask") reasons.push("授权表定的是要问用户");
+  if (inbound?.mentionsOwner === true) reasons.push("正文 @ 了用户本人");
+  if (!reasons.length) return null;
+  return `${reasons.join("，")}：shadow 不能把它记成不用管或已处理。这一件交给主会话（finish_shadow 的 escalate），`
+    + "写清对方要什么、你查到了什么；也可以带你写的回复草稿记 told_user，卡留给用户";
+}
 // 收件判断没做成时（超时、不可用），每一拍查一遍，带退避再问一次（工单 #743）：第 n 次重试在上一次之后
 // CHANNEL_INTAKE_RETRY_BASE_MS × 2^(n-1)，最多 CHANNEL_INTAKE_RETRY_MAX 次（1、2、4、8、16 分钟）。只重试还开着的卡上、
 // Lead 还没定的消息；只看 CHANNEL_WORK_RESURFACE_LOOKBACK_MS 以内的（启动修复有界）。
@@ -975,6 +997,7 @@ export class ChannelHub {
       ...(item.session ? { session: item.session } : {}),
       ...(item.starts && item.role === "echo" ? { starts: true } : {}),
       ...(ambient ? { ambient: true } : {}),
+      ...(item.role === "message" && item.mentionsOwner === true ? { mentionsOwner: true } : {}),
       summary: `${item.sender.name}（${SENDER_TRUST_LABELS[item.sender.trust]}）在${item.laneLabel}：${oneLine(item.text, 300)}`,
       urgent: urgency?.urgent ?? false,
       ...(urgency ? { urgency: urgency.basis } : {}),
@@ -1344,6 +1367,11 @@ export class ChannelHub {
 
   // 一条消息并进编辑以后的话（spec D6）：这条消息以后、并进它的编辑（按 messageId 认，删掉的不算），用最后一次的话。
   // seqs 是这条消息和这些编辑的事件编号。
+  // 这几条入站事件里有没有一条在正文 @ 了用户本人（ChannelInbound.mentionsOwner，工单 #861）。
+  private mentionsOwnerIn(seqs: readonly number[]): boolean {
+    return seqs.some((seq) => getEvent(this.db, seq)?.payload.mentionsOwner === true);
+  }
+
   private mergedMessage(source: string, event: EventRecord): { text: string; seqs: number[] } {
     const text = typeof event.payload.text === "string" ? event.payload.text : "";
     const messageId = event.payload.messageId;
@@ -1754,6 +1782,7 @@ export class ChannelHub {
       },
       text: merged.text, intake: this.intakeOf(adapter.id, event.seq),
       urgent: typeof event.payload.urgent === "boolean" ? event.payload.urgent : null,
+      mentionsOwner: this.mentionsOwnerIn(merged.seqs),
       authority: input.action, intent: input.intent, handbook: input.handbook ?? null,
       messageId: typeof event.payload.messageId === "string" ? event.payload.messageId : null,
       messages: merged.seqs, cardId: card.id, summary, context: context?.context ?? null,
@@ -3351,6 +3380,10 @@ export class ChannelHub {
       }
       return { cardId: card.id, state: card.state, note: `${awaitingTaskNote(card.id, task)}：这里只记下了你的处置，没有结束卡，也没有回表情` };
     }
+    // shadow 不能把要用户本人处理的消息关掉（工单 #861）：拒绝，这一件交给主会话。
+    const held = open && input.via === "shadow" && (input.disposition === "no_action" || input.disposition === "handled")
+      ? shadowCloseRefusal(event) : null;
+    if (held) throw new ChannelActionError("invalid_action", held);
     if (!open) {
       this.decidePending(card.id, "closed", `卡已经结束：${this.describeCard(card)}`);
     } else if (input.disposition === "told_user") {

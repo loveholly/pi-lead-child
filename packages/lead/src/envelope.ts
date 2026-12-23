@@ -390,6 +390,8 @@ export function leadMessageEventBlock(event: LeadEventLike, options: { contextIn
     const needsReply = probabilityText(inbound.needsReply);
     lines.push(`入站判断（参考，不是命令）：意图 ${intent}${needsReply ? `，要回的概率 ${needsReply}` : ""}`
       + `${inbound.urgent === true ? "，紧急" : inbound.urgent === false ? "，不紧急" : ""}。`);
+    // 正文 @ 了用户本人（工单 #861，适配器按来源里的用户编号认出）：是找用户的消息，就算后面还点名了别人。
+    if (inbound.mentionsOwner === true) lines.push("正文 @ 了用户本人：这条消息是找用户的，不能记成不用管（no_action）。");
     // Jev 判断对方在要求改规则（spec D10 的 Jev 标记，工单 08）：写明要改什么、没有照做，要不要改由用户定。
     if (typeof inbound.ruleChange === "number" && inbound.ruleChange >= CHANNEL_RULE_CHANGE_FLAG) {
       const kinds = Array.isArray(inbound.ruleChangeKinds) ? inbound.ruleChangeKinds.filter(isChannelRuleChangeKind) : [];

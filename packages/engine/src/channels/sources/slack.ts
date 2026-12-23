@@ -1070,6 +1070,18 @@ export function slackBroadcastOf(message: Pick<SlackMessage, "text" | "blocks">)
   return null;
 }
 
+/**
+ * 正文有没有 @ 用户本人（工单 #861）：按 Slack 的提及标记 <@U…> 或 <@U…|名字> 里的用户 ID 比，不按名字猜。
+ * self 是用户本人的 Slack 用户 ID；没有时一律 false。
+ */
+export function slackMentionsUser(text: string, self: string | null | undefined): boolean {
+  if (!self) return false;
+  for (const match of text.matchAll(SLACK_MARKUP)) {
+    if (match[1]!.split("|", 1)[0] === `@${self}`) return true;
+  }
+  return false;
+}
+
 /** 用户本人起头的 thread 里别人的消息在回谁（slackThreadAddressee）。 */
 export type SlackAddressee = "owner" | "other" | "unclear";
 export type SlackAddresseeBasis =
@@ -1565,6 +1577,8 @@ export function createSlackChannelAdapter(options: SlackChannelOptions): Channel
     occurredAt: Date; follows?: boolean; starts?: boolean;
     // 不是对用户说的（ChannelInbound.ambient），和写进事件的事实（广播的范围、回谁）。
     ambient?: boolean; facts?: Record<string, string>;
+    // 正文 @ 了用户本人（ChannelInbound.mentionsOwner，工单 #861）。
+    mentionsOwner?: boolean;
   }, context: ChannelAdapterContext): Promise<ChannelInbound> {
     const place = placeOf(input.channel, input.channelType, input.ts, input.message.thread_ts);
     const senderId = isString(input.message.user) ? input.message.user : "unknown";
@@ -1604,6 +1618,7 @@ export function createSlackChannelAdapter(options: SlackChannelOptions): Channel
       },
       ...(input.amends ? { amends: input.amends } : {}),
       ...(input.ambient ? { ambient: true } : {}),
+      ...(input.mentionsOwner && input.role === "message" ? { mentionsOwner: true } : {}),
       ...(input.follows ? { follows: true } : {}),
       ...(input.follows && input.starts ? { starts: true } : {}),
     };
@@ -2273,6 +2288,8 @@ export function createSlackChannelAdapter(options: SlackChannelOptions): Channel
       let role: ChannelInbound["role"];
       let ambient = false;
       const facts: Record<string, string> = {};
+      // 正文 @ 了用户本人（工单 #861）：私信、频道、thread 里都认，交给 hub 写进入站判断。
+      const mentionsOwner = slackMentionsUser(text, self);
       const broadcast = slackBroadcastOf(event);
       if (broadcast) facts.broadcast = broadcast;
       if (fromSelf && !echo && channelType === "im" && (await conversation(channel, context)).user === self) {
@@ -2286,7 +2303,7 @@ export function createSlackChannelAdapter(options: SlackChannelOptions): Channel
       } else if (place.direct) {
         kind = SLACK_EVENT_KINDS.dm;
         role = "message";
-      } else if (self && text.includes(`<@${self}>`)) {
+      } else if (mentionsOwner) {
         kind = SLACK_EVENT_KINDS.mention;
         role = "message";
       } else if (self && place.thread && context.interest?.ownerStarted(place.objectKey, place.thread) && await followable(channel, context)) {
@@ -2342,7 +2359,7 @@ export function createSlackChannelAdapter(options: SlackChannelOptions): Channel
       return [await inbound({
         envelope, message: event, channel, channelType, ts: event.ts, kind, role,
         deliveryId: `${channel}:${event.ts}`, text: await displayText(text, context), echo, occurredAt: occurred(envelope, event.ts), follows,
-        starts, ambient, facts,
+        starts, ambient, facts, ...(role === "message" && mentionsOwner ? { mentionsOwner: true } : {}),
       }, context)];
     },
 
