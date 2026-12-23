@@ -471,9 +471,11 @@ const isWorkRequest = (request: Pick<LeadRequest, "action" | "intent">): boolean
 /**
  * shadow（Lead 的分身）想把一条外部消息记成 no_action 或 handled、关掉开着的卡时的代码守卫（工单 #861）。要拒绝时返回给 shadow 的说明，
  * 可以关时是 null。拒绝的情况：
- *   - 授权表的结论是要干活（work）或者问用户（ask），或者意图是要干活的（isWorkRequest）；
+ *   - 授权表的结论是要干活（work），或者意图是要干活的（isWorkRequest）；
  *   - 正文 @ 了用户本人（入站判断的 mentionsOwner，按来源里的用户编号认出）。
  * 12-23 的事故：对方 @ 了用户说「可以 approve 了」，授权表定的是要干活，shadow 只看到结尾点名了别人，记成不用回，卡关了，用户没看到。
+ * 授权表的「问你」（ask）不拦：没认出意图的消息缺省都是 ask，拦它会把 shadow 本来能关的私信（闲聊、对方说已经在处理）
+ * 全交给主会话，改了默认的交互。ask 里真正找用户的，靠上面 @ 用户那一条拦。
  * 被拒绝的这件没有记下处置，finish_shadow 以后系统把它交给主会话（resolveShadowOutcome）。只拦 shadow：主会话照旧自己判断。
  */
 export function shadowCloseRefusal(event: Pick<EventRecord, "kind" | "payload">): string | null {
@@ -484,7 +486,6 @@ export function shadowCloseRefusal(event: Pick<EventRecord, "kind" | "payload">)
   const intent = isChannelIntent(inbound?.intent) ? inbound.intent : null;
   const reasons: string[] = [];
   if (isWorkRequest({ action, intent })) reasons.push("授权表定的是要干活");
-  else if (action === "ask") reasons.push("授权表定的是要问用户");
   if (inbound?.mentionsOwner === true) reasons.push("正文 @ 了用户本人");
   if (!reasons.length) return null;
   return `${reasons.join("，")}：shadow 不能把它记成不用管或已处理。这一件交给主会话（finish_shadow 的 escalate），`
@@ -1365,13 +1366,13 @@ export class ChannelHub {
     return built === previous ? null : { card, built };
   }
 
-  // 一条消息并进编辑以后的话（spec D6）：这条消息以后、并进它的编辑（按 messageId 认，删掉的不算），用最后一次的话。
-  // seqs 是这条消息和这些编辑的事件编号。
   // 这几条入站事件里有没有一条在正文 @ 了用户本人（ChannelInbound.mentionsOwner，工单 #861）。
   private mentionsOwnerIn(seqs: readonly number[]): boolean {
     return seqs.some((seq) => getEvent(this.db, seq)?.payload.mentionsOwner === true);
   }
 
+  // 一条消息并进编辑以后的话（spec D6）：这条消息以后、并进它的编辑（按 messageId 认，删掉的不算），用最后一次的话。
+  // seqs 是这条消息和这些编辑的事件编号。
   private mergedMessage(source: string, event: EventRecord): { text: string; seqs: number[] } {
     const text = typeof event.payload.text === "string" ? event.payload.text : "";
     const messageId = event.payload.messageId;

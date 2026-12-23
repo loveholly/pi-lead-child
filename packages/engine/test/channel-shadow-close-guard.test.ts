@@ -1,7 +1,7 @@
 // 工单 #861：Thor 在 thread 里 @ 了用户说「意见都逐条回复了，前 3 个 PR 可以 approve 了」，结尾写「需要你：@Cai @Amos」。
 // 授权表定的是要干活，shadow（Lead 的分身）只看了结尾，记成不用回，卡直接关了，主会话和用户都没看到。
 // 决策边界（hub 的 leadDisposed，shadowCloseRefusal）：
-//   - 授权表定为要干活（work）或问用户（ask）的卡，shadow 记 no_action 或 handled 时被拒绝，卡留着，交给主会话；
+//   - 授权表定为要干活（work）的卡，shadow 记 no_action 或 handled 时被拒绝，卡留着，交给主会话；
 //   - 入站判断按 Slack 用户 ID 认出正文 @ 了用户本人（inbound.mentionsOwner），这样的卡 shadow 也关不掉；
 //   - 纯知会、没 @ 用户、授权表也不是要干活的卡，shadow 照旧可以关；主会话照旧自己判断。
 // 真的 SQLite、真的 Slack 来源插件、假的 Slack、假的 SmartModel。人名和话都是编的。
@@ -126,7 +126,9 @@ describe("a message that @-mentions the user by Slack user ID", () => {
     });
     expect(shadowCloseRefusal(event("remind", true))).toContain("正文 @ 了用户本人");
     expect(shadowCloseRefusal(event("tell", true))).toContain("正文 @ 了用户本人");
-    expect(shadowCloseRefusal(event("ask"))).toContain("授权表定的是要问用户");
+    // 「问你」（ask）是没认出意图时的缺省，不拦：@ 了用户的才拦（daemon 的 shadow-conversations 测试里那条私信就是 ask）。
+    expect(shadowCloseRefusal(event("ask", true))).toContain("正文 @ 了用户本人");
+    expect(shadowCloseRefusal(event("ask"))).toBeNull();
     expect(shadowCloseRefusal(event("remind"))).toBeNull();
     expect(shadowCloseRefusal(event("tell"))).toBeNull();
   });
@@ -142,6 +144,17 @@ describe("a message that @-mentions the user by Slack user ID", () => {
 });
 
 describe("a plain notice the user was not asked about", () => {
+  // CI 回放（PR #165，shadow-conversations-daemon）：同事私信两张截图加一句「我被加入黑名单了」，意图没认出，授权表缺省是 ask。
+  // shadow 看完说已经在处理、记 no_action，卡要能关；只有 work 和 @ 用户才拦。
+  it("lets the shadow close a DM whose intent was not recognised (authority ask) and that does not mention the user", async () => {
+    const hub = setup({ ask_kind: "other", needs_reply: 0.9, needs_user_now: 0.05 });
+    const card = await receive(hub, slack.dm("U0NINA", "我被加入黑名单了"));
+    const event = messageEventsOf(card.id).at(-1)!;
+    expect(event.payload.ceiling).toMatchObject({ authority: "ask" });
+    await hub.leadDisposed(event.seq, { disposition: "no_action", reason: "看过截图，对方已经在处理", via: "shadow" });
+    expect(getChannelCard(db, card.id)).toMatchObject({ state: "handled" });
+  });
+
   it("the shadow can still close it with no_action", async () => {
     const hub = setup({ ask_kind: "other", needs_reply: 0.05 }, { unnoticedRemind: { workHours: null } });
     const card = await receive(hub, slack.dm("U0NINA", NOTICE));
