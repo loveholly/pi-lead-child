@@ -110,6 +110,9 @@ export interface ChannelInbound {
   // 用户在场，要知道，但不用处理：hub 把投递方式封顶在摘要（digest），不开道、不开卡、不问请求 A，所以不会代办或代回；
   // 这个对象已经有道时只进道的上下文。不问紧急程度。投递指令说只记录时照样只记录。
   ambient?: boolean;
+  // 别人发来的消息（role message）在正文里 @ 了用户本人（工单 #861）：适配器按来源里用户本人的编号认（例如 Slack 的用户 ID），
+  // 不按名字猜。没 @ 到、认不出时不给。hub 把它写进消息事件的入站判断（inbound.mentionsOwner）：shadow 不能把这样的消息记成不用管。
+  mentionsOwner?: boolean;
   // 会话分组（工单 #588）：shadow 按它把同一段对话的消息放进同一个会话。不给时按 objectKey 分组。见 ChannelSessionGroup。
   session?: ChannelSessionGroup;
 }

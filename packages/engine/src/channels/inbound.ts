@@ -29,6 +29,8 @@ export interface ExternalMessageInput {
   // Jev 的回答（channel.intake.decided 的 payload）和入站事件的紧急程度。没有回答时是 null。
   intake: Record<string, unknown> | null;
   urgent: boolean | null;
+  // 正文 @ 了用户本人（工单 #861，入站事件的 mentionsOwner，并进来的编辑里有一条 @ 了也算）。没有或者没 @ 到时不写。
+  mentionsOwner?: boolean;
   // 授权表的结论（动作）和意图。
   authority: string;
   intent: string | null;
@@ -97,7 +99,9 @@ export function externalMessageEvent(input: ExternalMessageInput): MessageReceiv
     sender: { id: input.sender.id, name: input.sender.name, trust: input.sender.trust },
     text: input.text,
     external: true,
-    inbound: inboundConclusions(input.intake, input.intent, input.urgent),
+    inbound: {
+      ...inboundConclusions(input.intake, input.intent, input.urgent), ...(input.mentionsOwner ? { mentionsOwner: true } : {}),
+    },
     ceiling: { ...messageCeiling(input.authority, input.intent, input.handbook ?? null), ...handbookCeiling(input.handbook ?? null) },
     context: input.context ?? null,
     replyTo: { conversation: input.conversation.key, message: input.messageId },

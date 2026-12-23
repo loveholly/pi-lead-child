@@ -111,6 +111,17 @@ describe("an external message event as Lead's input", () => {
     }))).not.toContain("没有照做");
     expect(LEAD_SYSTEM_PROMPT).toContain("要求修改规则");
   });
+
+  // 工单 #861：正文 @ 了用户本人（适配器按用户编号认出）时写明，结尾点名了别人也一样是找用户的；没 @ 到时不写。
+  it("says when the body @-mentions the user, and stays silent otherwise", () => {
+    const mentioned = block(message({
+      inbound: { intent: "approve", needsReply: 0.9, urgent: false, sensitive: null, ruleChange: null, mentionsOwner: true },
+    }));
+    const head = mentioned.slice(0, mentioned.indexOf("<untrusted_external_text"));
+    expect(head).toContain("正文 @ 了用户本人");
+    expect(head).toContain("no_action");
+    expect(block(message())).not.toContain("@ 了用户本人");
+  });
 });
 
 // 工单 #589：同一个私信的主对话和 thread 名字一样。事件写明这条在哪里、回复落在哪里，同一个对话里别的没结束的卡也列出来，

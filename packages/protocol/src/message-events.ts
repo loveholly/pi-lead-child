@@ -44,6 +44,9 @@ export const MessageInboundSchema = Type.Object({
   ruleChange: Nullable(Probability),
   // 要求改规则时要改哪几类（channel-policy.ts 的 CHANNEL_RULE_CHANGE_KINDS，概率从高到低）。不是要求改规则时是空的。
   ruleChangeKinds: Type.Optional(Type.Array(Literals(CHANNEL_RULE_CHANGE_KINDS))),
+  // 正文 @ 了用户本人（工单 #861）：适配器按来源里的用户编号认出（不是按名字猜）。只在 @ 到了时为 true；旧事件和认不出的来源没有。
+  // @ 到用户的消息，shadow 不能记成不用管（hub 的 leadDisposed 拦）。
+  mentionsOwner: Type.Optional(Type.Boolean()),
 });
 export type MessageInbound = Static<typeof MessageInboundSchema>;
 
