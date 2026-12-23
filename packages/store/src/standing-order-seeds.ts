@@ -289,7 +289,8 @@ export const SYSTEM_STANDING_ORDERS: readonly SystemStandingOrderSeed[] = [
     // 第 2 版（2026-10-30，issue 04）：「有人请我实现需求」加上改代码的能力（做法不变，还是交给你）。
     // 第 3 版（2026-10-30，issue 11）：「只是通知我一声的」的例句加上群发的通知或者提醒。
     // 第 4 版（2026-10-30）：例句里的单号换成虚构的（仓库公开，不写真实的内部单号）。
-    seedRevision: 4,
+    // 第 5 版（2026-12-23，工单 #868）：加一句「同事同步进展」，缺省回 ✅ 并跟踪相关的 PR 或工单。
+    seedRevision: 5,
     title: "交接说明：别人通过外部来源找你时，助手按哪一句、怎么处理",
     priority: 100,
     condition: {},

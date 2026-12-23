@@ -93,7 +93,8 @@ describe("the shadow cannot close a card the authority table sent to work", () =
     const event = messageEventsOf(card.id).at(-1)!;
     await hub.leadDisposed(event.seq, { disposition: "told_user", reason: "要用户看", draft: "Thanks, I'll review them today.", via: "shadow" });
     expect(getChannelCard(db, card.id)).toMatchObject({ state: "open", draft: { text: "Thanks, I'll review them today." } });
-    // 主会话（不带 via）的判断照旧：它看得到和用户聊过的内容。
+    // 主会话（不带 via）的判断照旧：它看得到和用户聊过的内容。要干活的卡记不用回以前先改选一句、写理由（工单 #868）。
+    hub.leadRepick(event.seq, { situation: "notice", reason: "用户刚说过这几个 PR 交给 Cai" });
     await hub.leadDisposed(event.seq, { disposition: "no_action", reason: "用户刚说过这几个 PR 交给 Cai" });
     expect(getChannelCard(db, card.id)).toMatchObject({ state: "handled" });
   });

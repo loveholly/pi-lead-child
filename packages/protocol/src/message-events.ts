@@ -106,6 +106,30 @@ export const MessageContextObjectSchema = Type.Object({
 });
 export type MessageContextObject = Static<typeof MessageContextObjectSchema>;
 
+/**
+ * 用户在跟的对象为什么算（工单 #868）。按账本最近 MESSAGE_CONTEXT_TRACKED_DAYS 天的记录认，不按名字猜：
+ *   - acted：用户本人做过的操作，或者替用户做的（批准、评审、评论这类，owner_action.performed）；
+ *   - said：用户本人在来源里说过它，或者助手替用户说过；
+ *   - chat：用户在和 Lead 的会话里说过它；
+ *   - mentioned：别人的消息 @ 了用户，又提到了它。
+ */
+export const MESSAGE_CONTEXT_TRACKED_REASONS = ["acted", "said", "chat", "mentioned"] as const;
+export type MessageContextTrackedReason = typeof MESSAGE_CONTEXT_TRACKED_REASONS[number];
+/** 往前看几天。 */
+export const MESSAGE_CONTEXT_TRACKED_DAYS = 7;
+
+/**
+ * 这条消息提到的、用户在跟的对象（工单 #868）：PR 或工单，只认这条消息自己提到的。at 是最近一条记录的时间。
+ * 有这一项时，shadow 不能把这条消息记成不用管（no_action）：回 ✅（handled），或者交给主会话。
+ */
+export const MessageContextTrackedSchema = Type.Object({
+  kind: Literals(MESSAGE_CONTEXT_OBJECT_KINDS),
+  ref: Type.String({ minLength: 1 }),
+  why: Type.Array(Literals(MESSAGE_CONTEXT_TRACKED_REASONS)),
+  at: Type.String(),
+});
+export type MessageContextTracked = Static<typeof MessageContextTrackedSchema>;
+
 export const MessageContextCardSchema = Type.Object({
   cardId: Id,
   at: Type.String(),
@@ -170,6 +194,8 @@ export const MessageContextSchema = Type.Object({
   memory: Type.Array(MessageContextNoteSchema),
   // 这个对话较早的消息带的文件（工单 #771，上限见 MESSAGE_CONTEXT_FILE_LIMITS），新的在前。以前的事件没有这一项。
   files: Type.Optional(Type.Array(MessageContextFileSchema)),
+  // 这条消息提到的、用户在跟的对象（工单 #868）。以前的事件、没有提到这样的对象时没有这一项。
+  tracked: Type.Optional(Type.Array(MessageContextTrackedSchema)),
   // 拼的时间到了上限（或者出错）时缺的几项。
   missing: Type.Array(Literals(MESSAGE_CONTEXT_PARTS)),
   // 多少条（消息、摘要、对象、卡、笔记各算一条）、多少字（这些内容的字数，不含标签）。

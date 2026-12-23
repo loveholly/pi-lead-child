@@ -428,6 +428,10 @@ describe("spec acceptance: replaying 10-26 (unified-message-events 11)", () => {
           reacted = await attempt(errors, async () => parsed(await live("react_channel_message").execute("call", {
             event, emoji: "+1", reason: "李雷只是说一声他去更新，回个表情",
           })));
+          // 工单 #868：要干活的卡记不用回以前，先改选一句并写理由。
+          await attempt(errors, async () => parsed(await live("repick_situation").execute("call", {
+            event, situation: "notice", reason: "李雷只是说一声他去更新修复情况，不是问进度",
+          })));
           await attempt(errors, async () => (await live("record_disposition").execute("call", {
             event_ids: [event], disposition: "no_action", reason: "李雷只是说一声他去更新修复情况，不用做",
           })).content[0].text as string);

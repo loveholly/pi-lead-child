@@ -112,7 +112,8 @@ describe("a card that needs work is not ended by Lead's reaction alone", () => {
     expect(reacted.card).toMatchObject({ id: item.cardId, state: "open", note: expect.stringContaining("已知会") });
     expect(getChannelCard(db, item.cardId)).toMatchObject({ state: "open", resolution: null });
     expect(decisionsOf(item.cardId)).toEqual([]);
-    // 写明理由记下处置以后，卡才结束。
+    // 写明理由记下处置以后，卡才结束。要干活的卡记不用回以前先改选一句（工单 #868）。
+    channels.leadRepick(eventOf(item.cardId), { situation: "notice", reason: "用户说这个 PR 他自己看" });
     await channels.leadDisposed(eventOf(item.cardId), { disposition: "no_action", reason: "用户说这个 PR 他自己看" });
     expect(getChannelCard(db, item.cardId)).toMatchObject({ state: "handled" });
   });
@@ -170,7 +171,8 @@ describe("a card that needs work and sits idle goes back to Lead", () => {
     later(10 * 60_000);
     await channels.tick();
     expect(resurfaced()).toHaveLength(1);
-    // Lead 写明理由记了处置：卡结束，升级的那条跟着处置掉。
+    // Lead 写明理由记了处置：卡结束，升级的那条跟着处置掉。要干活的卡记不用回以前先改选一句（工单 #868）。
+    channels.leadRepick(message, { situation: "notice", reason: "Nina 已经在评审了" });
     await channels.leadDisposed(message, { disposition: "no_action", reason: "Nina 已经在评审了" });
     expect(getChannelCard(db, item.cardId)).toMatchObject({ state: "handled" });
     expect(resurfaced()[0]!.disposition).not.toBeNull();

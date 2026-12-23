@@ -319,6 +319,10 @@ export const CHANNEL_HANDBOOK_DEFAULTS: ChannelHandbook = {
       does: "估工作量，能做就改代码、开 draft PR", abilities: ["read_code", "coding_ticket"] },
     { id: "work_summary", section: "work", text: "有人请我写项目总结", example: "帮忙写下这个项目的总结", mode: "review",
       does: "整理工单、PR 和讨论，写好总结", abilities: ["read_code", "read_connections"] },
+    // 工单 #868：同事主动同步一件事的进展（PR 合并了、发版了、下一步打算），以前没有这一句：被判成「请我审核」，或者落到
+    // 「只是通知我一声的」（只告诉你、不回），进展被无声关掉。缺省回个 ✅ 表示收到，并跟踪相关的 PR 或工单。不派活：没有能力。
+    { id: "sync_progress", section: "other", text: "同事同步进展", example: "那个 PR 合并了，等新版本发出来我再把另一个仓库升上去", mode: "auto",
+      autoPhrase: "回个 ✅，跟踪相关的 PR 或工单", abilities: [] },
     // 例句加上群发的通知（用户 2026-10-30 采纳 issue 11 的建议：Jev 把群发的漏洞处理通知认成「排查或修复问题」）。
     { id: "notice", section: "other", text: "只是通知我一声的", example: "CI 失败了；群发的通知或者提醒，比如『各位记得周五前更新一下表格』", mode: "tell", abilities: [] },
     { id: "chat", section: "other", text: "闲聊", example: "今天食堂的面不错", mode: "tell", abilities: [] },
@@ -374,7 +378,7 @@ const SITUATION_INTENTS: Readonly<Record<string, ChannelIntent>> = {
   ask_tech: "knowledge", ask_progress: "progress", ask_metrics: "knowledge", ask_requirement: "knowledge",
   discuss_tech: "other", discuss_design: "other",
   work_review: "code_review", work_approve: "approve", work_fix: "other", work_build: "other", work_summary: "other",
-  notice: "meeting", chat: "other", closing: "closing", [HANDBOOK_FALLBACK_ID]: "other",
+  sync_progress: "other", notice: "meeting", chat: "other", closing: "closing", [HANDBOOK_FALLBACK_ID]: "other",
 };
 
 /** 一句对应的旧意图：缺省的句子按编号；别的按能力：能批准算 approve，能在 PR 上评论算 code_review，只读算 knowledge，其余算 other。 */

@@ -115,7 +115,7 @@ describe("the old intent behind a sentence", () => {
       ask_tech: "knowledge", ask_progress: "progress", ask_metrics: "knowledge", ask_requirement: "knowledge",
       discuss_tech: "other", discuss_design: "other",
       work_review: "code_review", work_approve: "approve", work_fix: "other", work_build: "other", work_summary: "other",
-      notice: "meeting", chat: "other", closing: "closing", other: "other",
+      sync_progress: "other", notice: "meeting", chat: "other", closing: "closing", other: "other",
     });
     expect(situationIntent({ id: "logs", abilities: ["read_connections"] })).toBe("knowledge");
     expect(situationIntent({ id: "merge_bot", abilities: ["read_code", "approve"] })).toBe("approve");

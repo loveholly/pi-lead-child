@@ -545,6 +545,10 @@ describe("the system does not act outside Lead (unified-message-events 06)", () 
     const reacted = await result("react_channel_message", { event: latestEventOf(yi.cardId), emoji: "+1", reason: "李雷只是说一声他去更新，回个表情" });
     expect(reacted).toMatchObject({ authority: "lead", result: { reacted: { emoji: "+1", card: { id: yi.cardId, state: "open" } } } });
     expect(getChannelCard(db, yi.cardId)).toMatchObject({ state: "open" });
+    // 工单 #868：要干活的卡记不用回以前，先改选一句并写理由。
+    expect(await result("repick_situation", {
+      event: latestEventOf(yi.cardId), situation: "notice", reason: "李雷只是说一声他去更新修复情况，不是问进度",
+    })).toMatchObject({ ok: true });
     await result("record_disposition", {
       event_ids: [latestEventOf(yi.cardId)], disposition: "no_action", reason: "李雷只是说一声他去更新修复情况，不用做",
     });
