@@ -20,7 +20,7 @@ import type {
 } from "./types.js";
 import { runInstallChecks, type ProbeCommand, type ProbeStep } from "./probe.js";
 import type { RuntimeAdapter, RuntimeEnv } from "./types.js";
-import { findRuntimeExecutable, resolveRuntimeExecutable } from "./executable.js";
+import { findRuntimeExecutable, resolveRuntimeExecutable, standaloneWorker } from "./executable.js";
 import {
   cliEffortValue, parseCodexConfigModel, parseCodexModelCatalog, runDiscoveryCommand, type ModelDiscovery,
 } from "./model-discovery.js";
@@ -112,7 +112,7 @@ export class CodexRuntime implements AgentRuntime {
     this.prefixArgs = [...(options.prefixArgs ?? [])];
     this.env = { ...(options.env ?? {}) };
     this.killGraceMs = Math.max(0, options.killGraceMs ?? DEFAULT_KILL_GRACE_MS);
-    this.childSkillsRoot = options.childSkillsRoot === undefined ? defaultChildSkillsRoot() : options.childSkillsRoot;
+    this.childSkillsRoot = options.childSkillsRoot === undefined ? (standaloneWorker ? null : defaultChildSkillsRoot()) : options.childSkillsRoot;
   }
 
   // 模型目录（工单 05）：Codex 只接受 OpenAI 的模型。派发请求时，resolveRuntimeModel 已经执行这条规则。

@@ -1,5 +1,9 @@
 // @pi-lead-child/engine 的公开 API。其他包只能从这里引用本包。
 export * from "./agent-tools/connection-host.js";
+export { localRegistry } from "@pi-lead-child/worker";
+export { runSshHelper } from "./ssh-transport.js";
+export { nodeToolchain, ensureWorker, prepareTunnel, type SshDeployment } from "./ssh-install.js";
+export { sshHosts, sshDeployments } from "./ssh-hosts.js";
 export * from "./agent-tools/definitions.js";
 export * from "./agent-tools/task-bridge.js";
 export * from "./children/manager.js";

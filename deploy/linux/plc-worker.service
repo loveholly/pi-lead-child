@@ -1,0 +1,25 @@
+[Unit]
+Description=PLC workspace worker
+After=network-online.target
+
+[Service]
+Type=simple
+User=plc-worker
+Group=plc-worker
+WorkingDirectory=/opt/plc
+StateDirectory=plc-worker
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/plc-worker
+ExecStart=/usr/bin/env node /opt/plc/deploy/linux/agent.mjs /var/lib/plc-worker/agent.json
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/plc-worker
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

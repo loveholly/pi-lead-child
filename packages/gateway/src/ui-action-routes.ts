@@ -26,6 +26,9 @@ export function performUserUiAction(
     binding: Binding; scopes: readonly Scope[]; source: OwnerActionSource;
   },
 ): Promise<UiActionOutcome> {
+  if (request.target.type === "worker_route" && (!request.scopes.includes("tickets:view") || !request.scopes.includes("tickets:create"))) {
+    return Promise.reject(new UiActionError("forbidden", "Missing ticket permissions"));
+  }
   const definition = uiActionDefinition(request.target.type, request.action);
   if (definition && !request.scopes.includes(definition.scope)) {
     return Promise.reject(new UiActionError("forbidden", `${definition.label}要 ${definition.scope} 权限，这个凭证没有`));

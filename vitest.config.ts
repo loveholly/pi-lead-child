@@ -103,7 +103,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "isolated",
-          include: ["packages/*/test/**/*.test.ts", "apps/daemon/test/**/*.test.ts", "apps/cli/test/**/*.test.ts", "scripts/*/test/**/*.test.ts", "desktop/test/**/*.test.ts"],
+          include: ["packages/*/test/**/*.test.ts", "apps/daemon/test/**/*.test.ts", "apps/worker-service/test/**/*.test.ts", "apps/cli/test/**/*.test.ts", "scripts/*/test/**/*.test.ts", "desktop/test/**/*.test.ts"],
           exclude: SHARED_FILES,
         },
       },

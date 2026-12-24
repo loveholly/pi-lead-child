@@ -222,7 +222,7 @@ export type CompanionTransport = Pick<
   | 'getOlderConversationTurns' | 'getConversationTurnsById'
   | 'getLeadQueue' | 'leadQueueAction' | 'followUpAction'
   | 'rescheduleReminder' | 'checkConnection' | 'connectionLost' | 'getOwnBinding' | 'listBindings' | 'revokeBinding'
-  | 'listUiActions' | 'performUiAction' | 'getSurfaceActions' | 'getUiForm' | 'submitUiForm'
+  | 'hostStatus' | 'listUiActions' | 'performUiAction' | 'getSurfaceActions' | 'getUiForm' | 'submitUiForm'
   | 'createLoopbackInvitation' | 'getLoopbackInvitationStatus' | 'cancelLoopbackInvitation'
   | 'listConnections' | 'startConnection' | 'addCustomConnection' | 'connectionFlow' | 'updateConnectionSettings'
   | 'testConnection' | 'disconnectConnection' | 'connectionTools' | 'connectionConfirmation' | 'resolveConnectionConfirmation'
@@ -792,6 +792,10 @@ export class CompanionStateRuntime {
 
   // genui 卡片上的按钮（Action，2026-10-27）：一个工单以外的对象现在能做的操作，和 Lead 的 list_actions 同一个判断。
   // 旧服务端没有这条路由时是空数组：按钮按「读不到」画成不可用。
+  async hostStatus(signal?: AbortSignal) {
+    return this.dependencies.client.hostStatus?.(signal);
+  }
+
   async listUiActions(type: string, id: string): Promise<UiActionView[]> {
     const { client } = this.dependencies;
     if (typeof client.listUiActions !== 'function') return [];

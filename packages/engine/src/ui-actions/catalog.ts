@@ -5,6 +5,7 @@
 import {
   assertQuestionAllowed, OutboundQuestionRefused, recordQuestionSent, type RecordedQuestion,
 } from "../coordinator/outbound-questions.js";
+import { pauseItemRun } from "../ticket-actions/lifecycle.js";
 import type { Approval, DecisionRequest, Item, RuntimeDisabledBy, RuntimeId, RuntimeSwitchBy, Workspace } from "@pi-lead-child/core";
 import {
   KERNEL_RUNTIME_IDS, MILESTONE_KIND_LABELS, REMINDER_SNOOZE_MS, channelConfidenceProblems,
@@ -12,6 +13,8 @@ import {
   type LeadModelSwitchResult, type LeadQueue, type LeadQueueEntry, type RuntimeSettingEntry, type UiActionInputOf, type UiActionTargetType,
 } from "@pi-lead-child/protocol";
 import {
+  fleetViews, queueMove, releaseMove, type FleetView,
+  approveTransfer, transferOffers, type TransferOffer,
   approvalConsumerLive, approvalOwnerAction, channelPolicy, decisionOwnerAction, getApproval, getBinding, getChannelCard, getDecisionRequest,
   getEvent, getItem, getLocale, getMilestone, getWorkspace, isStandingOrderProposal, itemUpdatedEvent, labelTimer, planStandingOrderChange, proposeStandingOrderChange,
   publishGatewayEvent, recordReminderTimeSetter, reminderTimeSetter, rescheduleReminder, ReminderRescheduleError, revokeBinding, StandingOrderChangeError,
@@ -289,6 +292,72 @@ const AGENT_DEFAULT_ACTIONS = {
 } satisfies Record<string, UiActionDefinition<AgentDefaultTarget, any>>;
 
 // ── 设备（设置 → 设备 → 已配对设备）───────────────────────────────────────────────────────────
+
+const SSH_TARGET: UiActionTargetKind<string> = {
+  type: "ssh_host", label: "SSH 执行主机", idHint: "local",
+  load: (_env, id) => id === "local" ? id : null,
+  name: () => "SSH", describe: () => ({}),
+};
+const SSH_ACTIONS = {
+  manage: {
+    target: "ssh_host", id: "manage", label: "管理 SSH 接力", scope: "admin",
+    permission: "user_direct", changesRules: false, external: true, irreversible: true,
+    where: "桌面端设置 → 主机，或本地工单详情", hint: "在本机添加 SSH 主机，在工单中预览并确认发送或接收",
+    defaultReason: "管理本机 SSH 接力", available: () => AVAILABLE,
+    run: r => {
+      if (!r.env.services.localSsh) throw new Error("Local SSH controls required");
+      return r.env.services.localSsh(r.input);
+    },
+    forLead: () => null,
+    detail: r => ({ operation:r.input.op, item:r.input.item }),
+  },
+} satisfies Record<string, UiActionDefinition<string, import("@pi-lead-child/protocol").SshRequest>>;
+
+const ROUTE_TARGET: UiActionTargetKind<FleetView> = {
+  type: "worker_route", label: "接力执行", idHint: "交接编号",
+  load: (env, id) => fleetViews(env.db).find(v => v.id === id) ?? null,
+  name: v => "#" + v.item + " · " + v.here + " → " + v.there,
+  describe: v => ({ item: v.item, phase: v.phase, from: v.here, to: v.there }),
+};
+const ROUTE_ACTIONS = {
+  move: {
+    target: "worker_route", id: "move", label: "接力执行", scope: "approvals:respond",
+    permission: "user_direct", changesRules: false, external: true, irreversible: true,
+    where: "工单详情", hint: "在工单中确认传输工作区和执行下一步", defaultReason: "切换执行主机",
+    available: v => v.canMove ? AVAILABLE : unavailable("请检查执行主机状态"),
+    run: r => queueMove(r.db, r.target, id => pauseItemRun(r.db, id, r.by)),
+    forLead: () => null,
+    detail: r => ({ runId: r.target.run, from: r.target.here, to: r.target.there }),
+  },
+  release: {
+    target: "worker_route", id: "release", label: "结束接力", scope: "approvals:respond",
+    permission: "user_direct", changesRules: false, external: false, irreversible: true,
+    where: "工单详情", hint: "确认本地结果已保存，解除原执行器锁定", defaultReason: "结束接力",
+    available: v => v.canRelease ? AVAILABLE : unavailable("请先收回到本地"),
+    run: r => releaseMove(r.db, r.target),
+    forLead: () => null,
+    detail: r => ({ runId: r.target.run }),
+  },
+} satisfies Record<string, UiActionDefinition<FleetView, Record<string, never>>>;
+
+const TRANSFER_TARGET: UiActionTargetKind<TransferOffer> = {
+  type: "worker_transfer", label: "执行主机交接", idHint: "交接请求编号",
+  load: (env, id) => transferOffers(env.db).find(o => o.id === id) ?? null,
+  name: o => "#" + o.item + " " + o.source + " → " + o.destination,
+  describe: o => ({ item: o.item, source: o.source, destination: o.destination, accepted: o.accepted }),
+};
+
+const TRANSFER_ACTIONS = {
+  authorize: {
+    target: "worker_transfer", id: "authorize", label: "允许传输工作区", scope: "approvals:respond",
+    permission: "user_direct", changesRules: false, external: true, irreversible: true,
+    where: "设置 → 主机", hint: "工作区可能含有私密文件。请用户到设置里的主机页面确认目标和传输。", defaultReason: "确认工作区交接",
+    available: offer => offer.accepted ? unavailable("已确认") : AVAILABLE,
+    run: run => approveTransfer(run.db, run.target.id),
+    forLead: () => null,
+    detail: run => ({ runId: run.target.run, target: run.target.destination, digest: run.target.digest }),
+  },
+} satisfies Record<string, UiActionDefinition<TransferOffer, Record<string, never>>>;
 
 const DEVICE_TARGET: UiActionTargetKind<Binding> = {
   type: "device",
@@ -1393,6 +1462,9 @@ export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTa
   runtime: RUNTIME_TARGET,
   model_family: MODEL_FAMILY_TARGET,
   agent_default: AGENT_DEFAULT_TARGET,
+  ssh_host: SSH_TARGET,
+  worker_route: ROUTE_TARGET,
+  worker_transfer: TRANSFER_TARGET,
   device: DEVICE_TARGET,
   approval: APPROVAL_TARGET,
   decision: DECISION_TARGET,
@@ -1451,6 +1523,9 @@ export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<s
   runtime: RUNTIME_ACTIONS,
   model_family: MODEL_FAMILY_ACTIONS,
   agent_default: AGENT_DEFAULT_ACTIONS,
+  ssh_host: SSH_ACTIONS,
+  worker_route: ROUTE_ACTIONS,
+  worker_transfer: TRANSFER_ACTIONS,
   device: DEVICE_ACTIONS,
   approval: APPROVAL_ACTIONS,
   decision: DECISION_ACTIONS,

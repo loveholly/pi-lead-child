@@ -4,6 +4,9 @@ import { defineMessages } from "./locale.js";
 
 export const shellMessages = defineMessages({
   en: {
+    moveTitle:"Move this Gateway?",moveConfirm:"Back up and move",moveCancel:"Cancel",
+    moveDetail:(target:string)=>"The database, files, model settings and vault key will go to "+target+". The local database will stop accepting writes. Only continue if you trust the account and server.",
+    clientError: "Cannot open the installed client. Check the local port and the installed runtime. Local service remains off.",
     heading: "Preparing Bytezard Lead",
     steps: {
       unpack: "Copy the program files",
@@ -89,6 +92,9 @@ export const shellMessages = defineMessages({
     },
   },
   zh: {
+    moveTitle:"确认迁移这台 Mac 上的 Gateway？",moveConfirm:"备份并迁移",moveCancel:"取消",
+    moveDetail:target=>"将把数据库、文件、模型配置和保险库密钥发送到 "+target+"。本地主库将停止写入。请确认你信任该账号和服务器。",
+    clientError: "无法打开已安装的客户端。请检查本机端口和已安装的运行包。本机服务仍保持关闭。",
     heading: "正在准备 Bytezard Lead",
     steps: {
       unpack: "复制程序文件",

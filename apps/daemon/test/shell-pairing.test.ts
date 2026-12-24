@@ -7,6 +7,7 @@ import { loadOrCreateShellPairingKey, loopbackAutoPairMode, SHELL_PAIRING_KEY_FI
 
 describe("loopbackAutoPairMode", () => {
   it("opens with the shell token by default in release mode", () => {
+    expect(loopbackAutoPairMode({ PLC_ALLOW_LOOPBACK_AUTO_PAIR: "shell" }, false)).toBe("shell_only");
     expect(loopbackAutoPairMode({}, true)).toBe("shell_only");
   });
 

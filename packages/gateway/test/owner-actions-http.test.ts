@@ -19,7 +19,7 @@ import {
   activeDelegationPolicy, activeLeadGrant, createApproval, createCliBinding, createItem, createLoopbackBinding, createPairing,
   createRun, createWorkspace, DEFAULT_SCOPES, getApproval, getBinding, getDecisionRequest, getItem, getRun, getRunGrant, getStandingOrder,
   getNote, grantLeadCapability, insertRunGrant, listEvents, listNotifications, saveNote,
-  openDb, proposeStandingOrderChange, redeemPairing, redeemPairingById, revokeLeadCapability, transition, updateRun,
+  openDb, proposeStandingOrderChange, redeemPairing, redeemPairingById, revokeBinding, revokeLeadCapability, transition, updateRun,
   type Db, type EventRecord,
 } from "@pi-lead-child/store";
 import { createControlPlaneService } from "../src/control-plane.js";
@@ -169,6 +169,33 @@ function phone() {
   const issued = redeemPairingById(db, pairingId, { peerIsThisMachine: false });
   return { binding: issued.binding, token: issued.accessToken };
 }
+
+it("shares Gateway preferences across paired devices and cuts off only the revoked device", async () => {
+  fromLan = true;
+  const server = await start();
+  try {
+    const first = phone();
+    const second = phone();
+    const read = (token:string) => server.call(token,"GET","/v1/memory/preferences");
+    const id = saveNote(db,{title:"Format",content:"Short replies",tags:[],kind:"preference"});
+    const search = (token:string) => server.call(token,"POST","/v1/memory/search",{query:"decisions"});
+    const edit = (token:string) => server.call(token,"POST",`/v1/actions/core_memory/${id}/update`,
+      {input:{content:"List decisions first"}});
+    expect((await read(first.token)).body.preferences.entries).toContainEqual(expect.objectContaining({id,content:"Short replies"}));
+    expect((await edit(second.token)).status).toBe(200);
+    expect((await read(first.token)).body.preferences.entries).toContainEqual(expect.objectContaining({id,content:"List decisions first"}));
+    expect((await search(first.token)).body.notes).toContainEqual(expect.objectContaining({id,content:"List decisions first"}));
+    const viewer = redeemPairing(db,createPairing(db,{name:"Viewer",kind:"companion",scopes:["tickets:view"]}).code);
+    expect((await read(viewer.accessToken)).status).toBe(200);
+    expect((await edit(viewer.accessToken)).status).toBe(403);
+    expect((await search(viewer.accessToken)).status).toBe(403);
+    revokeBinding(db,second.binding.id);
+    expect((await read(second.token)).status).toBe(401);
+    expect((await search(second.token)).status).toBe(401);
+    expect((await edit(second.token)).status).toBe(401);
+    expect((await read(first.token)).status).toBe(200);
+  } finally {await server.close();}
+});
 
 function reviewTicket(title = "登录页"): number {
   const id = createItem(db, { title, brief: "b", createdBy: "user", verificationPolicy: "independent_reviewer" });

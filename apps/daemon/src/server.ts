@@ -2,6 +2,8 @@
 // 持有 lead session、child 托管、事件管道、watchdog、inbox 投递、心跳巡检。
 // 客户端（companion、plc）走 paired 网关。数据目录里的 plc.sock（Unix socket + LF-JSONL）
 // 只做本机自举和运维，见下面 createServer 处的说明。
+import { prepareManaged } from "./managed-gateway.js";
+import { transferGateway } from "./gateway-transfer.js";
 import { connect as netConnect, createServer, type Server, type Socket } from "node:net";
 import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
@@ -159,6 +161,8 @@ import {
 } from "@pi-lead-child/lead";
 import { multiPassActive } from "@pi-lead-child/engine";
 import { AishAdapter, type AishTimeouts, type StreamHandle } from "@pi-lead-child/gateway";
+import { ModelService } from "@pi-lead-child/model-service";
+import { parseModelName, resolveLeadApiKey } from "@pi-lead-child/lead";
 import { PairedCommandError, startPairedServer, type PairedBridge } from "@pi-lead-child/gateway";
 import { TopicRuntime } from "./topics.js";
 import { defaultWebRoot, gatewayBaseUrl } from "@pi-lead-child/gateway";
@@ -225,7 +229,8 @@ import {
   type ChannelTurnRow,
 } from "@pi-lead-child/store";
 import { publishGatewayEvent, runUpdatedEvent, type PublishGatewayEventInput } from "@pi-lead-child/store";
-import { createDefaultRuntimeRegistry, LOCAL_RUNTIME_ID, type RuntimeRegistry } from "@pi-lead-child/runtime";
+import { localRegistry } from "@pi-lead-child/engine";
+import { LOCAL_RUNTIME_ID, type RuntimeRegistry } from "@pi-lead-child/runtime";
 import type { RuntimeEvent } from "@pi-lead-child/runtime";
 import { typedFailure } from "@pi-lead-child/runtime";
 import { parseLauncherIdentity, retainChildrenOnHostExit } from "@pi-lead-child/runtime";
@@ -256,7 +261,7 @@ import { repairStoppedRunCrashCheckpoints } from "@pi-lead-child/engine";
 import { repairOutcomeSnapshots } from "@pi-lead-child/engine";
 import { reregisterFinishedRuns } from "@pi-lead-child/engine";
 import {
-  claimInstanceLock, daemonLockPath, hasReleaseManifest, readKeychainSecret, readKeychainSecretAsync, servedWebRoot, supervisorRequest,
+  assertActivePrimary, claimInstanceLock, daemonLockPath, hasReleaseManifest, readKeychainSecret, readKeychainSecretAsync, servedWebRoot, supervisorRequest,
 } from "@pi-lead-child/supervisor";
 import { loadOrCreateShellPairingKey, loopbackAutoPairMode } from "./shell-pairing.js";
 import { DesktopNotifier, desktopSubscription, osascriptNotifier } from "./desktop-notifier.js";
@@ -726,6 +731,7 @@ export async function startDaemon(opts: DaemonOpts): Promise<DaemonHandle> {
   const ownership = claimInstanceLock(lockPath);
   if (!ownership) throw new DaemonAlreadyRunningError(`daemon already running: ${lockPath} is held by another process`);
   try {
+    assertActivePrimary(opts.dataDir);
     return await runDaemon(opts, ownership);
   } catch (error) {
     ownership.release();
@@ -2891,7 +2897,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   let ticketSummaryOf: ((id: number) => TicketSummary | undefined) | null = null;
 
   // spawn 依赖包（scheduler 自动派发 + 孤儿自动重派共用；定义在 onChildDone 之后以便复用回调）
-  const runtimeRegistry = opts.runtimeRegistry ?? createDefaultRuntimeRegistry();
+  const runtimeRegistry = opts.runtimeRegistry ?? localRegistry();
   const schedDeps: LeadDeps = {
     db, dbPath: opts.dbPath, dataDir: opts.dataDir,
     childPi: opts.childPi, onChildDone, onChildEvent, runtimeRegistry,
@@ -7621,6 +7627,17 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
         port,
         host,
         ...(process.env.PLC_GATEWAY_HEARTBEAT_MS ? { heartbeatMs: Number(process.env.PLC_GATEWAY_HEARTBEAT_MS) } : {}),
+        sshShellKey: shellPairingKey(),
+        prepareGateway:target=>prepareManaged(opts.dataDir,target),
+        gatewayPlan:target=>transferGateway({source:opts.dataDir,target}),
+        workerModels: new ModelService(spec=>{
+          const {provider:name,id}=parseModelName(spec);
+          const config=loadLeadModelConfig(opts.dataDir);
+          const provider=config.providers[name];
+          if (!provider || !Object.hasOwn(config.providers,name) || provider.api==="google-generative-ai") return;
+          return {api:provider.api ?? "openai-completions",baseUrl:provider.baseUrl,model:id,
+            apiKey:resolveLeadApiKey(provider,process.env,name),headers:provider.headers,authHeader:provider.authHeader};
+        }),
         allowLoopbackAutoPair: autoPairMode !== "off" ? true : undefined,
         ...(autoPairMode === "shell_only" ? { loopbackAutoPairShellKey: shellPairingKey() } : {}),
         loopbackAutoPairOrigins: loopbackAutoPairOrigins.length ? loopbackAutoPairOrigins : undefined,

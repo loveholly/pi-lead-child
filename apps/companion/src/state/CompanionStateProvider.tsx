@@ -1,11 +1,11 @@
 import { createContext, useContext, useEffect, useState, type PropsWithChildren } from 'react';
 import { useStore } from 'zustand';
 
-import { ControlPlaneClient, resolveLoopbackAutoPairEndpoint } from '@pi-lead-child/client';
+import { ControlPlaneClient, hostProfiles, type Profiles, resolveLoopbackAutoPairEndpoint } from '@pi-lead-child/client';
 import { appInForeground, platformOS, subscribeAppForeground, subscribeUserActivity } from '@pi-lead-child/components';
 import { PRESENCE_IDLE_MS } from '@pi-lead-child/protocol';
-import { platformCredentialStore } from '@/data/platformCredentialStore';
-import { platformOutboxStorage } from '@/data/platformOutboxStorage';
+import { profileStorage } from '@/data/platformCredentialStore';
+import { platformOutboxStorage, hostOutbox } from '@/data/platformOutboxStorage';
 import { platformRandomBytes, platformSha256 } from '@/data/platformCrypto';
 import { platformShellAbout } from '@/data/platformShellAbout';
 import { platformShellUpdate } from '@/data/platformShellUpdate';
@@ -53,7 +53,28 @@ const connectivity: ConnectivitySource = {
   },
 };
 
+export const savedHosts = hostProfiles(profileStorage);
+export const HostContext = createContext<{ profiles: Profiles; update: (profiles: Profiles) => void } | null>(null);
+
 export function CompanionStateProvider({ children }: PropsWithChildren) {
+  const [profiles, update] = useState<Profiles | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void savedHosts.read().then(value => { if (live) update(value); }, () => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, []);
+  if (failed) throw new Error('Could not open the host registry');
+  if (!profiles) return null;
+  return (
+    <HostContext.Provider value={{ profiles, update }}>
+      <HostRuntime key={profiles.active} id={profiles.active}>{children}</HostRuntime>
+    </HostContext.Provider>
+  );
+}
+
+function HostRuntime({ id, children }: PropsWithChildren<{ id: string }>) {
+  const [platformCredentialStore] = useState(() => savedHosts.credentials(id));
   const [runtime] = useState(() => createCompanionStateRuntime({
     client: new ControlPlaneClient({
       // This app keeps the turns of topics apart from the main conversation (state/topics.ts).
@@ -64,7 +85,7 @@ export function CompanionStateProvider({ children }: PropsWithChildren) {
     }),
     credentials: platformCredentialStore,
     scheduler,
-    outboxStorage: platformOutboxStorage,
+    outboxStorage: id ? hostOutbox(id) : platformOutboxStorage,
     ...(platformWebBuild ? { webBuild: platformWebBuild } : {}),
     ...(platformReloadApp ? { reloadApp: platformReloadApp } : {}),
     ...(platformShellUpdate ? { shellUpdate: platformShellUpdate } : {}),
@@ -72,7 +93,7 @@ export function CompanionStateProvider({ children }: PropsWithChildren) {
   }));
 
   useEffect(() => {
-    const loopbackEndpoint = resolveLoopbackAutoPairEndpoint({
+    const loopbackEndpoint = id ? null : resolveLoopbackAutoPairEndpoint({
       platform: platformOS,
       appOrigin: typeof location === 'undefined' ? null : location.origin,
       configuredEndpoint: process.env.EXPO_PUBLIC_PLC_GATEWAY_URL,
@@ -96,7 +117,7 @@ export function CompanionStateProvider({ children }: PropsWithChildren) {
       stopForeground();
       attendance.dispose();
     };
-  }, [runtime]);
+  }, [runtime, id]);
 
   return <CompanionRuntimeProvider runtime={runtime}>{children}</CompanionRuntimeProvider>;
 }

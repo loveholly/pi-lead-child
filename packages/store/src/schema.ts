@@ -1686,6 +1686,51 @@ CREATE TABLE IF NOT EXISTS lead_grants (
 );
 CREATE INDEX IF NOT EXISTS lead_grants_active ON lead_grants(capability, revoked_at);
 -- 通用键值存储（第一个使用者见 gateway.ts 的 lastAishOrigin）。老库靠 CREATE IF NOT EXISTS 自然获得，无需 migrate。
+-- A segment is a fenced execution attempt on a single node, within one logical Run.
+-- No changes to historical items, run states or runtime event cursors.
+CREATE TABLE IF NOT EXISTS worker_nodes (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT UNIQUE NOT NULL,
+  capabilities TEXT,
+  seen_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS execution_segments (
+  id TEXT PRIMARY KEY,
+  run_id INTEGER NOT NULL,
+  epoch INTEGER NOT NULL,
+  worker TEXT NOT NULL,
+  runtime TEXT NOT NULL,
+  model TEXT,
+  state TEXT NOT NULL CHECK(state IN ('queued','assigned','running','succeeded','failed','returned')),
+  input TEXT,
+  output TEXT,
+  last_seq INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  UNIQUE(run_id, epoch)
+);
+CREATE INDEX IF NOT EXISTS worker_queue ON execution_segments(worker, state, created_at);
+CREATE TABLE IF NOT EXISTS worker_model_grants (
+  worker TEXT PRIMARY KEY REFERENCES worker_nodes(id) ON DELETE CASCADE,
+  model TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS segment_model_grants (
+  segment TEXT PRIMARY KEY REFERENCES execution_segments(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL,
+  calls INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS segment_cancellations (
+  segment TEXT PRIMARY KEY REFERENCES execution_segments(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS execution_segment_events (
+  segment TEXT NOT NULL REFERENCES execution_segments(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  digest TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  summary TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (segment, seq)
+);
 CREATE TABLE IF NOT EXISTS kv (
   key           TEXT PRIMARY KEY,
   value         TEXT NOT NULL,

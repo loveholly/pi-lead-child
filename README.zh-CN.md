@@ -1,6 +1,6 @@
 # pi-lead-child
 
-[English](README.md) · 中文
+[English](README.md) · 中文 · [自托管与跨主机接力预览](deploy/linux/README.zh-CN.md)
 
 **一个会话，一个一直在线的助理。你不用再管理一堆 agent 会话，也不用挨个去问「好了没」。**
 
@@ -237,7 +237,7 @@ daemon 常驻本机，supervisor 负责守护和自动拉起，所有数据存�
 ### Hermes 更强的地方
 
 - **能接的地方多。** Telegram、Discord、WhatsApp、Signal、邮件都能接；pi-lead-child 目前只接 Slack。
-- **能跑的地方多。** 本机、Docker、SSH，还有几种云沙箱；pi-lead-child 只跑在你的 Mac 或者 Linux 机器上。
+- **能跑的地方多。** 本机、Docker、SSH，还有几种云沙箱；pi-lead-child 默认在 Mac 或 Linux 本机运行，支持把编码步骤[接力到 SSH 主机](deploy/linux/README.zh-CN.md)。
 - **会自己长技能。** 做完复杂的任务，Hermes 会把做法写成技能，下次用时再改进。
 - **任务板更完整。** Hermes 的 Kanban 有依赖、自动派发和失败重试，和我们的工单很接近。
 - **更成熟。** 社区更大，模型选择更多，文档更全。

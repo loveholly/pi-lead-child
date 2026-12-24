@@ -17,6 +17,12 @@ export interface InstanceLock {
   release(): void;
 }
 
+export function assertActivePrimary(dir: string): void {
+  if (existsSync(join(dir, "primary.retired"))) throw new Error("PLC primary retired after migration");
+  if (existsSync(join(dir,"primary.import-pending"))) throw new Error("Gateway import is pending activation");
+  if (existsSync(join(dir, "memory.restore-pending"))) throw new Error("Hindsight restore is pending verification");
+}
+
 // 持有中的锁。连接对象被回收时会被关掉，锁也就放掉了，所以这里一直引用它，直到 release。
 const held = new Set<Database.Database>();
 

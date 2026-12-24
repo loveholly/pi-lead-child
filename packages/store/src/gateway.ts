@@ -105,12 +105,13 @@ export function redeemPairing(
       throw new Error("pairing code expired");
     }
     // 配对码兑换不知道对端是谁，按不是手机算。
+    if (p.origin === "signed_invitation") throw new Error("socket pairing required");
     return redeemPendingPairing(db, p, pairedBindingOrigin(pairingOriginOf(p.origin), { via: "code", peerIsThisMachine: true }));
   })();
 }
 
 function pairingOriginOf(value: unknown): PairingOrigin | null {
-  return value === "web_invitation" || value === "admin" ? value : null;
+  return value === "signed_invitation" || value === "web_invitation" || value === "admin" ? value : null;
 }
 
 function redeemPendingPairing(

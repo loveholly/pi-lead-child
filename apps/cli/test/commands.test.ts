@@ -1,6 +1,10 @@
 // plc 的命令和网关之间的映射：每条客户端命令调哪条网关路由、怎样打印结果。
 // 网关客户端是假的，只记下调用；所以这里不需要 daemon。真实网关的行为由 packages/gateway 和
 // apps/daemon 的契约测试覆盖。
+import { readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { tempDir } from "@pi-lead-child/core/testing";
 import { describe, expect, it } from "vitest";
 import { ControlPlaneClientError } from "@pi-lead-child/client";
 import type { TicketSummary } from "@pi-lead-child/protocol";
@@ -73,6 +77,37 @@ function harness(client: Partial<GatewayClient> = {}, overrides: Partial<CliDeps
     run: (...args: string[]) => program.parseAsync(["node", "plc", ...args]),
   };
 }
+
+it("enrolls a worker with only a digest and refuses to replace its config", async () => {
+  const file=join(tempDir("plc-worker-cli-"),"config.json");
+  const requests:unknown[]=[];
+  const h=harness({},{ssh:async r=>{ requests.push(r);return {hosts:[]}; }});
+  const args=["worker","enroll","builder","--gateway","https://gateway.example.com","--config",file,"--runtime","pi"];
+  await h.run(...args);
+  const saved=JSON.parse(readFileSync(file,"utf8"));
+  expect(saved).toMatchObject({id:"builder",runtime:"pi",endpoint:"https://gateway.example.com"});
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(requests).toEqual([{op:"enroll",target:"builder",digest:createHash("sha256").update(saved.token).digest("hex")}]);
+  expect(JSON.stringify(h.out)).not.toContain(saved.token);
+  await h.run(...args);
+  expect(requests.length).toBe(1);
+  expect(JSON.parse(readFileSync(file,"utf8")).token).toBe(saved.token);
+});
+
+it("uses the owner SSH route, previews before sending and accepts an explicit digest", async () => {
+  const packets:unknown[]=[];
+  const h=harness({}, {ssh:async request=>{
+    packets.push(request);
+    return {hosts:[{target:"example",ready:true}],preview:{digest:"abc",bytes:7,files:["file"]}};
+  }});
+  await h.run("host","add","example");
+  await h.run("handoff","send","9","example","--file","file");
+  expect(packets).toEqual([{op:"add",target:"example",install:true},{op:"preview",item:9,target:"example",files:["file"]}]);
+  await h.run("handoff","send","9","example","--file","file","--confirm","abc");
+  expect(packets.at(-1)).toEqual({op:"send",item:9,target:"example",digest:"abc",files:["file"]});
+  await h.run("host","add","user@host","--legacy");
+  expect(packets.at(-1)).toEqual({op:"add",target:"user@host"});
+});
 
 describe("ticket commands go through the gateway", () => {
   it("creates a ticket as the user", async () => {
@@ -328,6 +363,18 @@ describe("auth", () => {
 });
 
 describe("ops commands", () => {
+  it("starts a migrated Gateway only after a successful activation and offers a safe retry",async()=>{
+    const activate=["gateway-activate","build-box","abc"];
+    for (const [move,start] of [[1,0],[0,1],[0,0]]) {
+      const calls:string[][]=[];
+      const h=harness({},{runOps:async args=>{calls.push(args);return args[0]==="gateway-activate"?move:start;}});
+      await h.run("gateway","activate","build-box","--confirm","abc");
+      expect(calls).toEqual(move?[activate]:[activate,["gateway-resume"]]);
+      expect(h.exitCode()||0).toBe(move||start);
+      expect(h.err.join(" ").includes("plc gateway resume")).toBe(!!start);
+      expect(h.gatewayCalls()).toBe(0);
+    }
+  });
   it("run the daemon's ops entry and pass its exit code through", async () => {
     const h = harness({}, { runOps: async (args) => { h.calls.push(["runOps", args]); return args[0] === "doctor" ? 1 : 0; } });
     await h.run("doctor");

@@ -15,7 +15,7 @@ import {
   runInstallChecks, safeArgValue, statusJson, type ProbeCommand, type ProbeStep, type ProbeStepOutput,
 } from "./probe.js";
 import type { RuntimeAdapter, RuntimeEnv } from "./types.js";
-import { findRuntimeExecutable } from "./executable.js";
+import { findRuntimeExecutable, standaloneWorker } from "./executable.js";
 import {
   matchProviderFailure, residualFailureCode, typedFailure, type FailureEvidence,
 } from "./typed-failure.js";
@@ -29,6 +29,7 @@ import { RunTrace } from "@pi-lead-child/core";
 import { defaultChildSkillsRoot, piChildSkillArgs } from "./child-skills.js";
 
 export interface PiRuntimeOptions {
+  portableWorker?: boolean;
   bin?: string;
   prefixArgs?: string[];
   ticketToolsExtension?: string;
@@ -155,7 +156,7 @@ export class PiRuntime implements AgentRuntime {
   constructor(private readonly options: PiRuntimeOptions = {}) {}
 
   private get bin(): string {
-    return this.options.bin ?? join(projectRoot(), "node_modules", ".bin", "pi");
+    return this.options.bin ?? (this.options.portableWorker && standaloneWorker ? "pi" : join(projectRoot(), "node_modules", ".bin", "pi"));
   }
 
   // pi 的 CLI 入口是 node 脚本（pi-coding-agent 1.1.0 的 dist/bundle/cli.js）。
@@ -186,6 +187,7 @@ export class PiRuntime implements AgentRuntime {
   // SoL-Pi 的入口总是加载。它按 PLC_SOL_PI 决定开哪些机制，import pi 包管理器装好的 SoL-Pi
   // （PLC_SOL_PI_ENTRY，child 从 daemon 继承）。没装时它什么也不做。
   private get extensions(): string[] {
+    if (this.options.portableWorker) return [];
     const solPi = this.options.solPiExtension === undefined
       ? runtimeAsset("sol-pi-executor")
       : this.options.solPiExtension;
@@ -567,6 +569,7 @@ async function discoverPiModels(context: { cwd: string; env?: RuntimeEnv; timeou
 }
 
 export const piAdapter: RuntimeAdapter<PiRuntimeOptions> = {
+  sshCommand: ["pi","--print","--no-session","--no-extensions","--no-skills","--no-mcp","--no-prompt-templates","--tools","read,edit"],
   id: "pi",
   displayName: "Pi agent",
   // 能力只在 PiRuntime 里声明一次。
@@ -580,6 +583,10 @@ export const piAdapter: RuntimeAdapter<PiRuntimeOptions> = {
   locateExecutable: (cwd) => findRuntimeExecutable(process.env.PLC_PI_BIN ?? join(cwd, "node_modules", ".bin", "pi")),
   discoverModels: (context) => discoverPiModels(context),
   create: (options) => new PiRuntime(options),
+  createWorker: (options) => new PiRuntime({
+    ...options, portableWorker:true, childSkillsRoot:null,
+    additionalArgs:["--no-extensions","--no-skills","--no-mcp","--no-prompt-templates","--tools","read,edit"],
+  }),
 };
 
 // adapter 自己产生的诊断写进启动目录（工单 13 和 15）。权限与启动目录里的其他文件一样，是 0600。

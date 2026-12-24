@@ -1,6 +1,6 @@
 # pi-lead-child
 
-English · [中文](README.zh-CN.md)
+English · [中文](README.zh-CN.md) · [Self-hosting preview and worker handoff (中文)](deploy/linux/README.zh-CN.md)
 
 **One conversation. One assistant that is always on. You do not manage a pile of agent sessions, and you do not ask each one "is it done yet?"**
 
@@ -237,7 +237,7 @@ The daemon runs on your computer. A supervisor keeps it alive and restarts it wh
 ### Where Hermes is stronger
 
 - **It connects to more places.** Telegram, Discord, WhatsApp, Signal, and email. pi-lead-child connects only to Slack now.
-- **It runs in more places.** Local, Docker, SSH, and several cloud sandboxes. pi-lead-child runs only on your Mac or on a Linux machine.
+- **It runs in more places.** Local, Docker, SSH, and several cloud sandboxes. pi-lead-child runs locally on macOS or Linux by default and can hand a coding step to an [SSH host](deploy/linux/README.zh-CN.md).
 - **It grows its own skills.** After a complex task, Hermes writes the procedure as a skill and improves it the next time.
 - **Its task board is more complete.** The Hermes Kanban has dependencies, automatic dispatch, and retries on failure. It is close to our tickets.
 - **It is more mature.** It has a larger community, more model choices, and fuller documentation.

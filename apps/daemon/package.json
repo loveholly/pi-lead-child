@@ -15,6 +15,7 @@
     "@pi-lead-child/engine": "*",
     "@pi-lead-child/gateway": "*",
     "@pi-lead-child/lead": "*",
+    "@pi-lead-child/model-service": "*",
     "@pi-lead-child/protocol": "*",
     "@pi-lead-child/runtime": "*",
     "@pi-lead-child/store": "*",

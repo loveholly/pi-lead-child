@@ -89,6 +89,8 @@ export interface ModelFamilySwitchRequest {
 // 操作层要的服务。它们在 daemon 里建（engine 不 import daemon），由两个入口各自交进来，是同一个对象。
 // 没有的服务（测试、还在启动）：用到它的操作报「还没有启动」。
 export interface UiActionServices {
+  // Only the signed local desktop / temporary CLI admin route supplies this capability.
+  localSsh?: (input: import("@pi-lead-child/protocol").SshRequest) => Promise<import("@pi-lead-child/protocol").SshView>;
   runtimeSettings?: RuntimeSwitchService;
   // 外部消息卡（daemon 的通道 hub）。通道在 Lead 会话之后才建好，没有接任何来源时没有它。
   channelCards?: ChannelCardActionService;

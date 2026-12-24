@@ -46,10 +46,10 @@ try {
     // 订阅（模型配置方案 C）：凭据和 pi-multi-pass 的配置在 pi 自己的 agentDir，和 Lead 的 ModelRuntime、用户自己的 pi 共用（D2）。
     piAgentDir: piAgentDir(),
   });
-  void solPi.sync().then((activated) => {
+  if (process.env.PLC_EXTENSION_SYNC !== "off") void solPi.sync().then((activated) => {
     if (activated) d.reloadLeadExtensions("SoL-Pi installed");
   });
-  void multiPass.sync().then((activated) => {
+  if (process.env.PLC_EXTENSION_SYNC !== "off") void multiPass.sync().then((activated) => {
     if (activated) d.reloadLeadExtensions("pi-multi-pass installed");
   });
   // 停机有上限（closeForExit）：卡在某一步时到时退出，日志写明卡在哪里。

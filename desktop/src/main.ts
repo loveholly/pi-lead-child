@@ -36,6 +36,8 @@ import { SMOKE_EXIT, SMOKE_HOLD_MS, smokeDir, writeSmokeResult } from "./smoke.j
 import { execFile as realExecFile } from "./process.js";
 import { pairingHeaders, readShellPairingKey } from "./shell-pairing.js";
 import { appBundleOf, createUpdater as realCreateUpdater, UPDATE_TICK_MS, type ShellUpdateStatus, type Updater } from "./updater.js";
+import { connectManaged, gatewayCommand, managedReceipt } from "./managed-client.js";
+import { serveInstalledClient } from "./client-only.js";
 import { navigationDecision, secureWebPreferences } from "./window-policy.js";
 
 export type ShellElectron = Pick<typeof ElectronModule, "app" | "BrowserWindow" | "ipcMain" | "shell" | "clipboard" | "Menu" | "session" | "Notification" | "net" | "dialog">;
@@ -106,6 +108,7 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
   const env = options.env ?? process.env;
   const platform = shellPlatform(options.platform ?? shellPlatformId(process.platform));
   const paths = shellPaths(env, options.home, platform.id);
+  const attach = !app.isPackaged && env.PLC_DESKTOP_ATTACH === "1" && !!env.PLC_DATA_DIR;
   // 后台服务由这份 App 用 SMAppService 注册（工单 #541）。从仓库运行时没有，照旧写 plist。
   // 测试的假 electron 没有 getLoginItemSettings 时也当作没有。Linux 的服务不由 App 装，也没有。
   const appService = platform.service === "bundled" && typeof app.getLoginItemSettings === "function"
@@ -310,7 +313,8 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
       const progress = platform.service === "installed"
         ? await connectService({ paths, locale, log: logInstall }, onProgress)
         : await runInstall(
-          { paths, bundled: findBundledRuntime(options.runtimeDir), locale, log: logInstall, icon: appIcon(), appService },
+          { paths, bundled: findBundledRuntime(options.runtimeDir), locale, log: logInstall, icon: appIcon(), appService,
+            ...(attach ? { serviceUsesThisRuntime: () => true } : {}) },
           onProgress,
           { forceUnpack },
         );
@@ -404,6 +408,48 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     return win;
   };
 
+  const runtimeRoot=attach ? join(options.distDir,"../..") : paths.current;
+  const gatewayPaths={root:runtimeRoot,data:paths.dataDir,node:attach ? join(runtimeRoot,"node") : join(runtimeRoot,"bin","lead-agent")};
+  let migrating=false;
+  let remoteTarget:string|null=null;
+  let managedClient:Awaited<ReturnType<typeof connectManaged>>|undefined;
+  async function openManaged() {
+    const client=managedClient=await connectManaged(gatewayPaths);
+    app.once("will-quit",client.close);
+    notifications?.stop();
+    remoteTarget=client.target;
+    gatewayOrigin=client.origin;
+    session.defaultSession.webRequest.onBeforeSendHeaders({urls:["http://*/*"]},(details,callback)=>{
+      callback({requestHeaders:pairingHeaders(details.requestHeaders,details.url,client.origin,client.key)});
+    });
+    await window?.loadURL(client.origin+"/settings/hosts");
+  }
+  ipcMain.handle("gateway:worker-models",event=>{
+    if(fromGateway(event)&&window&&event.sender===window.webContents&&event.senderFrame===event.sender.mainFrame)
+      return managedClient?.models();
+  });
+  ipcMain.handle("gateway:worker-model",(event,source:unknown,model:unknown)=>{
+    if(fromGateway(event)&&window&&event.sender===window.webContents&&event.senderFrame===event.sender.mainFrame&&
+       (source==="local"||source==="gateway")&&typeof model==="string"&&model.length<=250)
+      return managedClient?.selectModel({source,model});
+  });
+  ipcMain.handle("gateway:target",event=>fromGateway(event)?remoteTarget:null);
+  ipcMain.handle("gateway:activate",async(event,target:unknown,digest:unknown)=>{
+    if(!fromGateway(event)||!window||event.sender!==window.webContents||event.senderFrame!==event.sender.mainFrame||
+      remoteTarget||migrating||typeof target!=="string"||target.length>200||!/^(?:[\w][\w.-]*@)?[a-zA-Z0-9][\w.-]*$/.test(target)||
+      typeof digest!=="string"||!/^[a-f0-9]{24}$/.test(digest))return "refused";
+    migrating=true;
+    try {
+      const m=shellMessages(locale);
+      const result=await dialog.showMessageBox(window,{type:"warning",message:m.moveTitle,detail:m.moveDetail(target),
+        buttons:[m.moveCancel,m.moveConfirm],cancelId:0,defaultId:0});
+      if(result.response!==1||!fromGateway(event))return "cancelled";
+      await gatewayCommand(gatewayPaths,"gateway-activate",target,digest);
+      await openManaged();
+      return "connected";
+    } catch {return managedReceipt(paths.dataDir)?"recover":"failed";}
+    finally {migrating=false;}
+  });
   ipcMain.handle(IPC.getView, (event) => (fromInstallPage(event) ? currentView() : null));
   ipcMain.handle(IPC.updateGet, (event) => (fromGateway(event) ? updater?.status() ?? { state: "none" } : null));
   ipcMain.handle(IPC.updateApply, async (event) => {
@@ -488,6 +534,20 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     // daemon 还没起来时，订阅会隔一会儿重连。
     notificationsSupported = Notification.isSupported();
     appBuild = appBuildIdentity({ packaged: app.isPackaged, execPath: options.execPath ?? process.execPath, version: app.getVersion() });
+    if (existsSync(join(paths.dataDir, "primary.retired")) || (options.env ?? process.env).PLC_CLIENT_ONLY === "1") {
+      try {
+        if(managedReceipt(paths.dataDir)){await openManaged();return;}
+        const client = await serveInstalledClient(join(runtimeRoot, "apps", "daemon", "dist", "web"),
+          Number((options.env ?? process.env).PLC_GATEWAY_PORT ?? 47130));
+        app.once("will-quit", client.close);
+        gatewayOrigin = client.origin;
+        await window.loadURL(client.origin + "/settings/hosts");
+      } catch {
+        dialog.showErrorBox(app.name, shellMessages(locale).clientError);
+        app.quit();
+      }
+      return;
+    }
     startNotifications();
     if (app.isPackaged && platform.selfUpdate) {
       const execPath = options.execPath ?? process.execPath;

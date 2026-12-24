@@ -1,0 +1,9 @@
+{
+  "name": "@pi-lead-child/worker-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@pi-lead-child/worker": "*"
+  }
+}

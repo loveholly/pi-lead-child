@@ -6,6 +6,7 @@
 // 三种 Run 的合法 stage 不同，现有代码已如此：children/manager.ts 要求 reviewer 时
 // stage='review'，要求 integration 时 plan_state='integrating'。把这三条分支
 // 合并成一条"执行 Run 的条件"会让 role='reviewer' 结构上无法创建，等于删掉整条自动评审管线。
+import { hasWorkerHandoff } from "./worker-handoff.js";
 import { isHostOutcomeRegistrationDefect } from "./attention.js";
 import type { Db } from "./db.js";
 import type { ItemStage, Run, RunPurpose } from "@pi-lead-child/core";
@@ -290,6 +291,7 @@ export function assertRunAllowed(
     sourceRunId?: number | null; repairRunId?: number;
   },
 ): void {
+  if (hasWorkerHandoff(db, args.itemId)) throw new Error("This ticket is checked out by a worker");
   const row = db.prepare(
     "SELECT kind, stage, plan_state, root_item_id FROM items WHERE id = ?",
   ).get(args.itemId) as

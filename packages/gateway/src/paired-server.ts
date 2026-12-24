@@ -1,6 +1,10 @@
 // Paired control-plane: authenticated HTTP snapshots + WebSocket channel transport.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { ModelService } from "@pi-lead-child/model-service";
+import { authorizeInference, desktopModel, setDesktopModel, workerForToken, workerModel } from "@pi-lead-child/store";
+import { WorkerTunnels } from "./worker-tunnels.js";
+import { WorkerConnections } from "./worker-connections.js";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer } from "node:net";
 import { clearInterval as clearNodeInterval, setInterval as setNodeInterval } from "node:timers";
@@ -165,7 +169,7 @@ import { createMilestone, type ItemMilestone } from "@pi-lead-child/store";
 import { MILESTONE_KIND_LABELS } from "@pi-lead-child/protocol";
 import { getRun, isTerminalRunState } from "@pi-lead-child/store";
 import { InterruptAckError } from "@pi-lead-child/store";
-import { InterventionConflictError } from "@pi-lead-child/engine";
+import { runUiAction, sshHosts, InterventionConflictError } from "@pi-lead-child/engine";
 import type { Db } from "@pi-lead-child/store";
 import { topicDetailResponse, topicsResponse } from "./topic-routes.js";
 import {
@@ -197,6 +201,9 @@ import {
   type Binding,
 } from "@pi-lead-child/store";
 import type { createControlPlaneService } from "./control-plane.js";
+import { fleetIdentity, fleetRequest, fleetViews, workerHandoff, transferOffers, transferStatus } from "@pi-lead-child/store";
+import { workerGrant } from "./worker-grants.js";
+import { signedOperatorInvite } from "./operator-invite.js";
 import { createGatewayPairingInvitation, encodeQrMatrix } from "./pairing-invitation.js";
 import { isThisMachineAddress, lanPairingEndpoints, type ListeningAddress, type NetworkInterfaceReader } from "./lan-endpoints.js";
 import {
@@ -335,6 +342,10 @@ export interface PairedServerOptions {
   // SHELL_PAIRING_HEADER 里带上这个口令。口令在数据目录的 0600 文件里，只有本机这个用户（Bytezard Lead 的窗口）读得到，
   // 所以同一台 Mac 上别的系统用户伪造 Origin 也配不上（docs/ARCHITECTURE.md 的回环自动配对一节）。
   loopbackAutoPairShellKey?: string;
+  sshShellKey?: string;
+  workerModels?: ModelService;
+  prepareGateway?:(target:string)=>Promise<NonNullable<import("@pi-lead-child/protocol").SshView["migration"]>>;
+  gatewayPlan?:(target:string)=>Promise<{digest:string;memory:boolean}>;
   // companion web UI 的静态导出目录（npm run build:web → dist/web）。设置后网关在 / 下提供它，
   // 并且信任自己的回环 origin 来做 loopback 自动配对。未设置时没有任何非 /v1 路由。
   // 发布模式下是一个函数：每次提供网页前问它目录在哪里（supervisor 的 servedWebRoot，桌面版只改了网页的更新不重启 daemon）。
@@ -1434,6 +1445,153 @@ export async function startPairedServer(
         return;
       }
 
+      const inference=/^\/v2\/worker\/model\/([a-f0-9]{32})\/(chat\/completions|responses|v1\/messages)$/.exec(url.pathname);
+      if (req.method==="POST" && inference) {
+        const token=req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : req.headers["x-api-key"];
+        const key=inference[1]!;
+        if (req.headers.origin || typeof token!=="string" || !opts.workerModels || !authorizeInference(bridge.db,key,token,false))
+          throw new HttpError(403,"forbidden","Invalid inference grant");
+        const body=parseJson(await readBody(req,8*1024*1024));
+        const spec=authorizeInference(bridge.db,key,token,true);
+        if (!spec) throw new HttpError(403,"forbidden","Expired inference grant");
+        try { await opts.workerModels.infer(spec,inference[2]!,body,res); }
+        catch {
+          if (res.headersSent) res.destroy();
+          else json(req,res,502,{error:"Model request failed"});
+        }
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/local/ssh") {
+        const token = bearerOf(req);
+        const header = req.headers[SHELL_PAIRING_HEADER];
+        const shell = opts.sshShellKey && typeof header === "string" && isOwnWebOrigin(req.headers.origin ?? "") &&
+          Buffer.byteLength(header) === Buffer.byteLength(opts.sshShellKey) && timingSafeEqual(Buffer.from(header),Buffer.from(opts.sshShellKey));
+        if (!isLoopbackAddress(req.socket.remoteAddress) || (!shell && !(token && adminTokenBinding(token, ADMIN_SCOPE)))) {
+          throw new HttpError(403, "forbidden", "Local desktop or CLI required");
+        }
+        const body = parseJson(await readBody(req, 128 * 1024));
+        res.setHeader("cache-control", "no-store");
+        try {
+          const request = body as unknown as import("@pi-lead-child/protocol").SshRequest;
+          if ((request.op==="enroll" || request.install) && request.gatewayModel && !opts.workerModels?.describe(request.gatewayModel)) throw new Error("model");
+          const localSsh = async (input: typeof request) => {
+            if(input.op==="desktop-models" || input.op==="desktop-model") {
+              // A worker token alone must never be able to grant itself a model.
+              if(!shell || workerForToken(bridge.db,token)!=="mac-worker")throw new Error("target");
+              const catalog=await bridge.uiActionServices?.leadModels?.catalog().catch(()=>undefined);
+              const specs=new Set(catalog?.models.map(m=>m.model)??[]);
+              const grant=workerModel(bridge.db,"mac-worker");
+              if(grant)specs.add(grant);
+              const models=[...specs].filter(id=>{
+                try {return !!opts.workerModels?.describe(id);} catch {return false;}
+              });
+              if (input.op==="desktop-model") {
+                if(!input.model || (input.gatewayModel!==undefined && (input.gatewayModel!==input.model || !models.includes(input.model))))throw new Error("model");
+                if(workerForToken(bridge.db,token)!=="mac-worker")throw new Error("target");
+                setDesktopModel(bridge.db,{source:input.gatewayModel?"gateway":"local",model:input.model});
+                workers.disconnect("mac-worker");
+              }
+              return {hosts:[],desktopModels:{models,selected:desktopModel(bridge.db)}};
+            }
+            if(input.op==="prepare"){
+              if(!input.target || !opts.prepareGateway)throw new Error("target");
+              const migration=await opts.prepareGateway(input.target);
+              return {...await sshHosts(bridge.db,{op:"list"}),migration};
+            }
+            if (input.op==="plan") {
+              if(!input.target||!opts.gatewayPlan)throw new Error("target");
+              const {digest,memory}=await opts.gatewayPlan(input.target).catch((error:unknown)=>{
+                const reason=error instanceof Error && "code" in error ? error.code : undefined;
+                throw new Error(typeof reason==="string" && ["gatewayPackage","gatewayNode","gatewayData","gatewayVersion"].includes(reason) ? reason : "migration");
+              });
+              const busy=!!bridge.db.prepare(`SELECT 1 FROM runs WHERE state IN ('running','starting')
+                UNION ALL SELECT 1 FROM kv WHERE key GLOB 'ssh.job.*' OR key GLOB 'ssh.drain.*'
+                  OR (key GLOB 'worker.order.*' AND json_extract(value,'$.expires') > ?)
+                  OR (key GLOB 'worker.handoff.*' AND json_extract(value,'$.phase') != 'returned') LIMIT 1`).get(Date.now());
+              return {...await sshHosts(bridge.db,{op:"list"}),migration:{digest,memory,busy,target:input.target}};
+            }
+            const result=await sshHosts(bridge.db,input);
+            if (["add","check","remove"].includes(input.op)) await tunnels.sync();
+            if (input.install || input.op==="check") {
+              for(let i=0;i<40 && result.hosts.some(h=>h.target===input.target && h.transport==="worker" && !h.online);i++){
+                await new Promise(resolve=>setTimeout(resolve,250));
+                result.hosts=(await sshHosts(bridge.db,{op:"list"})).hosts;
+              }
+            }
+            return result;
+          };
+          const data = ["desktop-models","aliases","list","status","preview"].includes(request.op) ? await localSsh(request) :
+            (await runUiAction(bridge.db,{ target:{type:"ssh_host",id:"local"},action:"manage",input:request,
+              caller:{kind:"user"},services:{ localSsh }, log: bridge.log })).result;
+          json(req, res, 200, data);
+        } catch (err) {
+          const code = err instanceof Error ? err.message : "";
+          json(req, res, 409, { error: ["dependencies","sqlite","gatewayPort","gatewayPackage","gatewayNode","gatewayData","gatewayVersion","hostKey","auth","network","python","migration","busy","target","runtime","model","scope","size","ssh","workspace","stale","protocol","patch","item"].includes(code) ? code : "operation" });
+        }
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/worker/agent" && process.env.PLC_WORKER_FLEET) {
+        const token = bearerOf(req);
+        if (!fleetIdentity(token)) throw new HttpError(403, "forbidden", "unknown worker");
+        const input = parseJson(await readBody(req, 10 * 1024 * 1024));
+        const identity = fleetIdentity(token);
+        if (!identity) throw new HttpError(403, "forbidden", "unknown worker");
+        res.setHeader("cache-control", "no-store");
+        try {
+          json(req, res, 200, { version: 1, ...fleetRequest(bridge.db, identity, input) });
+        } catch { throw new HttpError(409, "conflict", "worker assignment changed"); }
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/worker/handoff" && process.env.PLC_WORKER_GRANTS) {
+        const token = bearerOf(req);
+        if (!workerGrant(process.env.PLC_WORKER_GRANTS, token)) throw new HttpError(403, "forbidden", "worker not enrolled");
+        const input = parseJson(await readBody(req, 10 * 1024 * 1024));
+        const auth = workerGrant(process.env.PLC_WORKER_GRANTS, token);
+        if (!auth) throw new HttpError(403, "forbidden", "worker not enrolled");
+        res.setHeader("cache-control", "no-store");
+        try {
+          json(req, res, 200, workerHandoff(bridge.db, auth.grant, input, auth.targets));
+        } catch {
+          throw new HttpError(409, "conflict", "check the paused run, target, checkpoint and worker epoch");
+        }
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/operator/invite" &&
+          process.env.PLC_OPERATOR_PUBLIC_KEY && isLoopbackAddress(req.socket.remoteAddress) && !req.headers.origin) {
+        const invitation = signedOperatorInvite(bridge.db, process.env.PLC_OPERATOR_PUBLIC_KEY,
+          parseJson(await readBody(req, 4096)));
+        if (!invitation) throw new HttpError(403, "forbidden", "invalid invitation signature");
+        res.setHeader("cache-control", "no-store");
+        json(req, res, 201, invitation);
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/discovery") {
+        json(req, res, 200, { protocols: [PROTOCOL_VERSION] });
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/host") {
+        const { scopes } = requireAuth(req);
+        const instanceId = bridge.db.transaction(() => {
+          const key = "host.instanceId";
+          bridge.db.prepare("INSERT OR IGNORE INTO kv(key,value,updated_at) VALUES (?,?,datetime('now'))")
+            .run(key, randomUUID());
+          return (bridge.db.prepare("SELECT value FROM kv WHERE key=?").get(key) as { value: string }).value;
+        })();
+        const transfers = process.env.PLC_WORKER_GRANTS && scopes.includes("approvals:respond") && scopes.includes("tickets:view")
+          ? { offers: transferOffers(bridge.db), transfers: transferStatus(bridge.db) } : {};
+        const fleet = process.env.PLC_WORKER_FLEET && scopes.includes("approvals:respond") && scopes.includes("tickets:view")
+          && scopes.includes("tickets:create") ? fleetViews(bridge.db) : undefined;
+        res.setHeader("cache-control", "no-store");
+        json(req, res, 200, { instanceId, protocol: PROTOCOL_VERSION, scopes, ...transfers, fleet });
+        return;
+      }
+
       if (req.method === "GET" && url.pathname === "/v1/health") {
         json(req, res, 200, { ok: true, protocolVersion: 2 });
         return;
@@ -1635,6 +1793,24 @@ export async function startPairedServer(
       // 设置 → 记忆 → 常驻偏好（protocol 的 core-memory.ts，2026-10-29）：每一条和它最近一次改动、总字数和上限。
       // 只读 notes 和改动记录，daemon 还在启动时也能读。改、删、撤销走通用的操作入口
       // （POST /v1/actions/core_memory/<编号>/<操作>、/v1/actions/core_memory_change/<改动编号>/undo）。
+      if (req.method === "POST" && url.pathname === "/v1/memory/search") {
+        const caller=requireAuth(req,"tickets:view");
+        if(!caller.scopes.includes("chat") || !originMayDecide(bindingOriginOf(caller.binding)))
+          throw new HttpError(403,"forbidden","Trusted device required");
+        const notes=bridge.uiActionServices?.notesMemory;
+        if(!notes)throw new HttpError(503,"internal_error","Memory is unavailable");
+        const {query,limit=10}=parseJson(await readBody(req,16384));
+        if(typeof query!=="string" || !query.trim() || query.length>2000 || typeof limit!=="number" || !Number.isInteger(limit) || limit<1 || limit>30)
+          throw new HttpError(400,"invalid_request","Invalid memory search");
+        const result=await notes.search(query.trim(),{limit});
+        requireAuth(req,"tickets:view");
+        res.setHeader("cache-control","no-store");
+        json(req,res,200,{backend:result.backend,fallback:result.fallback,
+          notes:result.notes.slice(0,limit).map(({id,title,kind,content})=>({id,title,kind,content})),
+          memories:result.memories.slice(0,limit).map(({text,external,occurredAt})=>({text,external,occurredAt}))});
+        return;
+      }
+
       if (req.method === "GET" && url.pathname === "/v1/memory/preferences") {
         requireAuth(req, "tickets:view");
         json(req, res, 200, { preferences: memoryPreferences(bridge.db) });
@@ -3393,9 +3569,16 @@ export async function startPairedServer(
   });
 
   // 带图片和文件的 chat.send 有几十 MB（protocol 的 CHAT_SEND_MAX_BYTES）。连上 WebSocket 要先配对，发命令的都是配对过的客户端。
+  const tunnels = new WorkerTunnels(bridge.db,server);
+  void tunnels.sync().catch(()=>bridge.log("[worker] unavailable SSH relay"));
+  const workers = new WorkerConnections(bridge.db,opts.workerModels);
   const wss = new WebSocketServer({ noServer: true, maxPayload: Math.max(maxBodyBytes, CHAT_SEND_MAX_BYTES) });
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/v2/worker/connect") {
+      workers.upgrade(req,socket,head,req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : null);
+      return;
+    }
     if (url.pathname === "/v1/paired/connect") {
       if (!allowsWebSocketOrigin(req)) {
         bridge.log(`[gateway] websocket origin rejected: ${req.headers.origin} host=${req.headers.host}`);
@@ -3801,6 +3984,8 @@ export async function startPairedServer(
       clearNodeInterval(outboxTimer);
       clearNodeInterval(heartbeatTimer);
       for (const close of [...extraListeners.values()]) void close();
+      tunnels.close();
+      workers.close();
       for (const client of wss.clients) client.terminate();
       wss.close();
       server.close(() => done());

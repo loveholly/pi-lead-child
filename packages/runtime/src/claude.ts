@@ -19,7 +19,7 @@ import type {
 } from "./types.js";
 import { runInstallChecks, statusJson, type ProbeCommand, type ProbeStep, type ProbeStepOutput } from "./probe.js";
 import type { RuntimeAdapter, RuntimeEnv } from "./types.js";
-import { findRuntimeExecutable, resolveRuntimeExecutable } from "./executable.js";
+import { findRuntimeExecutable, resolveRuntimeExecutable, standaloneWorker } from "./executable.js";
 import { claudeModelsFromHelp, cliEffortValue, runDiscoveryCommand, type ModelDiscovery } from "./model-discovery.js";
 import {
   matchProviderFailure, residualFailureCode, typedFailure, type FailureEvidence,
@@ -407,7 +407,7 @@ export class ClaudeRuntime implements AgentRuntime {
     this.prefixArgs = [...(options.prefixArgs ?? [])];
     this.env = { ...(options.env ?? {}) };
     this.killGraceMs = Math.max(0, options.killGraceMs ?? DEFAULT_KILL_GRACE_MS);
-    this.childSkillsRoot = options.childSkillsRoot === undefined ? defaultChildSkillsRoot() : options.childSkillsRoot;
+    this.childSkillsRoot = options.childSkillsRoot === undefined ? (standaloneWorker ? null : defaultChildSkillsRoot()) : options.childSkillsRoot;
   }
 
   // 模型目录（工单 05）：Claude 不接受带 provider 前缀的模型名，例如 openai/gpt-5.4-mini（run 63）。

@@ -4,10 +4,12 @@
 //   - 安装、卸载、首次启动、doctor 和 lead 模型配置运行 daemon 的运维入口；
 //   - web 只打印网关地址。
 // 依赖从参数注入，测试不需要真的 daemon。
+import { randomBytes, createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { Command } from "commander";
 import { ControlPlaneClientError, type ControlPlaneClient } from "@pi-lead-child/client";
 import {
-  KERNEL_RUNTIME_IDS, TICKET_LIST_VIEWS,
+  KERNEL_RUNTIME_IDS, TICKET_LIST_VIEWS, validWorkerId, type SshRequest, type SshView,
   type BindingDto, type DaemonLocalStatus, type KernelRuntimeId, type MaintenanceAction, type SupervisorCommand,
   TELEMETRY_LIMITS, telemetryResultText,
   type TelemetryQueryRequest, type TelemetryQueryResult, type TicketListView, type UserItemActionId,
@@ -35,6 +37,7 @@ export interface CliDeps {
   setExitCode(code: number): void;
   // 连上网关：daemon 没在运行就拉起它，第一次用时签发凭证（缺省 scope）。
   gateway(): Promise<GatewaySession>;
+  ssh?(input: SshRequest): Promise<SshView>;
   // 管理命令用的客户端：在 plc.sock 上换一个临时 admin token（几分钟后作废，不落盘）。
   admin(): Promise<GatewayClient>;
   // 签发一个新的 plc 凭证，替换数据目录里的那一个。返回旧凭证（如果有）。
@@ -109,6 +112,108 @@ export function buildProgram(deps: CliDeps): Command {
     const code = await deps.runOps(args);
     if (code !== 0) deps.setExitCode(code);
   });
+
+  const gateway=program.command("gateway").description("自托管 Gateway");
+  gateway.command("prepare <target>").description("在 SSH 用户目录安装独立 Gateway 并检查模型，不上传主库")
+    .action((target:string)=>ops(["gateway-prepare",target])());
+  gateway.command("activate <target>").requiredOption("--confirm <digest>","确认 prepare 摘要并迁移主库")
+    .description("备份主库并迁移到已准备的 SSH Gateway，停用本地主库并启动远端")
+    .action(run(async(target:string,opts:{confirm:string})=>{
+      const moved=await deps.runOps(["gateway-activate",target,opts.confirm]);
+      if(moved!==0){deps.setExitCode(moved);return;}
+      const started=await deps.runOps(["gateway-resume"]);
+      if(started!==0){
+        deps.err("本地主库已停用。请检查 SSH 连接后执行 plc gateway resume 重试远端启动。");
+        deps.setExitCode(started);
+      }
+    }));
+  gateway.command("resume").description("继续激活并启动已迁移的 SSH Gateway")
+    .action(()=>ops(["gateway-resume"])());
+  gateway.command("move <target>")
+    .description("检查 /opt/plc 和远端空目录。只有 --confirm 才会迁移并停用本地主库")
+    .option("--confirm <digest>","确认预检摘要。先停止本地 supervisor 和 daemon")
+    .option("--dump <path>","Hindsight 的 pg_dump -Fc 文件")
+    .action((target:string,opts:{confirm?:string;dump?:string})=>ops(["gateway-move",target,
+      ...(opts.confirm?["--confirm",opts.confirm]:[]),...(opts.dump?["--dump",opts.dump]:[])])());
+
+  const host = program.command("host").description("SSH 执行主机 · 使用本机 SSH 配置和已验证的主机密钥");
+  const ssh = (input: SshRequest) => {
+    if (!deps.ssh) throw new CliError("SSH control unavailable");
+    return deps.ssh(input);
+  };
+  const showHosts = (data: SshView) => {
+    if (!data.hosts.length) deps.out("No SSH hosts");
+    for (const h of data.hosts) {
+      if (h.transport==="worker") {
+        const caps=h.capabilities;
+        deps.out([h.target,"worker",h.ready ? "ready" : h.online ? "runtime unavailable" : "offline",
+          h.managed?"Gateway model":"Worker credentials",caps?.runtime,caps?.model,caps?.platform,caps?.arch].filter(Boolean).join(" · "));
+      } else deps.out(h.target + (h.ready ? " · ready" : " · SSH connected, configure Pi or ~/.config/plc/ssh-worker.json"));
+    }
+  };
+  const worker=program.command("worker").description("注册主动连接此 Gateway 的执行节点");
+  worker.command("enroll <id>")
+    .requiredOption("--gateway <origin>", "Worker 可以访问的 Gateway HTTPS 地址")
+    .requiredOption("--config <file>", "写入私密 Worker 配置文件，拒绝覆盖")
+    .requiredOption("--runtime <id>", KERNEL_RUNTIME_IDS.join(" | "))
+    .option("--model <model>", "执行模型")
+    .option("--gateway-model", "通过 Gateway 调用指定模型，不复制供应商凭证")
+    .action(run(async (id:string,opts:{gateway:string;config:string;runtime:string;model?:string;gatewayModel?:boolean})=>{
+      if (!validWorkerId(id) ||
+          !(KERNEL_RUNTIME_IDS as readonly string[]).includes(opts.runtime) ||
+          (opts.model!==undefined && !/^[a-zA-Z0-9_][a-zA-Z0-9_.:/+-]{0,199}$/.test(opts.model))) throw new CliError("Invalid worker configuration");
+      const url=new URL(opts.gateway);
+      if (url.origin!==opts.gateway || !(url.protocol==="https:" || (url.protocol==="http:" && url.hostname==="127.0.0.1")))
+        throw new CliError("Expected a Gateway HTTPS origin or IPv4 loopback");
+      if (opts.gatewayModel && !opts.model?.includes("/")) throw new CliError("Expected --model provider/model");
+      const token=randomBytes(32).toString("hex");
+      const config={endpoint:url.origin,id,token,runtime:opts.runtime,model:opts.model??null,managed:!!opts.gatewayModel};
+      await writeFile(opts.config,JSON.stringify(config,null,2)+"\n",{flag:"wx",mode:0o600,flush:true});
+      const digest=createHash("sha256").update(token).digest("hex");
+      showHosts(await ssh({op:"enroll",target:id,digest,...(opts.gatewayModel?{gatewayModel:opts.model}:{})}));
+    }));
+  host.command("list").action(run(async () => showHosts(await ssh({op:"list"}))));
+  host.command("add <target>").description("SSH alias or user@hostname")
+    .option("--install","安装或更新持久化 Worker（默认）")
+    .option("--legacy","仅探测原有 SSH 执行器，不安装服务")
+    .option("--runtime <id>",KERNEL_RUNTIME_IDS.join(" | "))
+    .option("--model <model>","指定执行器模型")
+    .option("--gateway-model <provider/model>","使用 Gateway 的模型授权")
+    .action(run(async (target:string,options:{legacy?:boolean;install?:boolean;runtime?:string;model?:string;gatewayModel?:string})=>{
+      if (options.model && options.gatewayModel) throw new CliError("Choose one model source");
+      const {legacy,...setup}=options;
+      if (legacy && Object.keys(setup).length) throw new CliError("--legacy only probes an existing SSH runner");
+      showHosts(await ssh({op:"add",target,...(legacy?{}:{...setup,install:true})}));
+    }));
+  for (const op of ["check","remove"] as const) {
+    host.command(op + " <target>").description("SSH alias or user@hostname")
+      .action(run(async (target: string) => showHosts(await ssh({op,target}))));
+  }
+  const handoff = program.command("handoff").description("把当前本地工单交给 SSH 主机");
+  const output = (data: SshView) => deps.out(JSON.stringify(data,null,2));
+  handoff.command("send <item> <target>").option("--file <paths...>","只发送这些已跟踪的相对路径")
+    .option("--confirm <digest>","确认预览的摘要").option("--yes","确认发送所选工作区和工单并暂停原执行")
+    .action(run(async (id:string,target:string,opts:{file?:string[];confirm?:string;yes?:boolean}) => {
+      const item=positiveId(id,"item");
+      const args = {item,target,...(opts.file ? {files:opts.file} : {})};
+      const preview=await ssh({...args,op:"preview"});
+      if (!opts.confirm && !opts.yes) {
+        output(preview);
+        deps.out("Preview only. Repeat with --confirm " + preview.preview!.digest);
+        return;
+      }
+      output(await ssh({...args,op:"send",digest:opts.confirm ?? preview.preview!.digest}));
+    }));
+  handoff.command("status <item>").action(run(async (id:string) => output(await ssh({op:"status",item:positiveId(id,"item")}))));
+  handoff.command("cancel <item>").requiredOption("--confirm <key>","请求停止远端执行，确认退出前保持锁定")
+    .action(run(async (id:string,opts:{confirm:string}) => output(await ssh({op:"cancel",item:positiveId(id,"item"),digest:opts.confirm}))));
+  for (const op of ["apply","release"] as const) {
+    handoff.command(op + " <item>").requiredOption("--confirm <digest>",op === "apply" ? "status 中的 digest，应用差异并解锁" : "status 中的 key，不应用差异，解除锁定")
+      .action(run(async (id:string,opts:{confirm:string}) => {
+        await ssh({op,item:positiveId(id,"item"),digest:opts.confirm});
+        deps.out("Handoff ended. Original execution remains paused.");
+      }));
+  }
 
   program
     .command("create <title>")

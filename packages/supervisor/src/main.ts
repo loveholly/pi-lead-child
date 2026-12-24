@@ -7,6 +7,8 @@ import { hasReleaseManifest } from "./deploy/release.js";
 import { startSupervisor, SupervisorAlreadyRunningError, type SupervisorHandle } from "./server.js";
 import { runtimeSearchPath } from "@pi-lead-child/runtime";
 
+// A retired primary must not restart via launchd, CLI auto-start or an app update.
+if (existsSync(join(dataDir(), "primary.retired"))) process.exit(0);
 const root = projectRoot();
 // login-shell-path.json：安装时和每次打开 App 时记下的登录 shell PATH（core 的 login-shell.ts）。launchd 给的 PATH 只有系统目录。
 process.env.PATH = runtimeSearchPath(process.env.PATH, { loginShellPath: readLoginShellPath(dataDir()) });

@@ -10,7 +10,7 @@ type Messages = ReturnType<typeof settingsMessages>;
 
 export type SettingsSectionId =
   | 'profile' | 'appearance' | 'connections' | 'channels' | 'device' | 'devices' | 'model' | 'memory' | 'standing-orders' | 'runtimes'
-  | 'host-bypass' | 'shadow' | 'diagnostics';
+  | 'host-bypass' | 'shadow' | 'diagnostics' | 'hosts';
 
 // 名字在 settings.messages.ts（settingsMessages 的 items、groups），按界面语言取。
 export type SettingsItem = {
@@ -53,6 +53,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   {
     id: 'device',
     items: [
+      { id: 'hosts', href: '/settings/hosts', icon: 'database' },
       { id: 'device', href: '/settings/device', icon: 'device' },
       { id: 'devices', href: '/settings/devices', icon: 'devices' },
     ],
@@ -82,7 +83,7 @@ export function settingsSectionForPath(pathname: string, { desktop }: { desktop:
   if (segments[0] !== 'settings') return null;
   const section = segments[1];
   if (section === undefined) return desktop ? 'profile' : null;
-  if (section === 'profile' || section === 'appearance' || section === 'connections' || section === 'channels' || section === 'device' || section === 'devices' || section === 'model' || section === 'memory'
+  if (section === 'hosts' || section === 'profile' || section === 'appearance' || section === 'connections' || section === 'channels' || section === 'device' || section === 'devices' || section === 'model' || section === 'memory'
     || section === 'standing-orders' || section === 'runtimes' || section === 'host-bypass' || section === 'shadow' || section === 'diagnostics') return section;
   return null;
 }

@@ -1,0 +1,16 @@
+{
+  "name": "@pi-lead-child/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@pi-lead-child/core": "*",
+    "@pi-lead-child/execution": "*",
+    "@pi-lead-child/protocol": "*",
+    "@pi-lead-child/runtime": "*",
+    "ws": "^8.21.1"
+  }
+}

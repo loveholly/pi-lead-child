@@ -14,6 +14,8 @@
   "dependencies": {
     "@pi-lead-child/core": "*",
     "@pi-lead-child/engine": "*",
+    "@pi-lead-child/execution": "*",
+    "@pi-lead-child/model-service": "*",
     "@pi-lead-child/protocol": "*",
     "@pi-lead-child/runtime": "*",
     "@pi-lead-child/store": "*",

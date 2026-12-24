@@ -786,7 +786,13 @@ export class LaunchedProcess extends EventEmitter implements RuntimeProcess {
 
   private async pump(): Promise<void> {
     try {
-      this.file = await open(join(this.launcher.dir, LAUNCH_FILES.output), "r");
+      const file = await open(join(this.launcher.dir, LAUNCH_FILES.output), "r");
+      // detach() can finish before open() resolves. It has no handle to close in that case.
+      if (this.finished) {
+        await file.close();
+        return;
+      }
+      this.file = file;
       while (!this.finished) {
         if (await this.readAvailable()) {
           this.pollDelay = MIN_POLL_MS;

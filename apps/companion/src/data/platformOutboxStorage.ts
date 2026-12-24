@@ -9,4 +9,5 @@ const memoryStorage: KeyValueStorage = {
   async removeItem(key) { values.delete(key); },
 };
 
+export const hostOutbox = (id: string) => createJsonOutboxStorage(memoryStorage, 'plc.outbox.' + id);
 export const platformOutboxStorage = createJsonOutboxStorage(memoryStorage);

@@ -83,7 +83,7 @@ export type RuntimeAssetName = keyof typeof RUNTIME_ASSETS;
 
 // 运行包的根目录有 release.json（supervisor 的 deploy/release.ts）。源码 checkout 里没有。
 export function isReleaseRuntime(root = projectRoot()): boolean {
-  return existsSync(join(root, "release.json"));
+  return existsSync(join(root, "release.json")) || existsSync(join(root, "gateway-runtime.json"));
 }
 
 export function runtimeAsset(name: RuntimeAssetName, release = isReleaseRuntime()): string {

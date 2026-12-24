@@ -18,6 +18,7 @@ export * from "./deploy/release.js";
 export * from "./deploy/update-kind.js";
 export * from "./hindsight-child.js";
 export * from "./instance-lock.js";
+export * from "./deploy/host-state.js";
 export * from "./protocol.js";
 export { itemsBlockingMaintenance } from "./server.js";
 export * from "./state.js";

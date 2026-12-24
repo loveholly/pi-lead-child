@@ -124,6 +124,7 @@ export type TicketOperationState = {
 };
 
 export type TicketThreadProps = {
+  workerRoute?: ReactNode;
   ticket: Ticket;
   onClose: () => void;
   standalone?: boolean;
@@ -254,6 +255,7 @@ const CHAT_OPERATIONS: Record<string, (m: ThreadMessages, ticketId: string) => s
 // 当前状态只从 TicketSummary 取；按钮能不能点只看操作清单（GET /v1/tickets/:id/actions）。
 export function TicketThread({
   ticket,
+  workerRoute,
   onClose,
   standalone = false,
   flash = null,
@@ -1076,6 +1078,7 @@ export function TicketThread({
           <ScrollArea testID="ticket-thread-scroll" fillContent onScroll={onScroll}>
             <Column testID="ticket-detail-sections" px="page-x" pt="card-row" pb="page-bottom" gap="detail-section">
               <DetailTitle title={titleText} meta={creatorMeta} />
+              {workerRoute}
               {decisionCard}
               {resolutionError ? <Text role="alert" size="note" tone="danger-dark">{resolutionError}</Text> : null}
               <DetailAttributes items={attributeItems} token={tokenRow} />

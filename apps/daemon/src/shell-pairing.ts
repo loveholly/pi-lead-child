@@ -23,6 +23,7 @@ export type LoopbackAutoPairMode =
 
 export function loopbackAutoPairMode(env: Record<string, string | undefined>, releaseMode: boolean): LoopbackAutoPairMode {
   const explicit = env.PLC_ALLOW_LOOPBACK_AUTO_PAIR?.trim().toLowerCase();
+  if (explicit === "shell") return "shell_only";
   if (explicit !== undefined) return ["1", "true", "yes", "on"].includes(explicit) ? "loopback_page" : "off";
   if (env.PLC_DEV === "1") return "loopback_page";
   return releaseMode ? "shell_only" : "off";

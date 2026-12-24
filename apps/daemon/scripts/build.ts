@@ -18,6 +18,7 @@ mkdirSync(outdir, { recursive: true });
 clearBuildProvenance(outdir);
 await build({
   entryPoints: {
+    worker: packageSource("worker-service", "main.ts"),
     supervisor: packageSource("supervisor", "main.ts"),
     coordinatord: packageSource("daemon", "main.ts"),
     ops: packageSource("daemon", "ops.ts"),

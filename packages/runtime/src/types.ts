@@ -203,6 +203,8 @@ export interface RuntimeModelRules {
 // 内核按 runtime id 从 registry 读这些知识，不按 runtime 的名字写分支。
 // 新增一个 runtime：写一个 AgentRuntime 和它的 RuntimeAdapter，再在 registry 的装配处登记。
 export interface RuntimeAdapter<Options = unknown> {
+  // Fixed noninteractive SSH worker command. The remote account supplies its own configuration.
+  readonly sshCommand?: readonly string[];
   readonly id: RuntimeId;
   // 给人看的名字。失败标题、检查点和通知都用它。
   readonly displayName: string;
@@ -223,4 +225,6 @@ export interface RuntimeAdapter<Options = unknown> {
   tempFiles?(context: { workdir: string | null; sessionId: string | null; tempDir: string }): { tmpdir: string; tasks: string | null } | null;
   // 按 daemon 的默认配置创建一个可以启动的实例。options 覆盖默认配置。
   create(options?: Options): AgentRuntime;
+  // For portable execution, exclude extensions that require the Gateway database.
+  createWorker?(options?: Options): AgentRuntime;
 }

@@ -16,4 +16,5 @@ const webStorage: KeyValueStorage = {
   },
 };
 
+export const profileStorage = webStorage;
 export const platformCredentialStore = createJsonCredentialStore(webStorage);

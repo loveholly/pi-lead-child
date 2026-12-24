@@ -1,4 +1,5 @@
 import type { Db } from "./db.js";
+import { hasWorkerHandoff } from "./worker-handoff.js";
 import { assertRunAllowed } from "./run-gate.js";
 import { resolveWorkspace } from "./workspaces.js";
 import type { Run, TypedFailure } from "@pi-lead-child/core";
@@ -199,6 +200,9 @@ export function updateRun(
 ): void {
   const sets: string[] = [];
   const vals: unknown[] = [];
+  if ((patch.state === "starting" || patch.state === "running") && hasWorkerHandoff(db, getRun(db, id)?.item_id ?? 0)) {
+    throw new Error("This ticket is checked out by a worker");
+  }
   if (patch.state) { sets.push("state = ?"); vals.push(patch.state); }
   if (patch.sessionId || patch.sessionId === null) { sets.push("session_id = ?"); vals.push(patch.sessionId); }
   if (patch.sessionPath) { sets.push("session_path = ?"); vals.push(patch.sessionPath); }

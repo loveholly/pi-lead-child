@@ -13,7 +13,7 @@ import type { GrantLocalRepo } from "@pi-lead-child/protocol";
 import type { RuntimeProfile } from "@pi-lead-child/runtime";
 import type { Db } from "@pi-lead-child/store";
 import {
-  activeRun, addActivity, appendBody, createRun, getItem, getRun, isTerminalRunState, listRuns, markRunStopped,
+  activeRun, addActivity, hasWorkerHandoff, appendBody, createRun, getItem, getRun, isTerminalRunState, listRuns, markRunStopped,
   pauseRun as pauseRunRow, resumeRun as resumeRunRow, transition,
 } from "@pi-lead-child/store";
 import { liveChildren } from "../children/manager.js";
@@ -351,6 +351,7 @@ export async function pauseItemRun(db: Db, runId: number, by: ActionAttribution,
 export function runResumeBlocker(db: Db, runId: number): string | null {
   const run = getRun(db, runId);
   if (!run) return `run ${runId} not found`;
+  if (hasWorkerHandoff(db, run.item_id)) return "工单正在跨主机接力，请先回到本地并结束接力。";
   if (run.state !== "paused") return `cannot resume run in state ${run.state}`;
   // 核查 Run 核查的是它开始时最新的那次交付。暂停以后又有了新的交付（例如返工），恢复它就是去核查一份已经不存在的成果，
   // 它的 PASS 在委托验收下还会把工单推到 done（发布评审 run-resume F2）。拒绝恢复，状态不动；新交付另派核查。

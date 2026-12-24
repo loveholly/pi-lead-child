@@ -1,0 +1,29 @@
+[Unit]
+Description=PLC self-hosted supervisor
+After=network-online.target
+
+[Service]
+Type=simple
+User=plc
+Group=plc
+StateDirectory=plc
+StateDirectoryMode=0700
+WorkingDirectory=/opt/plc
+Environment=HOME=/var/lib/plc
+Environment=PLC_DATA_DIR=/var/lib/plc/data
+Environment=PLC_GATEWAY_PORT=47130
+Environment=PLC_GATEWAY_HOST=127.0.0.1
+Environment=PLC_ALLOW_LOOPBACK_AUTO_PAIR=0
+Environment=PLC_EXTENSION_SYNC=off
+EnvironmentFile=-/etc/plc/server.env
+ExecStart=/usr/bin/env node /opt/plc/apps/daemon/dist/supervisor.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

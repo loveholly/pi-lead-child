@@ -34,6 +34,18 @@ const deps: CliDeps = {
     const credential = await loadOrMintCliCredential({ mint, notice: err });
     return { client: gatewayClient(credential), gatewayUrl: status.gatewayUrl, credential };
   },
+  async ssh(input) {
+    await daemonReady();
+    const {gatewayUrl,accessToken} = await localRequest<AdminTokenResponse>(plcSockPath(), { type:"admin_token" });
+    const response = await fetch(new URL("/v1/local/ssh", gatewayUrl), {
+      method:"POST", redirect:"error", signal: AbortSignal.timeout(input.install?330000:240000),
+      headers:{ "content-type":"application/json", authorization:"Bearer " + accessToken },
+      body:JSON.stringify(input),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error("SSH " + (typeof data.error === "string" ? data.error : response.status));
+    return data;
+  },
   async admin() {
     await daemonReady();
     return adminClient(await localRequest<AdminTokenResponse>(plcSockPath(), { type: "admin_token" }));

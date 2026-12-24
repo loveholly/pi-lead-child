@@ -26,7 +26,13 @@ const openPrivacySettings = globalThis.location?.protocol === "file:"
   ? null
   : (id: string) => ipcRenderer.invoke("shell:open-privacy-settings", id);
 
-contextBridge.exposeInMainWorld("bytezardLead", Object.freeze({ shellVersion, update, about, openPrivacySettings }));
+const gateway = globalThis.location?.protocol === "http:" ? Object.freeze({
+  models: () => ipcRenderer.invoke("gateway:worker-models"),
+  selectModel: (source:string,model:string) => ipcRenderer.invoke("gateway:worker-model",source,model),
+  target: () => ipcRenderer.invoke("gateway:target"),
+  activate: (target:string,digest:string) => ipcRenderer.invoke("gateway:activate",target,digest),
+}) : null;
+contextBridge.exposeInMainWorld("bytezardLead", Object.freeze({ gateway, shellVersion, update, about, openPrivacySettings }));
 
 if (globalThis.location?.protocol === "file:") {
   contextBridge.exposeInMainWorld("bytezardInstaller", Object.freeze({

@@ -1,0 +1,5 @@
+plc.example.com {
+    @private path /v1/local/* /v1/operator/* /v1/admin/* /v1/paired/loopback /v1/paired/loopback/*
+    respond @private 404
+    reverse_proxy 127.0.0.1:47130
+}

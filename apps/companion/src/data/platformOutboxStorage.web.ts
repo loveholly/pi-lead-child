@@ -30,12 +30,16 @@ const webStorage: KeyValueStorage = {
 const OUTBOX_KEY = 'pi-lead-child.chat-outbox.v1';
 
 // 另一个标签页改了发件箱（storage 事件只发给别的标签页）：通知 runtime 读回来，不然它下次写时会盖掉对方的消息。
-export const platformOutboxStorage: OutboxStorage = {
-  ...createJsonOutboxStorage(webStorage, OUTBOX_KEY),
-  subscribe(listener) {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
-    const onStorage = (event: StorageEvent) => { if (event.key === OUTBOX_KEY || event.key === null) listener(); };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  },
-};
+export const platformOutboxStorage = webOutbox(OUTBOX_KEY);
+export const hostOutbox = (id: string) => webOutbox('plc.outbox.' + id);
+function webOutbox(key: string): OutboxStorage {
+  return {
+    ...createJsonOutboxStorage(webStorage, key),
+    subscribe(listener) {
+      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
+      const onStorage = (event: StorageEvent) => { if (event.key === key || event.key === null) listener(); };
+      window.addEventListener('storage', onStorage);
+      return () => window.removeEventListener('storage', onStorage);
+    },
+  };
+}

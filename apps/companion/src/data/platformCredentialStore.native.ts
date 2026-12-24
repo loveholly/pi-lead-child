@@ -12,4 +12,5 @@ const secureStorage: KeyValueStorage = {
   removeItem(key) { return SecureStore.deleteItemAsync(key, options); },
 };
 
+export const profileStorage = secureStorage;
 export const platformCredentialStore = createJsonCredentialStore(secureStorage);

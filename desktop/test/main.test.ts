@@ -163,6 +163,11 @@ function fakeElectron(o: { packaged?: boolean; inApplications?: boolean; languag
       ready();
       await new Promise((resolve) => setTimeout(resolve, 0));
     },
+    invokeTopFrame: (channel: string, url: string, ...args: unknown[]) => {
+      const frame = { url };
+      const sender = Object.assign(windows[0]!.webContents, { mainFrame: frame });
+      return handlers.get(channel)!({ sender, senderFrame: frame }, ...args);
+    },
     invoke: (channel: string, senderUrl: string, ...args: unknown[]) => handlers.get(channel)!({ senderFrame: { url: senderUrl } }, ...args),
   };
 }
@@ -181,7 +186,7 @@ function progress(stage: InstallProgress["stage"], extra: Partial<InstallProgres
 }
 
 function setup(o: Parameters<typeof fakeElectron>[0] & {
-  install?: ShellOptions["runInstall"]; dataDir?: string; createUpdater?: ShellOptions["createUpdater"];
+  attach?: boolean; install?: ShellOptions["runInstall"]; dataDir?: string; createUpdater?: ShellOptions["createUpdater"];
   platform?: ShellOptions["platform"]; connectService?: ShellOptions["connectService"]; env?: NodeJS.ProcessEnv;
 } = {}) {
   const subscribeNotifications = vi.fn((_options: Parameters<NonNullable<ShellOptions["subscribeNotifications"]>>[0]) => ({ stop: vi.fn() }));
@@ -195,7 +200,7 @@ function setup(o: Parameters<typeof fakeElectron>[0] & {
   startShell(fake.electron, {
     distDir,
     runtimeDir: join(distDir, "..", "runtime"),
-    env: { PLC_DATA_DIR: dataDir, ...o.env },
+    env: { PLC_DATA_DIR: dataDir, ...(o.attach ? { PLC_DESKTOP_ATTACH: "1" } : {}), ...o.env },
     runInstall,
     collectDiagnostics,
     subscribeNotifications,
@@ -211,6 +216,31 @@ function setup(o: Parameters<typeof fakeElectron>[0] & {
 }
 
 describe("startShell", () => {
+  it("accepts a migration only from the trusted main frame and cancels by default", async () => {
+    const shell = setup();
+    await shell.ready();
+    const channel = "gateway:activate";
+    const url = "http://127.0.0.1:47130/settings/hosts";
+    const target = "build-box";
+    const digest = "a".repeat(24);
+    expect(await shell.invokeTopFrame(channel, "https://example.com", target, digest)).toBe("refused");
+    expect(await shell.invoke(channel, url, target, digest)).toBe("refused");
+    expect(await shell.invokeTopFrame(channel, url, target, "invalid")).toBe("refused");
+    expect(shell.dialog.showMessageBox).not.toHaveBeenCalled();
+    expect(await shell.invokeTopFrame(channel, url, target, digest)).toBe("cancelled");
+    expect(shell.dialog.showMessageBox).toHaveBeenCalledWith(shell.windows[0], expect.objectContaining({
+      type: "warning", cancelId: 0, defaultId: 0, detail: expect.stringContaining(target),
+    }));
+    expect(existsSync(join(shell.dataDir, "primary.retired"))).toBe(false);
+  });
+  it("allows an explicit developer profile to use a separately started local daemon", async () => {
+    const shell = setup({attach:true});
+    await shell.ready();
+    expect(shell.runInstall.mock.calls[0]![0].serviceUsesThisRuntime?.()).toBe(true);
+    const regular = setup();
+    await regular.ready();
+    expect(regular.runInstall.mock.calls[0]![0].serviceUsesThisRuntime).toBeUndefined();
+  });
   it("moves the Electron user data below the data folder before anything else", () => {
     const { app, order, dataDir } = setup();
     expect(app.setPath).toHaveBeenCalledWith("userData", join(dataDir, "shell"));

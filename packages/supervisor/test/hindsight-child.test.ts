@@ -1,6 +1,6 @@
 // Hindsight 由 supervisor 拉起（src/hindsight-child.ts，docs/desktop/macos-desktop-design.md 第 8.7 节，用户 2026-11-05）：
 // 以前是独立的 launchd 任务，「登录项与扩展」里多一行。子进程是真的 node 脚本，不碰 launchd。
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
@@ -67,7 +67,7 @@ describe("startHindsightChild", () => {
       env: { HOME: "/Users/alice", PATH: "/usr/bin", AM_API_KEY: "secret-from-the-daemon-env" },
     });
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1), { timeout: 5_000 });
-    expect(f.starts()[0]).toMatchObject({ spec: "spec-1", secret: "-", cwd: join(f.dataDir, "hindsight") });
+    expect(f.starts()[0]).toMatchObject({ spec: "spec-1", secret: "-", cwd: realpathSync(join(f.dataDir, "hindsight")) });
     await vi.waitFor(() => expect(readFileSync(join(f.logs, "hindsight.out.log"), "utf8")).toContain("hindsight probe"), { timeout: 5_000 });
     expect(child.pid()).toBe(f.starts()[0]!.pid);
   });

@@ -275,7 +275,7 @@ export const BINDING_ORIGINS = [
 export type BindingOrigin = typeof BINDING_ORIGINS[number];
 
 // 配对是谁建的（pairings.origin，v47）：本机网页的邀请，还是临时 admin token。
-export type PairingOrigin = "web_invitation" | "admin";
+export type PairingOrigin = "web_invitation" | "admin" | "signed_invitation";
 
 export function bindingOriginOf(binding: { kind: string; origin?: string | null }): BindingOrigin {
   const stored = binding.origin;
@@ -293,6 +293,8 @@ export function pairedBindingOrigin(
   pairing: PairingOrigin | null,
   redeem: { via: "socket" | "code"; peerIsThisMachine: boolean },
 ): BindingOrigin {
+  // Signed by an operator outside the daemon account. The TLS proxy may be local.
+  if (pairing === "signed_invitation" && redeem.via === "socket") return "phone_qr";
   if (pairing === "web_invitation") {
     return redeem.via === "socket" && !redeem.peerIsThisMachine ? "phone_qr" : "local_invitation";
   }

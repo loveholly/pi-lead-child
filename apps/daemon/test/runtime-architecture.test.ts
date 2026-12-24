@@ -13,7 +13,7 @@ import { packageSource } from "@pi-lead-child/core";
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 // 内核是除 protocol 之外的所有后端包。protocol 是线上契约，它的 runtime id 枚举本来就是契约的一部分。
 // cli 现在还直接调用内核（过渡状态），所以也一起扫描。
-const KERNEL_PACKAGES = ["core", "runtime", "store", "engine", "supervisor", "gateway", "lead", "daemon", "cli"];
+const KERNEL_PACKAGES = ["core", "runtime", "worker", "execution", "worker-service", "store", "engine", "supervisor", "gateway", "lead", "daemon", "cli"];
 
 // 允许出现 runtime 名字的文件。每一项都写明理由。
 const NAMED_RUNTIME_FILES: Record<string, string> = {

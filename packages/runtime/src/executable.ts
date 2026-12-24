@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { projectRoot } from "@pi-lead-child/core";
 
+export const standaloneWorker = import.meta.url.endsWith("/worker.mjs");
+
 function executable(path: string): boolean {
   try {
     accessSync(path, constants.X_OK);
@@ -59,7 +61,9 @@ export function runtimeBinDirectories(
 ): string[] {
   return [...new Set([
     dirname(process.execPath),
-    join(projectRoot(), "node_modules", ".bin"),
+    // The standalone worker bundle travels without a checkout. It receives
+    // explicit runtime paths from its own private, host-side configuration.
+    ...(standaloneWorker ? [] : [join(projectRoot(), "node_modules", ".bin")]),
     ...(options.loginShellPath ?? []),
     ...existingPath.split(delimiter).filter(Boolean),
     ...knownUserBinDirectories(options.home),

@@ -36,6 +36,9 @@ import Database from "better-sqlite3";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, statfsSync } from "node:fs";
 import { connect } from "node:net";
+import { enrollWorker, openDb as openGatewayDb } from "@pi-lead-child/store";
+import { prepareManaged, migrateManaged, resumeManaged } from "./managed-gateway.js";
+import { receiveGateway, transferGateway } from "./gateway-transfer.js";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -63,6 +66,7 @@ import {
 } from "@pi-lead-child/store";
 import { formatSchedTrace, readTraceLogLines, readTraceSessionEntries, SCHED_TRACE_ID, schedTrace, unitsOf } from "./sched-trace.js";
 
+import {LOCAL_RUNTIME_ID, runtimeAdapter} from "@pi-lead-child/runtime";
 const PROJECT_ROOT = projectRoot();
 const USAGE = "usage: ops.mjs start [--auto] | stop | install [--root <dir>] [--no-service] | desktop-install --root <dir> [--locale en|zh] [--progress-json] [--service app [--app-service-fingerprint <fingerprint>]] | login-shell-path | selfcheck | migrate-data-dir [--locale en|zh] [--follow] | identity [--json] | uninstall | doctor | lead-model | lead-use <provider/model> | ledger-guard status|uninstall | sched-trace <unit_…|turn_…> [--log <file>]...";
 const SCHED_TRACE_USAGE = "usage: plc sched trace <unit_…|turn_…> [--log <file>]...";
@@ -856,6 +860,54 @@ try {
     console.error(`${command} 只在 macOS 上用（桌面版 App 和 launchd）。Linux 上用 install、uninstall、start、stop、doctor。`);
     process.exitCode = 2;
   } else switch (command) {
+    case "gateway-validate": {
+      const source=join(projectRoot(),"data");
+      if(!existsSync(join(source,"primary.import-pending")))throw new Error("not staged");
+      const grant=JSON.parse(readFileSync(0,"utf8"));
+      const db=openGatewayDb(join(source,"plc.db"));
+      try {
+        if(db.pragma("integrity_check",{simple:true})!=="ok" || selectedLeadModelSpec(loadLeadModelConfig(source))!==grant.model)throw new Error("gatewayValidate");
+        enrollWorker(db,"mac-worker",grant.digest,grant.model);
+      } finally {db.close();}
+      break;
+    }
+    case "gateway-worker-models": {
+      const found=await runtimeAdapter(LOCAL_RUNTIME_ID).discoverModels?.({cwd:PROJECT_ROOT,timeoutMs:8000}).catch(()=>undefined);
+      const local=loadLeadModelConfig(dataDir());
+      const routes:Record<string,{baseUrl:string;api:string}>={};
+      // Only credential-free loopback providers can be used directly from the retired profile.
+      for(const [name,p] of Object.entries(local.providers)){
+        if(!URL.canParse(p.baseUrl)||p.apiKey||Object.keys(p.headers??{}).length)continue;
+        const u=new URL(p.baseUrl);
+        if(!["http:","https:"].includes(u.protocol)||!["127.0.0.1","localhost","[::1]"].includes(u.hostname)
+          ||u.username||u.password||u.search||u.hash)continue;
+        const ids=[...(p.models??[]).map(m=>name+"/"+m.id),...local.models.filter(id=>id.startsWith(name+"/"))];
+        for(const id of ids)routes[id]={baseUrl:p.baseUrl,api:p.api??"openai-completions"};
+      }
+      const models=[...new Set([...Object.keys(routes),...(found?.ok?found.models.map(m=>m.id):[])])];
+      const preferred=local.models.find(id=>routes[id])??(found?.ok?found.cliDefaultModel:null);
+      console.log(JSON.stringify({models,preferred,routes}));
+      break;
+    }
+    case "gateway-resume":
+      console.log(JSON.stringify(await resumeManaged(dataDir())));
+      break;
+    case "gateway-activate":
+      console.log(JSON.stringify(await migrateManaged(dataDir(),args[0]??"",args[1]??"")));
+      break;
+    case "gateway-prepare":
+      console.log(JSON.stringify(await prepareManaged(dataDir(),args[0]??"")));
+      break;
+    case "gateway-move":
+      console.log(JSON.stringify(await transferGateway({source:dataDir(),target:args[0]??"",
+        confirm:flagValue(args,"--confirm"),dump:flagValue(args,"--dump")})));
+      break;
+    case "gateway-receive": {
+      const op=args[0];
+      if(op!=="plan"&&op!=="stage"&&op!=="activate")throw new Error("Unknown import operation");
+      console.log(await receiveGateway(join(args[1]==="--managed"?projectRoot():homedir(),"data"),op,process.stdin));
+      break;
+    }
     case "start": process.exitCode = await start(args.includes("--auto"), args.includes("--force")); break;
     case "stop": process.exitCode = await stop(); break;
     case "install": process.exitCode = await install(args); break;

@@ -374,7 +374,7 @@ import {
   type UserItemActionId,
 } from '@pi-lead-child/protocol';
 import { Value } from 'typebox/value';
-import { Type, type TSchema } from 'typebox';
+import { Type, type Static, type TSchema } from 'typebox';
 
 import type { ControlPlaneCredentials, CredentialStore } from './credentialStore.ts';
 
@@ -522,6 +522,25 @@ export interface ReminderRescheduleResult {
   remindAt: string | null;
   ticket: TicketSummary | null;
 }
+
+const HostStatusSchema = Type.Object({
+  instanceId: Type.String(), protocol: Type.Integer(), scopes: Type.Array(Type.String()),
+  fleet: Type.Optional(Type.Array(Type.Object({
+    id: Type.String(), item: Type.Integer(), run: Type.Integer(), epoch: Type.Integer(), phase: Type.String(),
+    here: Type.String(), there: Type.String(), local: Type.Boolean(), online: Type.Boolean(), busy: Type.Optional(Type.Boolean()),
+    canMove: Type.Boolean(), canRelease: Type.Boolean(),
+  }))),
+  offers: Type.Optional(Type.Array(Type.Object({
+    id: Type.String(), item: Type.Integer(), source: Type.String(), destination: Type.String(),
+    digest: Type.String(), accepted: Type.Boolean(), expires: Type.Number(),
+  }))),
+  transfers: Type.Optional(Type.Array(Type.Object({
+    item: Type.Integer(), target: Type.String(), epoch: Type.Integer(),
+    result: Type.Optional(Type.Union([Type.Literal('succeeded'), Type.Literal('failed')])),
+    phase: Type.Union([Type.Literal('ready'), Type.Literal('claimed')]),
+  }))),
+});
+export type HostStatus = Static<typeof HostStatusSchema>;
 
 const ReminderRescheduleResultSchema = Type.Object({
   ticketId: Type.Integer({ minimum: 1 }),
@@ -1573,6 +1592,10 @@ export class ControlPlaneClient {
   }
 
   // 一个工单以外的对象（提醒、执行器、外部消息卡……）现在能做的操作，和 Lead 的 list_actions 读同一个判断（2026-10-27，genui 的按钮）。
+  async hostStatus(signal?: AbortSignal): Promise<HostStatus> {
+    return this.request<HostStatus>('/v1/host', HostStatusSchema, { signal });
+  }
+
   async listUiActions(type: string, id: string | number, options: { signal?: AbortSignal } = {}): Promise<UiActionView[]> {
     const response = await this.request<UiActionsResponse>(
       `/v1/actions/${type}/${encodeURIComponent(String(id))}`, UiActionsResponseSchema, { ...(options.signal ? { signal: options.signal } : {}) },

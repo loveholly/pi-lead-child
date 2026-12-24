@@ -1373,6 +1373,8 @@ export * from "./timer-origins.ts";
 export * from "./acceptance-criteria.ts";
 export * from "./reviews.ts";
 export * from "./local-sockets.ts";
+export * from "./worker.ts";
+export * from "./ssh-hosts.ts";
 export * from "./system-turns.ts";
 export * from "./reply-guard.ts";
 export * from "./object-links.ts";

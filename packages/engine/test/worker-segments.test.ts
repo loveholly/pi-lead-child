@@ -1,0 +1,93 @@
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { expect, it } from "vitest";
+import { tempDir } from "@pi-lead-child/core/testing";
+import { acceptSegmentEvent, createItem, createRun, getRun, nextAssignment, openDb, resumeRun, transition, updateRun, workerPresence } from "@pi-lead-child/store";
+import { sshHosts } from "../src/ssh-hosts.js";
+
+it("keeps one logical run, fences worker ownership and replays only unacknowledged events across restart",async()=>{
+  const dir=tempDir("plc-segments-"), repo=join(dir,"repo"), path=join(dir,"data.db");
+  mkdirSync(repo);
+  const git=(...args:string[])=>execFileSync("git",["-c","user.name=Test","-c","user.email=test@example.com",
+    "-c","core.hooksPath=/dev/null","-c","commit.gpgSign=false",...args],{cwd:repo});
+  git("init","-q");
+  writeFileSync(join(repo,"file"),"before");
+  git("add","file");git("commit","-qm","base");
+  let db=openDb(path);
+  try {
+    const item=createItem(db,{title:"example",brief:"change the file",createdBy:"user",workdir:repo});
+    transition(db,{itemId:item,to:"active",actor:"system",reason:"test"});
+    const run=createRun(db,{itemId:item,model:"test-model"});
+    updateRun(db,run,{state:"running"});
+    const target="user@builder";
+    const caps={platform:"linux",arch:"arm64",capacity:1,runtime:getRun(db,run)!.runtime,model:"test-model",steering:false,ready:true};
+    await sshHosts(db,{op:"enroll",target,digest:"f".repeat(64)});
+    expect((await sshHosts(db,{op:"list"})).hosts[0]).toMatchObject({target,managed:false});
+    const request={target,item};
+    const preview=()=>sshHosts(db,{...request,op:"preview"});
+    workerPresence(db,target,{...caps,model:"other"});
+    await expect(preview()).rejects.toThrow("model");
+    expect(getRun(db,run)?.state).toBe("running");
+    workerPresence(db,target,caps);
+    async function send() {
+      const digest=(await preview()).preview!.digest;
+      return (await sshHosts(db,{...request,op:"send",digest})).task!;
+    }
+    const first=await send();
+    expect(first).toMatchObject({phase:"starting",epoch:1});
+    expect(getRun(db,run)?.state).toBe("paused");
+    expect(()=>resumeRun(db,run)).toThrow();
+    expect(nextAssignment(db,"other")).toBeUndefined();
+    const assignment=nextAssignment(db,target)!;
+    expect(assignment).toMatchObject({run,key:first.key,epoch:1,payload:{files:{file:"before"}}});
+    expect(nextAssignment(db,target)).toEqual(assignment);
+    const start={key:first.key,run,epoch:1,type:"run.report",seq:1,event:{type:"run.started"}} as const;
+    expect(()=>acceptSegmentEvent(db,"other",start)).toThrow();
+    expect(acceptSegmentEvent(db,target,start)).toBe(1);
+    db.close();db=openDb(path);
+    expect(nextAssignment(db,target)).toBeUndefined();
+    expect(acceptSegmentEvent(db,target,start)).toBe(1);
+    const done={...start,seq:2,event:{type:"run.completed",summary:"fixed",changes:{file:"after"}}} as const;
+    expect(()=>acceptSegmentEvent(db,target,{...done,seq:1})).toThrow("Conflicting");
+    expect(()=>acceptSegmentEvent(db,target,{...done,seq:3})).toThrow("order");
+    expect(()=>acceptSegmentEvent(db,target,{...done,epoch:2})).toThrow();
+    expect(()=>acceptSegmentEvent(db,target,{...done,event:{...done.event,changes:{other:"bad"}}})).toThrow("patch");
+    expect(acceptSegmentEvent(db,target,done)).toBe(2);
+    await expect(sshHosts(db,{op:"remove",target})).rejects.toThrow("busy");
+    const task=(await sshHosts(db,{op:"status",item})).task!;
+    expect(task.patch).toContain("+after");
+    await sshHosts(db,{op:"apply",item,digest:task.digest});
+    expect(readFileSync(join(repo,"file"),"utf8")).toBe("after");
+    const receipt=db.prepare("SELECT value FROM kv WHERE key=?").get("worker.resume."+run) as {value:string};
+    expect(JSON.parse(receipt.value)).toMatchObject({summary:"fixed",applied:true,epoch:1});
+    resumeRun(db,run);
+    const second=await send();
+    expect(second).toMatchObject({run,epoch:2});
+    expect(acceptSegmentEvent(db,target,done)).toBe(2);
+    expect(()=>acceptSegmentEvent(db,target,{...done,seq:3})).toThrow();
+    expect(db.prepare("SELECT count(*) n FROM execution_segment_events").get()).toEqual({n:2});
+    expect(db.prepare("SELECT count(*) n FROM runs").get()).toEqual({n:1});
+    const cancel=()=>sshHosts(db,{op:"cancel",item,digest:second.key});
+    expect((await cancel()).task?.phase).toBe("failed");
+    expect(nextAssignment(db,target)).toBeUndefined();
+    await sshHosts(db,{op:"release",item,digest:second.key});
+    resumeRun(db,run);
+    const third=await send();
+    nextAssignment(db,target);
+    const opened={...start,key:third.key,epoch:3};
+    acceptSegmentEvent(db,target,opened);
+    const usage={...opened,seq:2,event:{type:"run.event",kind:"usage.updated",summary:"",
+      usage:{mode:"cumulative",inputTokens:5,outputTokens:3,totalTokens:8,costUsd:0.2}}} as const;
+    acceptSegmentEvent(db,target,usage);
+    acceptSegmentEvent(db,target,usage);
+    acceptSegmentEvent(db,target,{...usage,seq:3,event:{...usage.event,usage:{...usage.event.usage,totalTokens:11,outputTokens:6}}});
+    expect(db.prepare("SELECT total_tokens,total_cost_usd FROM items WHERE id=?").get(item)).toEqual({total_tokens:11,total_cost_usd:0.2});
+    expect((await sshHosts(db,{op:"cancel",item,digest:third.key})).task?.cancelling).toBe(true);
+    await expect(sshHosts(db,{op:"release",item,digest:third.key})).rejects.toThrow("busy");
+    expect(()=>resumeRun(db,run)).toThrow();
+    acceptSegmentEvent(db,target,{...opened,seq:4,event:{type:"run.failed",summary:"stopped",changes:{}}});
+    await sshHosts(db,{op:"release",item,digest:third.key});
+    resumeRun(db,run);
+  } finally {db.close();}
+});

@@ -29,7 +29,7 @@ import { DEFAULT_DAEMON_READY_TIMEOUT_MS, socketListening } from "./client.js";
 import { loadSupervisorState, saveSupervisorState } from "./state.js";
 import { autoStartRefusal, explicitStartRefusal } from "./auto-start.js";
 import {
-  claimInstanceLock, daemonLockPath, instanceLockHeld, supervisorLockPath, type InstanceLock,
+  assertActivePrimary, claimInstanceLock, daemonLockPath, instanceLockHeld, supervisorLockPath, type InstanceLock,
 } from "./instance-lock.js";
 export { autoStartRefusal, explicitStartRefusal } from "./auto-start.js";
 
@@ -190,6 +190,7 @@ export async function startSupervisor(opts: SupervisorOptions): Promise<Supervis
   const lock = claimInstanceLock(supervisorLockPath(opts.dataDir));
   if (!lock) throw new SupervisorAlreadyRunningError(`supervisor already running for ${opts.dataDir}; standing down`);
   try {
+    assertActivePrimary(opts.dataDir);
     return await runSupervisor(opts, lock);
   } catch (error) {
     lock.release();

@@ -9,4 +9,5 @@ const memoryStorage: KeyValueStorage = {
   async removeItem(key) { values.delete(key); },
 };
 
+export const profileStorage = memoryStorage;
 export const platformCredentialStore = createJsonCredentialStore(memoryStorage);

@@ -481,6 +481,7 @@ export async function uninstallHindsightService(opts: {
   const dataDir = opts.dataDir ?? currentDataDir();
   const label = opts.label ?? hindsightLabel(dataDir);
   rmSync(hindsightRunPath(dataDir), { force: true });
+  if (process.platform !== "darwin" && !opts.launchctl) return;
   await ctl(["bootout", `gui/${process.getuid!()}/${label}`]);
   rmSync(opts.plistPath ?? hindsightPlistPath(label), { force: true });
 }
