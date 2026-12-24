@@ -8,6 +8,9 @@
 //   3. 和不拿这把锁的 sandbox-runtime（例如 Claude Code 执行者自带的）同时跑、共用 home：plc 的命令都跑了，
 //      禁写都守住了；对方删的只是它自己建的占位，plc 留下的占位它不删。对方只起一个进程，它的命令一条接一条跑：
 //      两个这样的进程之间本身就有 #816 的竞争，又没有重跑，会让测试偶发失败。
+//      plc 先跑一条命令，home 里的占位是 plc 的，再起对方（工单 #902 的 CI）。否则谁先建占位要看两边进程起得快慢：
+//      对方先建、命令结束时删掉，plc 正在跑的命令的绑定跟着脱落，命令写进了禁写的文件，plc 照规矩报错
+//      （mount-points.ts 文件头的「还剩的情况」）。那是第 2 条测的事，这里要测的是 plc 的占位在场时两边都守得住。
 //   4. plc 在 git worktree 里跑完以后，工作目录里留下的占位不出现在 git status 里。
 // sandbox-runtime 按进程的 process.cwd() 建工作目录里的占位，所以每个子进程都在自己的工作目录里起。
 // 只在 Linux 上用真的 bubblewrap 跑（CI 的 ubuntu runner 装了它）；macOS 的沙箱不建占位文件。
@@ -124,6 +127,10 @@ describe.runIf(realSandboxAvailable && process.platform === "linux")("several pr
     const externalCwd = tempDir("plc-sbx-shared-external-");
     const lockDir = tempDir("plc-sbx-shared-lock-");
     const command = `sleep 0.$((RANDOM % 4)); ${tryWrites(home)}; echo done`;
+    // plc 先跑一条：home 里的占位由 plc 建，一直留着。对方包装时看到的是已有的文件，不建也不删它们。
+    const first = await worker(["run", plcCwd, "1", "1", command, home], lockDir, plcCwd);
+    expect(unexpected(first.results)).toEqual([]);
+    for (const name of DENIED) expect(readFileSync(join(home, name), "utf8")).toBe("");
     const plc = Array.from({ length: 2 }, () =>
       worker(["run", plcCwd, String(COMMANDS), String(PARALLEL), command, home], lockDir, plcCwd));
     // 只起一个：它的命令一条接一条跑，自己不和自己抢；对方之间的竞争不是这里要测的。
@@ -136,10 +143,7 @@ describe.runIf(realSandboxAvailable && process.platform === "linux")("several pr
     // 对方的命令也都跑了：plc 从不删它正绑着的占位文件。
     expect(unexpected(externalReports.flatMap((report) => report.results))).toEqual([]);
     // plc 建的占位留着；对方只删它自己建的，plc 留下的它当成已有的文件，不删。
-    for (const name of DENIED) {
-      const path = join(home, name);
-      if (existsSync(path)) expect(readFileSync(path, "utf8")).toBe("");
-    }
+    for (const name of DENIED) expect(readFileSync(join(home, name), "utf8")).toBe("");
   }, 240_000);
 
   it("leaves git status clean in a worktree where plc ran", async () => {
