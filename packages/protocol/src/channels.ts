@@ -616,7 +616,8 @@ for (const definition of CHANNEL_KERNEL_EVENT_KINDS) registerEventKind(definitio
 // ── 会话卡的线上契约 ───────────────────────────────────────────────────────────────
 
 // 卡的状态：
-//   open 等你处理；snoozed 稍后再提醒；replying_self 你在来源里回过一句，但没回答对方（卡还开着，不再推送）；
+//   open 等你处理；snoozed 稍后再提醒；replying_self 你在来源里回过一句，但没回答对方（卡还开着，不再推送；
+//   工单 #902 以后新的卡不再进这个状态：你回了对方最新的话卡就结束，只剩以前留下来的，启动时收尾或者按超时结束）；
 //   replied 你用草稿回复了；auto_replied 系统按常设指令代你回复了（撤回窗口内可以撤回）；
 //   resolved_elsewhere 你在来源里自己回复了（别处已处理，不再提醒）；dismissed 你选了不回；
 //   handled 你让 Lead 去做卡上的事，Lead 在别处做完了（例如私信了别人），在对方的消息上回了表情（2026-10-26）；

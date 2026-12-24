@@ -17,8 +17,9 @@
 //      紧急也只会记录的消息不问紧急程度。
 //   4. 别人发来的消息按常设指令 channel.delivery 定投递方式。只记录的不开卡；其余开卡或者更新这个对话没结束的那张卡
 //      （一个对话同一时间一张卡，状态原地更新）。推送加会话卡的另外推一条通知。改消息、删消息只更新没结束的卡，不开新卡。
-//   5. 用户本人的话：在后台问 SmartModel 这句话是不是回答了对方（self-reply.ts）。回答了，这个对话没结束的卡「别处已处理」，
-//      处置是 resolved_elsewhere；只是说收到、稍等（或者问不成），卡留着，标成「你在来源里回复过」（replying_self），不再推送。
+//   5. 用户本人的话（工单 #902）：这句话对应的没结束的卡（cardsForOwnReply：同一个对话、回在卡上消息下面的 thread、
+//      卡所在 thread 的主对话），这句话晚于卡上对方最新的一条消息时，卡「别处已处理」，处置是 resolved_elsewhere。不问模型。
+//      对方后来又说了话的卡照常等你。以前模型说「没回答」时卡停在「你在来源里回复过」（replying_self），启动时按同一条规则收尾。
 //      你点过「我自己回」的卡已经结束（left_to_user）：这句话只给卡上的草稿打校准标签，不改卡（统一消息事件 spec D11）。
 //   6. 别人发来的消息在后台问请求 A（intake.ts，不阻塞投递）：对方的意图、收尾的种类、敏感查询、要不要回，写一条
 //      channel.intake.decided。授权表（authority.ts，常设指令 channel.authority）定通道做什么：不打扰的只记录，
@@ -138,7 +139,6 @@ import { breakerCheck } from "./mute.js";
 import { maskEmails } from "./pii-mask.js";
 import { channelReplyDecision, type ChannelReplyDecisionResult } from "./reply-decision.js";
 import { replyConfidenceBucket } from "./reply-gate.js";
-import { CHANNEL_SELF_REPLY_TIMEOUT_MS, judgeSelfReply } from "./self-reply.js";
 import { CHANNEL_REPLY_TARGET_TIMEOUT_MS, judgeReplyTarget, type ReplyTargetMessage } from "./reply-target.js";
 import { CHANNEL_URGENCY_TIMEOUT_MS, channelUrgencyNotAsked, judgeChannelUrgency, type ChannelUrgency } from "./urgency.js";
 import type {
@@ -208,11 +208,8 @@ export interface ChannelHubOptions {
   labelSettleMs?: number;
   // 取历史（补起点）最多等多久。缺省 3 秒。
   historyTimeoutMs?: number;
-  selfReplyTimeoutMs?: number;
-  // 判断自己的回复时模型调用失败（超时、出错、没给出概率），隔多久再问一次：每一项是一次重试。缺省 CHANNEL_SELF_REPLY_RETRY_DELAYS_MS。
-  // 重试用完仍然失败，按「没回答」处理（卡停在 replying_self），并写日志。没有模型时不重试（没有可以再问的）。
-  selfReplyRetryDelaysMs?: readonly number[];
   // 卡停在「你在来源里回复过」（replying_self）以后，对方多久没有新消息，卡自动结束（left_to_user，by system）。
+  // 新的卡不再进这个状态（工单 #902：用户回了对方最新的话，卡就结束），只剩以前留下来的。
   // 缺省 CHANNEL_REPLYING_SELF_TIMEOUT_MS（24 小时）。daemon 从 config.json 的 channels.replyingSelfTimeoutHours 给。
   replyingSelfTimeoutMs?: number;
   // 没提醒过用户的卡（工单 #739）：没推送、Lead 也没在主会话里说过的 open 卡，等了 afterMs（只算工作时间）交给 Lead 一次。
@@ -303,9 +300,9 @@ export interface ChannelReceiveResult {
   items: ChannelReceiveItem[];
 }
 
-// 入库以后要在后台做的事：请求 A（别人发来的消息开了卡）、判断用户自己的话（这个对话有没结束的卡）。
+// 入库以后要在后台做的事：请求 A（别人发来的消息开了卡）、按用户自己的话结束卡（这句话对应没结束的卡，cardsForOwnReply）。
 // intake 的 cardId 是 null：这条消息还没有卡，先判断要不要用户回，再开卡（runIntake → settlePendingCard）。
-type FollowUp = { kind: "intake"; cardId: number | null; seq: number } | { kind: "self_reply"; cardId: number; seq: number };
+type FollowUp = { kind: "intake"; cardId: number | null; seq: number } | { kind: "self_reply"; seq: number };
 type RecordResult = { item: ChannelReceiveItem; card: ChannelCard | null; push: boolean; followUp?: FollowUp };
 
 /** Lead 读一张卡（read_channel_conversation 带出卡的事实）：卡的线上形状，加上这条道最近的消息（外部原文，不可信，由 Lead 的工具包上标签）。 */
@@ -610,8 +607,6 @@ const LEGACY_REPLY_MYSELF_MAX = 500;
 export const CHANNEL_REPLYING_SELF_TIMEOUT_MS = 24 * 60 * 60_000;
 // 一拍最多结束这么多张超时的 replying_self 卡（endIdleReplyingSelfCards）。剩下的下一拍再结束。
 const REPLYING_SELF_TIMEOUT_BATCH = 200;
-/** 判断你在来源里的回复时模型调用失败，隔多久再问（每一项是一次重试）。缺省重试 2 次：2 秒、8 秒以后。 */
-export const CHANNEL_SELF_REPLY_RETRY_DELAYS_MS: readonly number[] = [2_000, 8_000];
 
 const oneLine = (text: string, max: number) => {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -705,8 +700,9 @@ export class ChannelHub {
     // 插件的种子在登记适配器时才有：这个库打开得更早时，现在同步进去。
     syncSystemStandingOrders(this.db, this.now());
     this.endLegacyReplyMyselfCards();
-    // 上线时收掉存量：已经超时的 replying_self 卡现在结束，没超时的照常计时（每一拍再看）。
-    const ended = this.endIdleReplyingSelfCards();
+    // 上线时收掉存量（工单 #902）：你在来源里回了对方最新的话、却停在 replying_self 的卡现在结束。
+    // 剩下的（对方后来又说了话）里已经超时的也结束，没超时的照常计时（每一拍再看）。
+    const ended = [...this.endRepliedReplyingSelfCards(), ...this.endIdleReplyingSelfCards()];
     if (ended.length) this.cardsChanged(ended);
   }
 
@@ -748,6 +744,92 @@ export class ChannelHub {
     } catch (error) {
       this.log(`[channels] could not end the cards left in replying_self: ${errorText(error)}`);
     }
+  }
+
+  /**
+   * 启动时（工单 #902）：以前的代码问模型「你的回复回答了对方没有」，模型说没有时卡停在 replying_self，一直等到超时。
+   * 现在你回了对方最新的话卡就结束（endCardsByOwnReply）。存量里这样的卡按同一条规则结束（别处已处理，by system）：
+   * 这张卡对应的你最新的一句话（cardsForOwnReply）晚于卡上对方最新的一条消息（ownReplyIsLatest），并且这个对话里对方在那句话以后
+   * 没有说过话（还没并进卡的也算）。对方后来又说了话的卡不动，留给超时（endIdleReplyingSelfCards）。
+   * 改过的不再匹配（幂等），一次最多 REPLYING_SELF_TIMEOUT_BATCH 张。返回结束的卡。不抛错。
+   */
+  private endRepliedReplyingSelfCards(): number[] {
+    try {
+      const db = this.db;
+      const rows = db.prepare(
+        `SELECT id FROM channel_cards WHERE state = 'replying_self' ORDER BY id LIMIT ?`,
+      ).all(REPLYING_SELF_TIMEOUT_BATCH) as Array<{ id: number }>;
+      if (!rows.length) return [];
+      const now = this.now();
+      const at = now.toISOString();
+      const ended: ChannelCard[] = [];
+      db.transaction(() => {
+        for (const { id } of rows) {
+          const card = getChannelCard(db, id);
+          if (card?.state !== "replying_self") continue;
+          const reply = this.latestOwnReplyFor(card);
+          if (!reply || !this.ownReplyIsLatest(card, reply)) continue;
+          const laterMessage = db.prepare(
+            `SELECT 1 FROM events WHERE entity_key = ? AND source = ? AND seq >= ?
+               AND (occurred_at > ? OR (occurred_at = ? AND seq > ?))
+               AND json_valid(payload) AND json_extract(payload, '$.role') = 'message' LIMIT 1`,
+          ).get(card.objectKey, card.source, card.firstSeq, reply.occurredAt, reply.occurredAt, reply.seq);
+          if (laterMessage) continue;
+          const detail = {
+            seq: reply.seq, reason: "own_reply_after_last_message",
+            ...(reply.entityKey !== card.objectKey ? { conversation: reply.entityKey } : {}),
+          };
+          const updated = updateChannelCard(db, id, {
+            state: "resolved_elsewhere", snoozedUntil: null, resolvedAt: at,
+            resolution: { by: "system", action: "replied_in_source", at, detail },
+          }, { expectedVersion: card.version, at: now });
+          if (!updated) continue;
+          this.disposeCardEvents(card, "resolved_elsewhere", { by: "system", cardId: id, ...detail });
+          ended.push(updated);
+        }
+      })();
+      for (const card of ended) {
+        this.closePendingRequest(card, "system");
+        this.refreshLaneOf(card);
+      }
+      if (ended.length) {
+        this.log(`[channels] ended ${ended.length} card(s) left in replying_self although you had replied to the latest message`
+          + `${rows.length === REPLYING_SELF_TIMEOUT_BATCH ? " (more may remain)" : ""}`);
+      }
+      return ended.map((card) => card.id);
+    } catch (error) {
+      this.log(`[channels] could not end the replied cards in replying_self: ${errorText(error)}`);
+      return [];
+    }
+  }
+
+  /**
+   * 这张卡对应的你在来源里最新的一句话（cardsForOwnReply 的三条规则）：这个对话里的、回在卡上一条消息下面的、
+   * 和卡挂着的那个对话里的。卡开了以后的才算。没有时是 null。
+   */
+  private latestOwnReplyFor(card: ChannelCard): { seq: number; occurredAt: string; entityKey: string } | null {
+    const parent = replyToOf(getEvent(this.db, card.lastSeq)?.payload)?.objectKey ?? null;
+    const rows = this.db.prepare(
+      `SELECT seq, occurred_at AS occurredAt, entity_key AS entityKey, payload FROM events
+       WHERE source = ? AND seq > ? AND entity_key IS NOT NULL
+         AND (entity_key IN (?, ?) OR (json_valid(payload) AND json_extract(payload, '$.replyTo.objectKey') = ?))
+         AND json_valid(payload) AND json_extract(payload, '$.role') = 'self_reply'
+       ORDER BY occurred_at DESC, seq DESC LIMIT 20`,
+    ).all(card.source, card.firstSeq, card.objectKey, parent ?? card.objectKey, card.objectKey) as Array<{
+      seq: number; occurredAt: string; entityKey: string; payload: string;
+    }>;
+    for (const row of rows) {
+      let payload: Record<string, unknown> | undefined;
+      try {
+        payload = JSON.parse(row.payload) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (this.cardsForOwnReply(card.source, row.entityKey, replyToOf(payload)).some((match) => match.id === card.id)) {
+        return { seq: row.seq, occurredAt: row.occurredAt, entityKey: row.entityKey };
+      }
+    }
+    return null;
   }
 
   /**
@@ -920,7 +1002,7 @@ export class ChannelHub {
     // 请求 A、自己的回复：在后台问，不阻塞投递（receive 不等它们）。
     for (const follow of followUps) {
       if (follow.kind === "intake") this.later(() => this.runIntake(adapter, follow.cardId, follow.seq), `intake of event #${follow.seq}`);
-      else this.later(() => this.judgeOwnReply(adapter, follow.cardId, follow.seq), `own reply #${follow.seq}`);
+      else this.later(() => this.endCardsByOwnReply(adapter, follow.seq), `own reply #${follow.seq}`);
     }
     return { accepted: true, items };
   }
@@ -1042,8 +1124,12 @@ export class ChannelHub {
     const existingLane = getChannelLane(db, item.objectKey);
     // 不是对用户说的消息（ChannelInbound.ambient）：投递最多到摘要，不开道、不开卡、不问请求 A。
     const ambient = item.role === "message" && item.ambient === true;
+    // 用户本人的话对应的没结束的卡（工单 #902，cardsForOwnReply）：可以在别的对话里，例如私信主对话里的卡，用户回在那条消息下面的 thread 里。
+    const ownCards = item.role === "self_reply" ? this.cardsForOwnReply(adapter.id, item.objectKey, item.replyTo ?? null) : [];
     // 推回来的回复带 follows 时同样只记录（例如私信 thread 里的回复，2026-11-02）：以后这个 thread 有道时，上下文包里有这条。
-    const followOnly = (item.role === "self_reply" || item.role === "echo") && item.follows === true && !existingLane;
+    // 用户本人的话没有道、但对应别的对话里没结束的卡时，也只记录这一条：结束那张卡要用它（endCardsByOwnReply）。
+    const followOnly = !existingLane
+      && (((item.role === "self_reply" || item.role === "echo") && item.follows === true) || ownCards.length > 0);
     if (item.role !== "message" && !existingLane && !followOnly) return { item: { ...base, ignored: "no_lane" }, card: null, push: false };
     const at = this.now();
     const text = clipEventText(item.text, TEXT_MAX);
@@ -1131,7 +1217,12 @@ export class ChannelHub {
     });
     if (!inserted) return { item: { ...base, seq: event.seq }, card: null, push: false };
     // 只记录的消息不开新道：道是用户在场的对话（私信、提到用户的讨论）。例如订阅频道里的普通消息只进事件日志。
-    if (followOnly) return { item: { ...base, seq: event.seq, inserted: true, delivery: "record" }, card: null, push: false };
+    if (followOnly) {
+      return {
+        item: { ...base, seq: event.seq, inserted: true, delivery: "record", cardId: ownCards[0]?.id ?? null }, card: null, push: false,
+        ...(ownCards.length ? { followUp: { kind: "self_reply", seq: event.seq } as const } : {}),
+      };
+    }
     if (decision?.mode === "record" && !existingLane) {
       return { item: { ...base, seq: event.seq, inserted: true, delivery: "record" }, card: null, push: false };
     }
@@ -1157,18 +1248,18 @@ export class ChannelHub {
       return { item: recorded, card: null, push: false };
     }
     if (item.role === "self_reply") {
-      // 这句话回答了对方没有，在后台问 SmartModel（judgeOwnReply）。卡先不动。
+      // 这句话对应的卡（cardsForOwnReply）在后台按时间结束（endCardsByOwnReply，工单 #902）。不问模型。卡先不动。
       const open = getOpenChannelCard(db, item.objectKey);
       this.refreshLaneSummary(lane);
       if (!open) {
         // 你点过「我自己回」、卡已经结束：这句话只给卡上的草稿打校准标签（你没用它），卡不动（统一消息事件 spec D11）。
         const latest = getLatestChannelCard(db, item.objectKey);
         if (latest?.state === "left_to_user") db.transaction(() => this.labelReply(latest, "rewritten", at))();
-        return { item: recorded, card: null, push: false };
       }
+      if (!ownCards.length) return { item: recorded, card: null, push: false };
       return {
-        item: { ...recorded, cardId: open.id }, card: null, push: false,
-        followUp: { kind: "self_reply", cardId: open.id, seq: event.seq },
+        item: { ...recorded, cardId: open?.id ?? ownCards[0]!.id }, card: null, push: false,
+        followUp: { kind: "self_reply", seq: event.seq },
       };
     }
     // 别人发来的消息：按上面定的投递方式开卡或者只记录。
@@ -5475,13 +5566,15 @@ export class ChannelHub {
       this.cardsChanged([outcome.card.id]);
       const cardId = outcome.card.id;
       if (action?.kind === "refuse" && !viaLead) this.later(() => this.refuse(adapter, cardId, seq), `refusal on card #${cardId}`);
-      // 判断的时候用户已经在来源里自己说了话：开卡以后照样判断那句话回答了没有（卡开之前它没有卡可以对）。
+      // 判断的时候用户已经在来源里自己说了话：开卡以后照样按那句话结束卡（卡开之前它没有卡可以对；工单 #902）。
+      // 同一个对话里的，和回在这个对话里一条消息下面的（replyTo，例如私信主对话里一条消息下面的 thread）。
       const own = db.prepare(
-        `SELECT seq FROM events WHERE source = ? AND entity_key = ? AND seq > ?
+        `SELECT seq FROM events WHERE source = ? AND seq > ?
+           AND (entity_key = ? OR (json_valid(payload) AND json_extract(payload, '$.replyTo.objectKey') = ?))
            AND json_valid(payload) AND json_extract(payload, '$.role') = 'self_reply'
          ORDER BY seq DESC LIMIT 1`,
-      ).get(adapter.id, objectKey, seq) as { seq: number } | undefined;
-      if (own) this.later(() => this.judgeOwnReply(adapter, cardId, own.seq), `own reply #${own.seq}`);
+      ).get(adapter.id, seq, objectKey, objectKey) as { seq: number } | undefined;
+      if (own) this.later(() => this.endCardsByOwnReply(adapter, own.seq), `own reply #${own.seq}`);
     }
     return { card: outcome.card, action };
   }
@@ -5884,75 +5977,90 @@ export class ChannelHub {
   }
 
   /**
-   * 用户自己在来源里说的话（工单 04 第 7 条）：问 SmartModel 这句话是不是回答了对方。回答了，卡「别处已处理」；
-   * 只是说收到、稍等（或者问不成），卡留着，标成「你在来源里回复过」（replying_self），不再推送。代查照常进行。
-   * 这里的判断只决定卡的状态。排着的自动回复不发，不靠它：发之前看 ownReplySince。
+   * 用户本人的这句话（self_reply 事件）对应哪些没结束的卡（工单 #902）。只看结构化的事实，不问模型，不比时间：
+   *   1. 同一个对话里的卡；
+   *   2. 这句话回复的是另一个对话里的一条消息（replyTo，例如私信主对话里一条消息下面的 thread）：那个对话里的卡，
+   *      并且被回复的那条是这张卡上的消息（对方以前的、已经结束的卡上的消息不算）；
+   *   3. 这句话所在的对话里没有卡，而挂在这个对话下面的对话（卡上最新一条消息的 replyTo 指向这里，例如私信里的 thread）
+   *      正好有一张卡：那张卡。有好几张时不知道回的是哪一张，都不算。
+   * 哪些对话挂在哪里由适配器给的 replyTo 决定，这里不认任何具体的来源。
    */
-  private async judgeOwnReply(adapter: ChannelAdapter, cardId: number, seq: number): Promise<void> {
+  private cardsForOwnReply(source: string, objectKey: string, replyTo: { objectKey: string; ref: string } | null): ChannelCard[] {
     const db = this.db;
-    const card = getChannelCard(db, cardId);
-    const event = getEvent(db, seq);
-    if (!card || !event || !(CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(card.state)) return;
-    const lane = getChannelLaneById(db, card.laneId);
-    const asked = (lane?.context ?? []).filter((message) => message.role === "them" && (message.seq === null || message.seq < seq))
-      .slice(-3).map((message) => message.text).join("\n");
-    // 模型调用失败（超时、出错、没给出概率）时退避重试（工单 #729）：「问不成」和「判断为没回答」不是一回事。
-    // 没有模型时不重试：没有可以再问的。重试用完仍然失败，按没回答处理（下面停在 replying_self），写日志。
-    const retryDelays = this.options.selfReplyRetryDelaysMs ?? CHANNEL_SELF_REPLY_RETRY_DELAYS_MS;
-    const reply = typeof event.payload.text === "string" ? event.payload.text : "";
-    const timeoutMs = Math.max(this.options.selfReplyTimeoutMs ?? CHANNEL_SELF_REPLY_TIMEOUT_MS, 1);
-    let judged: Awaited<ReturnType<typeof judgeSelfReply>>;
-    let attempts = 0;
-    for (;;) {
-      attempts += 1;
-      const model = this.smartModelNow();
-      judged = await judgeSelfReply({ request: asked || card.excerpt, reply, model, timeoutMs });
-      if (judged.answered !== null || !model || model.backend === "none") break;
-      const delay = retryDelays[attempts - 1];
-      if (delay === undefined) {
-        this.log(`[channels] could not judge own reply #${seq} on card #${cardId} after ${attempts} attempt(s); `
-          + `treating it as not answered: ${judged.error ?? "no answer"}`);
-        break;
-      }
-      this.log(`[channels] judging own reply #${seq} on card #${cardId} failed (attempt ${attempts}); `
-        + `retrying in ${Math.max(delay, 0)} ms: ${judged.error ?? "no answer"}`);
-      await new Promise<void>((resolve) => setTimeout(resolve, Math.max(delay, 0)));
-      // 等的时候卡结束了，或者对方又来了新消息：不用再问，卡跟着别的路径走。
-      const current = getChannelCard(db, cardId);
-      if (!current || !(CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(current.state) || current.lastSeq > seq) return;
+    const cards: ChannelCard[] = [];
+    const here = getOpenChannelCard(db, objectKey);
+    if (here) cards.push(here);
+    if (replyTo && replyTo.objectKey !== objectKey && replyTo.objectKey.startsWith(`${source}:`)) {
+      const parent = getOpenChannelCard(db, replyTo.objectKey);
+      const onCard = parent && db.prepare(
+        `SELECT 1 FROM events WHERE entity_key = ? AND source = ? AND seq BETWEEN ? AND ?
+           AND json_valid(payload) AND json_extract(payload, '$.role') = 'message' AND json_extract(payload, '$.messageId') = ? LIMIT 1`,
+      ).get(parent.objectKey, source, parent.firstSeq, parent.lastSeq, replyTo.ref);
+      if (parent && onCard) cards.push(parent);
     }
+    if (!here) {
+      const below = db.prepare(
+        `SELECT c.id FROM channel_cards c JOIN events e ON e.seq = c.last_seq
+         WHERE c.source = ? AND c.state IN (${CHANNEL_CARD_OPEN_STATES.map(() => "?").join(", ")}) AND c.object_key <> ?
+           AND json_valid(e.payload) AND json_extract(e.payload, '$.replyTo.objectKey') = ?
+         LIMIT 2`,
+      ).all(source, ...CHANNEL_CARD_OPEN_STATES, objectKey, objectKey) as Array<{ id: number }>;
+      const only = below.length === 1 ? getChannelCard(db, below[0]!.id) : undefined;
+      if (only && !cards.some((card) => card.id === only.id)) cards.push(only);
+    }
+    return cards;
+  }
+
+  /**
+   * 用户这句话晚于卡上对方最新的一条消息（卡的 lastSeq）：按来源给的时刻比（补拉时晚到的旧回复不算）；
+   * 时刻一样（来源的时刻常常只到秒）或者读不出时，按事件的先后比。对方在这句话以后又说了话并进了卡时不成立，卡照常等你。
+   */
+  private ownReplyIsLatest(card: ChannelCard, reply: { seq: number; occurredAt: string }): boolean {
+    const last = getEvent(this.db, card.lastSeq);
+    const replyAt = Date.parse(reply.occurredAt);
+    const lastAt = last ? Date.parse(last.occurredAt) : Number.NaN;
+    if (Number.isFinite(replyAt) && Number.isFinite(lastAt) && replyAt !== lastAt) return replyAt > lastAt;
+    return reply.seq > card.lastSeq;
+  }
+
+  /**
+   * 用户自己在来源里说的话（工单 04 第 7 条；工单 #902 改）：这句话对应的没结束的卡（cardsForOwnReply），
+   * 这句话晚于卡上对方最新的一条消息时（ownReplyIsLatest），卡「别处已处理」（resolved_elsewhere），不再提醒。不问模型：用户回了对方最新的话，
+   * 卡就结束（用户 2026-12-24）。对方后来又说了话的卡不动，照常等你。代查照常进行。
+   * 排着的自动回复不发，不靠它：发之前看 ownReplySince。
+   */
+  private async endCardsByOwnReply(adapter: ChannelAdapter, seq: number): Promise<void> {
+    const db = this.db;
+    const event = getEvent(db, seq);
+    if (!event?.entityKey || event.payload.role !== "self_reply") return;
+    const conversation = event.entityKey;
     const now = this.now();
     const at = now.toISOString();
-    const changed = db.transaction(() => {
-      const fresh = getChannelCard(db, cardId);
-      // 问的时候对方又来了新消息：用户这句话回答的是旧的内容，卡跟着新消息走。
-      if (!fresh || !(CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(fresh.state) || fresh.lastSeq > seq) return null;
-      const detail = {
-        seq, answered: judged.answered, probability: judged.probability, ...(judged.error ? { error: clipEventText(judged.error, 200) } : {}),
-        ...(attempts > 1 ? { attempts } : {}),
-      };
-      if (judged.answered === true) {
-        const updated = updateChannelCard(db, fresh.id, {
+    const ended = db.transaction(() => {
+      const out: ChannelCard[] = [];
+      for (const card of this.cardsForOwnReply(adapter.id, conversation, replyToOf(event.payload))) {
+        if (!this.ownReplyIsLatest(card, event)) continue;
+        const detail = { seq, ...(conversation !== card.objectKey ? { conversation } : {}) };
+        const updated = updateChannelCard(db, card.id, {
           state: "resolved_elsewhere", resolvedAt: at, snoozedUntil: null,
           resolution: { by: "user", action: "replied_in_source", at, detail },
-        }, { at: now })!;
-        this.disposeCardEvents(fresh, "resolved_elsewhere", { by: "user", via: adapter.id, seq, cardId: fresh.id });
-        // 你在来源里自己回答了：卡上打过分的草稿你没用（校准的标签）。
-        this.labelReply(fresh, "rewritten", now);
-        return updated;
+        }, { expectedVersion: card.version, at: now });
+        if (!updated) continue;
+        this.disposeCardEvents(card, "resolved_elsewhere", { by: "user", via: adapter.id, cardId: card.id, ...detail });
+        // 你在来源里自己回了：卡上打过分的草稿你没用（校准的标签）。
+        this.labelReply(card, "rewritten", now);
+        out.push(updated);
       }
-      const updated = updateChannelCard(db, fresh.id, {
-        state: "replying_self", snoozedUntil: null, resolution: { by: "user", action: "replied_in_source", at, detail },
-      }, { at: now })!;
-      this.disposeCardEvents(fresh, "deferred", { by: "user", via: adapter.id, seq, cardId: fresh.id, answered: judged.answered });
-      return updated;
+      return out;
     })();
-    if (!changed) return;
-    this.closePendingRequest(changed, "user");
-    this.refreshLaneOf(changed);
-    this.cardsChanged([changed.id]);
+    if (!ended.length) return;
+    for (const card of ended) {
+      this.closePendingRequest(card, "user");
+      this.refreshLaneOf(card);
+    }
+    this.cardsChanged(ended.map((card) => card.id));
     // 你在来源里自己回了：「正在处理」不再是真的。
-    await this.settleStatusNotices(changed.id);
+    for (const card of ended) await this.settleStatusNotices(card.id);
   }
 
   // 给这张卡的事件记处置：这张卡的入站事件（firstSeq 到 lastSeq），和它们到时限升级出来的事件。

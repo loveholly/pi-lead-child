@@ -5,8 +5,8 @@ import {
   CHANNEL_HANDBOOK_DEFAULTS, HANDBOOK_FALLBACK_ID, validStandingOrderRuleParams, type ChannelHandbook, type LookupResult,
 } from "@pi-lead-child/protocol";
 import {
-  CHANNEL_ACCESS_PURPOSE, CHANNEL_INTAKE_LIMITS, CHANNEL_INTAKE_PURPOSE, CHANNEL_INTAKE_QUESTION_VERSION, CHANNEL_REPLY_CHECK_PURPOSE, CHANNEL_SELF_REPLY_PURPOSE, channelIntakeQuestions,
-  channelIntakeState, channelReplyCheckState, CHANNEL_HANDLING_PURPOSE, HANDLING_VERBS, INTAKE_NO_REPO, judgeChannelIntake, judgeHandlingVerb, judgeReplyCheck, judgeSelfReply, SENSITIVE_QUERIES,
+  CHANNEL_ACCESS_PURPOSE, CHANNEL_INTAKE_LIMITS, CHANNEL_INTAKE_PURPOSE, CHANNEL_INTAKE_QUESTION_VERSION, CHANNEL_REPLY_CHECK_PURPOSE, channelIntakeQuestions,
+  channelIntakeState, channelReplyCheckState, CHANNEL_HANDLING_PURPOSE, HANDLING_VERBS, INTAKE_NO_REPO, judgeChannelIntake, judgeHandlingVerb, judgeReplyCheck, SENSITIVE_QUERIES,
   SMART_MODEL_LIMITS, validateSmartInput, type ChannelIntakeInput, type SmartAnswer, type SmartDecideOptions, type SmartModel, type SmartQuestion,
 } from "../src/index.js";
 
@@ -329,17 +329,5 @@ describe("request B: reply check", () => {
     expect(await judgeReplyCheck({ question: "q", result: RESULT, model: null })).toMatchObject({ ok: false, fulfillsRequest: null });
     const slow: SmartModel = { backend: "slow", decide: () => new Promise(() => {}) };
     expect(await judgeReplyCheck({ question: "q", result: RESULT, model: slow, timeoutMs: 20 })).toMatchObject({ ok: false });
-  });
-});
-
-describe("the user's own reply", () => {
-  it("counts as an answer only above the threshold, and is undecided without a model", async () => {
-    const calls: Array<{ state: string; names: string[]; opts?: SmartDecideOptions }> = [];
-    expect(await judgeSelfReply({ request: "多久？", reply: "10 分钟", model: model({ answers_request: 0.9 }, calls) }))
-      .toMatchObject({ answered: true, probability: 0.9 });
-    expect(calls[0]!.opts?.purpose).toBe(CHANNEL_SELF_REPLY_PURPOSE);
-    expect(await judgeSelfReply({ request: "多久？", reply: "我看一下", model: model({ answers_request: 0.1 }) }))
-      .toMatchObject({ answered: false });
-    expect(await judgeSelfReply({ request: "多久？", reply: "我看一下", model: null })).toMatchObject({ answered: null });
   });
 });

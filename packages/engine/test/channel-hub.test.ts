@@ -167,20 +167,6 @@ describe("actions on a card", () => {
     expect(pushes).toHaveLength(pushed);
   });
 
-  // 没点按钮、直接在来源里回复：照旧由 SmartModel 判断回答了没有（工单 04），回答了卡自动结束。
-  it("the user's own reply in the source still ends an open card when it answers", async () => {
-    const model = scriptedSmartModel({ answers: { answers_request: (state) => (state.includes("看了") ? 0.9 : 0.1) } });
-    const channels = hub({ smartModel: () => model });
-    const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
-    await channels.idle();
-    const cardId = cardIdOf(db, asked);
-    await channels.receive("slack", slack.selfReply("D0ZHANG", "看了，下午聊"));
-    await channels.idle();
-    expect(getChannelCard(db, cardId!)!.state).toBe("resolved_elsewhere");
-    expect(dispositionOf(asked.seq!)).toBe("resolved_elsewhere");
-    expect(model.count("channel_self_reply")).toBe(1);
-  });
-
   it("ends the old cards left in replying_self after 'I will reply myself' once at start-up, and leaves the source-reply ones open", async () => {
     const channels = hub();
     const card = async (user: string, text: string) => (await channels.receive("slack", slack.dm(user, text))).items[0]!;
@@ -214,115 +200,204 @@ describe("actions on a card", () => {
     expect([legacy, clicked, sourceOnly].map((item) => getChannelCard(db, item.cardId!)!.version)).toEqual(versions);
   });
 
-  it("keeps the card when the user's own reply only acknowledges, or when the model cannot judge it", async () => {
-    const model = scriptedSmartModel({ answers: { answers_request: 0.1 } });
-    const channels = hub({ smartModel: () => model });
-    const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "接口文档在哪？"))).items[0]!;
+  // 工单 #902：以前模型说「没回答」时卡停在 replying_self。启动时按新规则收尾一次：用户回了对方最新的话的卡结束，
+  // 对方后来又说了话的卡不动（留给超时）。
+  it("ends the old replying_self cards at start-up where the user replied to the latest message, and keeps the others", async () => {
+    const channels = hub();
+    const tsOf = (seq: number) => getEvent(db, seq)!.payload.messageId as string;
+    const replied = (await channels.receive("slack", slack.dm("U0ZHANG", "接口文档在哪？"))).items[0]!;
+    const inThread = (await channels.receive("slack", slack.dm("U0LI", "周报写了吗？"))).items[0]!;
+    const wroteAgain = (await channels.receive("slack", slack.dm("U0WANG", "测试环境好了吗？"))).items[0]!;
     await channels.idle();
-    const cardId = cardIdOf(db, asked);
-    await channels.act(cardId!, "snooze", { by: "user via test" });
     await channels.receive("slack", slack.selfReply("D0ZHANG", "我看一下"));
+    const threadReply = (await channels.receive("slack", slack.selfReply("D0LI", "在写", { thread: tsOf(inThread.seq!) }))).items[0]!;
+    await channels.receive("slack", slack.selfReply("D0WANG", "我问问"));
     await channels.idle();
-    // 卡留着，标成「你在来源里回复过」：不再提醒（稍后到点也不推送）。
-    expect(getChannelCard(db, cardId!)).toMatchObject({ state: "replying_self", resolution: { action: "replied_in_source", detail: { answered: false } } });
-    expect(getChannelLane(db, "slack:D0ZHANG:main")!.summary).toContain("用户在来源里回复过");
-    clock = new Date(clock.getTime() + 2 * 60 * 60_000);
-    await channels.tick();
-    expect(pushes).toEqual([]);
-    // 没有 SmartModel：同样留着卡。
-    const blind = hub();
-    const other = (await blind.receive("slack", slack.dm("U0LI", "周报写了吗？"))).items[0]!;
-    await blind.receive("slack", slack.selfReply("D0LI", "写完了，发你了"));
-    await blind.idle();
-    expect(getChannelCard(db, other.cardId!)).toMatchObject({ state: "replying_self", resolution: { detail: { answered: null } } });
+    // 对方在用户那句话以后又说了一句，还没并进卡（例如那时还在定开不开卡）。
+    const original = getEvent(db, wroteAgain.seq!)!;
+    clock = new Date(clock.getTime() + 60_000);
+    db.transaction(() => appendEvent(db, {
+      source: "slack", kind: original.kind, entityKey: wroteAgain.objectKey, correlationId: `channel:${wroteAgain.objectKey}`, level: "record",
+      occurredAt: clock.toISOString(), payload: { ...original.payload, role: "message", text: "在吗", summary: "在吗" },
+    }))();
+    // 照以前的代码留下的样子：三张卡都停在 replying_self。
+    const legacy = { by: "user", action: "replied_in_source", at: clock.toISOString(), detail: { answered: false } };
+    db.transaction(() => {
+      for (const item of [replied, inThread, wroteAgain]) {
+        updateChannelCard(db, item.cardId!, { state: "replying_self", resolvedAt: null, resolution: legacy }, { at: clock });
+      }
+    })();
+    changed = [];
+    const logs: string[] = [];
+    hub({ log: (line) => logs.push(line) });
+    for (const item of [replied, inThread]) {
+      expect(getChannelCard(db, item.cardId!)).toMatchObject({
+        state: "resolved_elsewhere", resolvedAt: clock.toISOString(),
+        resolution: { by: "system", action: "replied_in_source", detail: { reason: "own_reply_after_last_message" } },
+      });
+    }
+    expect(getChannelCard(db, inThread.cardId!)!.resolution!.detail).toMatchObject({ seq: threadReply.seq, conversation: threadReply.objectKey });
+    expect(getChannelCard(db, wroteAgain.cardId!)).toMatchObject({ state: "replying_self", resolvedAt: null });
+    expect(changed.flat().sort()).toEqual([replied.cardId, inThread.cardId].sort());
+    expect(logs.some((line) => line.includes("ended 2 card(s) left in replying_self although you had replied"))).toBe(true);
+    // 幂等：再启动一次什么也不改。
+    const versions = [replied, inThread, wroteAgain].map((item) => getChannelCard(db, item.cardId!)!.version);
+    hub();
+    expect([replied, inThread, wroteAgain].map((item) => getChannelCard(db, item.cardId!)!.version)).toEqual(versions);
   });
 
-  // 工单 #729：判断模型调用失败时退避重试，「问不成」不等于「没回答」。
-  it("retries the judgment when the model call fails, and ends the card once a retry says it answered", async () => {
-    let failures = 1;
-    let asks = 0;
-    const inner = scriptedSmartModel({ answers: { answers_request: 0.9 } });
-    const flaky: SmartModel = {
-      backend: inner.backend,
-      async decide(state, questions, options) {
-        if (options?.purpose === "channel_self_reply") asks += 1;
-        if (options?.purpose === "channel_self_reply" && failures-- > 0) throw new Error("decision model: 502");
-        return inner.decide(state, questions, options);
-      },
-    };
-    const logs: string[] = [];
-    const channels = hub({ smartModel: () => flaky, selfReplyRetryDelaysMs: [0, 0], log: (line) => logs.push(line) });
-    const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
-    await channels.idle();
-    const cardId = cardIdOf(db, asked)!;
-    await channels.receive("slack", slack.selfReply("D0ZHANG", "看了，没问题"));
-    await channels.idle();
-    expect(getChannelCard(db, cardId)).toMatchObject({ state: "resolved_elsewhere", resolution: { detail: { answered: true, attempts: 2 } } });
-    expect(asks).toBe(2);
-    expect(logs.some((line) => line.includes("failed (attempt 1); retrying"))).toBe(true);
-  });
+  // 工单 #902：没点按钮、直接在来源里回复。用户回了对方最新的话，卡就结束，不问模型（以前模型说「没回答」时卡停在 replying_self）。
+  // 主对话和 thread 两种落点都算：thread 和主对话的对应只看适配器给的 replyTo。
+  describe("the user's own reply in the source", () => {
+    const tsOf = (seq: number) => getEvent(db, seq)!.payload.messageId as string;
+    const openCardOf = (objectKey: string) => listChannelCardsForObject(db, objectKey).find((card) => CHANNEL_CARD_OPEN_STATES.includes(card.state));
 
-  it("treats the reply as not answered only after every retry failed, and logs it", async () => {
-    const model = scriptedSmartModel({ answers: { answers_request: 0.9 }, failPurposes: ["channel_self_reply"] });
-    const logs: string[] = [];
-    const channels = hub({ smartModel: () => model, selfReplyRetryDelaysMs: [0, 0], log: (line) => logs.push(line) });
-    const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
-    await channels.idle();
-    const cardId = cardIdOf(db, asked)!;
-    await channels.receive("slack", slack.selfReply("D0ZHANG", "看了，没问题"));
-    await channels.idle();
-    // 1 次 + 2 次重试。
-    expect(model.count("channel_self_reply")).toBe(3);
-    expect(getChannelCard(db, cardId)).toMatchObject({
-      state: "replying_self", resolution: { action: "replied_in_source", detail: { answered: null, attempts: 3, error: expect.stringContaining("unavailable") } },
+    it("ends the card in the main conversation, also when the reply only acknowledges, without asking a model", async () => {
+      const model = scriptedSmartModel({ answers: { answers_request: 0.05 } });
+      const channels = hub({ smartModel: () => model });
+      const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "接口文档在哪？"))).items[0]!;
+      await channels.idle();
+      const cardId = cardIdOf(db, asked)!;
+      await channels.act(cardId, "snooze", { by: "user via test" });
+      changed = [];
+      const reply = (await channels.receive("slack", slack.selfReply("D0ZHANG", "我看一下"))).items[0]!;
+      await channels.idle();
+      expect(getChannelCard(db, cardId)).toMatchObject({
+        state: "resolved_elsewhere", resolvedAt: clock.toISOString(),
+        resolution: { by: "user", action: "replied_in_source", detail: { seq: reply.seq } },
+      });
+      expect(dispositionOf(asked.seq!)).toBe("resolved_elsewhere");
+      expect(channels.openCards()).toEqual([]);
+      expect(changed.flat()).toContain(cardId);
+      expect(getChannelLane(db, "slack:D0ZHANG:main")!.summary).toContain("用户已经在来源里回答了，卡已结束");
+      expect(model.count("channel_self_reply")).toBe(0);
+      // 稍后到点也不再提醒。
+      clock = new Date(clock.getTime() + 2 * 60 * 60_000);
+      await channels.tick();
+      expect(pushes).toEqual([]);
     });
-    expect(logs.filter((line) => line.includes(`could not judge own reply`) && line.includes("after 3 attempt(s); treating it as not answered"))).toHaveLength(1);
-  });
 
-  it("stops retrying when the other side writes again while it waits", async () => {
-    let calls = 0;
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const inner = scriptedSmartModel({ answers: { answers_request: 0.9 } });
-    const failing: SmartModel = {
-      backend: inner.backend,
-      async decide(state, questions, options) {
-        if (options?.purpose !== "channel_self_reply") return inner.decide(state, questions, options);
-        calls += 1;
-        await gate;
-        throw new Error("decision model: 502");
-      },
-    };
-    const channels = hub({ smartModel: () => failing, selfReplyRetryDelaysMs: [0, 0] });
-    const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
-    await channels.idle();
-    const cardId = cardIdOf(db, asked)!;
-    await channels.receive("slack", slack.selfReply("D0ZHANG", "我看一下"));
-    await channels.receive("slack", slack.dm("U0ZHANG", "还有周报"));
-    release();
-    await channels.idle();
-    expect(calls).toBe(1);
-    expect(getChannelCard(db, cardId)!.state).toBe("open");
+    it("ends the card in a thread when the user replies in the same thread", async () => {
+      const channels = hub();
+      const root = (await channels.receive("slack", slack.dm("U0ZHANG", "发版的事"))).items[0]!;
+      await channels.act(cardIdOf(db, root)!, "dismiss", { by: "user via test" });
+      const thread = tsOf(root.seq!);
+      const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "今晚能发吗？", { thread }))).items[0]!;
+      await channels.idle();
+      expect(asked.objectKey).toBe(`slack:D0ZHANG:${thread}`);
+      const cardId = cardIdOf(db, asked)!;
+      await channels.receive("slack", slack.selfReply("D0ZHANG", "我问一下 QA", { thread }));
+      await channels.idle();
+      expect(getChannelCard(db, cardId)).toMatchObject({ state: "resolved_elsewhere", resolution: { by: "user", action: "replied_in_source" } });
+      expect(dispositionOf(asked.seq!)).toBe("resolved_elsewhere");
+    });
+
+    it("ends the card in the main conversation when the user replies in a thread under its message", async () => {
+      const channels = hub();
+      const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
+      await channels.idle();
+      const cardId = cardIdOf(db, asked)!;
+      const reply = (await channels.receive("slack", slack.selfReply("D0ZHANG", "看了", { thread: tsOf(asked.seq!) }))).items[0]!;
+      expect(reply).toMatchObject({ inserted: true, cardId });
+      await channels.idle();
+      expect(getChannelCard(db, cardId)).toMatchObject({
+        state: "resolved_elsewhere", resolution: { by: "user", action: "replied_in_source", detail: { seq: reply.seq, conversation: reply.objectKey } },
+      });
+      expect(dispositionOf(asked.seq!)).toBe("resolved_elsewhere");
+    });
+
+    it("does not end the card when the user replies in a thread under a message that is not on the card", async () => {
+      const channels = hub();
+      const old = (await channels.receive("slack", slack.dm("U0ZHANG", "上周的问题"))).items[0]!;
+      await channels.act(cardIdOf(db, old)!, "dismiss", { by: "user via test" });
+      const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "新的问题"))).items[0]!;
+      await channels.idle();
+      const cardId = cardIdOf(db, asked)!;
+      expect(cardId).not.toBe(old.cardId);
+      await channels.receive("slack", slack.selfReply("D0ZHANG", "上周那个解决了", { thread: tsOf(old.seq!) }));
+      await channels.idle();
+      expect(getChannelCard(db, cardId)!.state).toBe("open");
+    });
+
+    it("ends the only card in a thread when the user replies in the main conversation, but not when two threads wait", async () => {
+      const channels = hub();
+      const root = (await channels.receive("slack", slack.dm("U0ZHANG", "两件事"))).items[0]!;
+      await channels.act(cardIdOf(db, root)!, "dismiss", { by: "user via test" });
+      const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "第一件：周报", { thread: tsOf(root.seq!) }))).items[0]!;
+      await channels.idle();
+      const cardId = cardIdOf(db, asked)!;
+      await channels.receive("slack", slack.selfReply("D0ZHANG", "周报写好了"));
+      await channels.idle();
+      expect(getChannelCard(db, cardId)).toMatchObject({ state: "resolved_elsewhere", resolution: { detail: { conversation: "slack:D0ZHANG:main" } } });
+
+      const other = (await channels.receive("slack", slack.dm("U0LI", "两件事"))).items[0]!;
+      await channels.act(cardIdOf(db, other)!, "dismiss", { by: "user via test" });
+      const second = (await channels.receive("slack", slack.dm("U0LI", "还有一件"))).items[0]!;
+      await channels.act(cardIdOf(db, second)!, "dismiss", { by: "user via test" });
+      const first = (await channels.receive("slack", slack.dm("U0LI", "第一件", { thread: tsOf(other.seq!) }))).items[0]!;
+      const third = (await channels.receive("slack", slack.dm("U0LI", "第二件", { thread: tsOf(second.seq!) }))).items[0]!;
+      await channels.idle();
+      await channels.receive("slack", slack.selfReply("D0LI", "好"));
+      await channels.idle();
+      // 不知道回的是哪一个 thread：两张卡都照常等你。
+      expect(getChannelCard(db, cardIdOf(db, first)!)!.state).toBe("open");
+      expect(getChannelCard(db, cardIdOf(db, third)!)!.state).toBe("open");
+    });
+
+    it("keeps the card waiting when the other side writes again after the reply", async () => {
+      const channels = hub();
+      const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
+      await channels.idle();
+      const cardId = cardIdOf(db, asked)!;
+      await channels.receive("slack", slack.selfReply("D0ZHANG", "看了"));
+      await channels.idle();
+      expect(getChannelCard(db, cardId)!.state).toBe("resolved_elsewhere");
+      // 对方又来了：新的卡，照常等你。
+      await channels.receive("slack", slack.dm("U0ZHANG", "那周报呢？"));
+      await channels.idle();
+      expect(openCardOf("slack:D0ZHANG:main")).toMatchObject({ state: "open", excerpt: "那周报呢？" });
+
+      // 用户回在 thread 里，对方紧接着在主对话又说了一句（后台还没来得及结束卡）：卡照常等你。
+      const next = (await channels.receive("slack", slack.dm("U0LI", "周报写了吗？"))).items[0]!;
+      await channels.idle();
+      await channels.receive("slack", slack.selfReply("D0LI", "在写", { thread: tsOf(next.seq!) }));
+      await channels.receive("slack", slack.dm("U0LI", "今天要交"));
+      await channels.idle();
+      expect(openCardOf("slack:D0LI:main")).toMatchObject({ state: "open", excerpt: "今天要交" });
+    });
+
+    it("keeps the card when the user's reply is older than the other side's latest message (it arrived late)", async () => {
+      const channels = hub();
+      const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "预算表你看了吗"))).items[0]!;
+      await channels.idle();
+      const cardId = cardIdOf(db, asked)!;
+      // 用户先回了，对方一分钟以后又问了一句；重连以后补拉时用户那句话晚到。
+      const late = slack.selfReply("D0ZHANG", "看了");
+      clock = new Date(clock.getTime() + 60_000);
+      await channels.receive("slack", slack.dm("U0ZHANG", "还有周报"));
+      await channels.receive("slack", late);
+      await channels.idle();
+      expect(getChannelCard(db, cardId)).toMatchObject({ state: "open", excerpt: "还有周报" });
+    });
   });
 
   // 工单 #729：replying_self 原来没有出口。对方 24 小时没有新消息，卡由系统结束（left_to_user），写明是超时。
   describe("replying_self times out", () => {
     const HOUR = 60 * 60_000;
-    const acknowledging = () => scriptedSmartModel({ answers: { answers_request: 0.1 } });
 
+    // 新的卡不再进 replying_self（工单 #902）：照以前的代码留下的样子放一张（模型说「没回答」，卡停在这里）。
     async function replyingSelfCard(channels: ChannelHub) {
       const asked = (await channels.receive("slack", slack.dm("U0ZHANG", "接口文档在哪？"))).items[0]!;
       await channels.idle();
       const cardId = cardIdOf(db, asked)!;
-      await channels.receive("slack", slack.selfReply("D0ZHANG", "我看一下"));
-      await channels.idle();
-      expect(getChannelCard(db, cardId)!.state).toBe("replying_self");
+      db.transaction(() => updateChannelCard(db, cardId, {
+        state: "replying_self", resolution: { by: "user", action: "replied_in_source", at: clock.toISOString(), detail: { answered: false } },
+      }, { at: clock }))();
       return { cardId, seq: asked.seq! };
     }
 
     it("ends the card 24 hours after the last time it entered replying_self, and updates the events, the lane and the UI", async () => {
-      const model = acknowledging();
-      const channels = hub({ smartModel: () => model });
+      const channels = hub();
       const { cardId, seq } = await replyingSelfCard(channels);
       const entered = clock.getTime();
       clock = new Date(entered + 24 * HOUR - 1_000);
@@ -351,8 +426,7 @@ describe("actions on a card", () => {
     });
 
     it("does not end the card when the other side writes before the timeout; the card asks for you again", async () => {
-      const model = acknowledging();
-      const channels = hub({ smartModel: () => model });
+      const channels = hub();
       const { cardId } = await replyingSelfCard(channels);
       const entered = clock.getTime();
       clock = new Date(entered + 12 * HOUR);
@@ -366,25 +440,8 @@ describe("actions on a card", () => {
       expect(channels.openCards().map((card) => card.id)).toEqual([cardId]);
     });
 
-    it("counts from the last time the card entered replying_self", async () => {
-      const model = acknowledging();
-      const channels = hub({ smartModel: () => model });
-      const { cardId } = await replyingSelfCard(channels);
-      const entered = clock.getTime();
-      clock = new Date(entered + 20 * HOUR);
-      await channels.receive("slack", slack.selfReply("D0ZHANG", "还在找"));
-      await channels.idle();
-      clock = new Date(entered + 25 * HOUR);
-      await channels.tick();
-      expect(getChannelCard(db, cardId)!.state).toBe("replying_self");
-      clock = new Date(entered + 44 * HOUR);
-      await channels.tick();
-      expect(getChannelCard(db, cardId)!.state).toBe("left_to_user");
-    });
-
     it("restarts the clock on a newer message from the other side that the card did not take in", async () => {
-      const model = acknowledging();
-      const channels = hub({ smartModel: () => model });
+      const channels = hub();
       const { cardId, seq } = await replyingSelfCard(channels);
       const card = getChannelCard(db, cardId)!;
       const original = getEvent(db, seq)!;
@@ -404,8 +461,7 @@ describe("actions on a card", () => {
     });
 
     it("uses the configured timeout", async () => {
-      const model = acknowledging();
-      const channels = hub({ smartModel: () => model, replyingSelfTimeoutMs: 2 * HOUR });
+      const channels = hub({ replyingSelfTimeoutMs: 2 * HOUR });
       const { cardId } = await replyingSelfCard(channels);
       clock = new Date(clock.getTime() + 2 * HOUR);
       await channels.tick();
@@ -871,7 +927,7 @@ describe("deciding whether you need to reply before a card opens", () => {
     expect(model.count("channel_urgency")).toBe(0);
   });
 
-  it("judges the user's own reply that came before the card opened", async () => {
+  it("ends the card that opened after the user already replied", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const inner = scriptedSmartModel({ answers: { answers_request: 0.9 } });

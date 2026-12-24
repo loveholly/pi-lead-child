@@ -1,7 +1,7 @@
 // 回归：用户本人在同一个对话里亲手回过以后，助手又自动回复了一条，内容和用户说的重复。
-// 以前只有 SmartModel 判断「回答了」时卡才结束；判断失败（例如决策模型返回 403）、判断为「只是收到」，或者判断时对方又说了
-// 一句（「好的」），卡都还开着，排着的自动回复照常发出去。现在发之前只看事件日志里的事实：这条自动回复排上以后用户亲手说过话，
-// 就不发，结果只放到卡上。SmartModel 只决定卡是「别处已处理」还是留着。
+// 以前只有 SmartModel 判断「回答了」时卡才结束；判断失败、判断为「只是收到」，或者对方又说了一句（「好的」），卡都还开着，
+// 排着的自动回复照常发出去。现在发之前只看事件日志里的事实：这条自动回复排上以后用户亲手说过话，就不发，结果只放到卡上。
+// 卡结束不结束也只看事实（工单 #902）：用户回了对方最新的话，卡就结束；对方后来又说了话，卡照常等你。
 // 真的 SQLite、真的 Slack 来源插件、假的 Slack、假的 SmartModel、假的派单器。
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -29,34 +29,13 @@ afterEach(async () => {
   db.close();
 });
 
-// 用户自己那句话的判断：问不成（决策模型 403）、只是收到、已回答。
-type Judge = "fails" | "acknowledges" | "answers";
-const JUDGES: Judge[] = ["fails", "acknowledges", "answers"];
-
 const messageOf = (state: string) => state.split("\n\n")[0] ?? "";
 
-// 判断用户那句话的那一问先拦住，release 以后才回答：模拟判断还没回来时对方又说了一句。
-function gatedModel(judge: Judge): { model: SmartModel; release: () => void } {
-  const scripted = scriptedSmartModel({
-    answers: {
-      ask_kind: (state) => (messageOf(state).includes("review") ? "code_review" : "other"), handling_verb: "reviewing",
-      target_repo: "acme/orders", answers_request: judge === "answers" ? 0.95 : 0.1,
-    },
-    failPurposes: judge === "fails" ? ["channel_self_reply"] : [],
-  });
-  let release = () => {};
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  return {
-    release: () => release(),
-    model: {
-      backend: scripted.backend,
-      async decide(state, questions, options) {
-        if (options?.purpose === "channel_self_reply") await gate;
-        return scripted.decide(state, questions, options);
-      },
-    },
-  };
-}
+const smartModel = (): SmartModel => scriptedSmartModel({
+  answers: {
+    ask_kind: (state) => (messageOf(state).includes("review") ? "code_review" : "other"), handling_verb: "reviewing", target_repo: "acme/orders",
+  },
+});
 
 function hub(smart: SmartModel): ChannelHub {
   const instance = new ChannelHub({
@@ -69,8 +48,6 @@ function hub(smart: SmartModel): ChannelHub {
     lookupCandidates: () => [{ repo: "acme/orders", root: "/work/orders", github: { owner: "acme", repo: "orders" } }],
     lead: { dispatcher, available: () => true },
     audit: { rate: 0 },
-    // 判断失败时的重试（工单 #729）不等真的时间。
-    selfReplyRetryDelaysMs: [0, 0],
   });
   dispatcher.hub = instance;
   hubs.push(instance);
@@ -108,45 +85,37 @@ const leadReplies = (channels: ChannelHub, cardId: number, text: string, event: 
 
 describe("an agent task that finishes after the user replied by hand", () => {
   // 截图里的样子：对方问，派了活；用户亲手回了；对方说「好的」；结果交回 Fairy，Fairy 在新的一轮里又代用户回了一遍。
-  it.each(JUDGES)("is not sent, and neither is Fairy's reply to the same message (the judgement %s)", async (judge) => {
-    const smart = gatedModel(judge);
-    const channels = hub(smart.model);
+  it("is not sent, and neither is Fairy's reply to the same message", async () => {
+    const channels = hub(smartModel());
     const { item, finish } = await dispatchReview(channels);
     const asked = eventOf(item.cardId);
     later(60_000);
     await channels.receive("slack", slack.selfReply("D0ETHAN", "可以的，按这个来就好"));
-    if (judge === "answers") {
-      // 判断还没回来，对方又说了一句：用户那句话回答的是旧的内容，判断不动卡，卡还开着。
-      later(10_000);
-      await channels.receive("slack", slack.dm("U0ETHAN", "好的"));
-    }
-    smart.release();
     await channels.idle();
-    expect(getChannelCard(db, item.cardId)!.state).toBe(judge === "answers" ? "open" : "replying_self");
+    // 用户回了对方最新的话：卡结束（工单 #902）。
+    expect(getChannelCard(db, item.cardId)!.state).toBe("resolved_elsewhere");
 
     await finish();
     await channels.idle();
     expect(autoReplies()).toEqual([]);
-    // 结果放在卡上，交回 Fairy。「正在处理」那一条已经不是真的了：删掉。
-    expect(getChannelCard(db, item.cardId)).toMatchObject({ draft: { text: "已在 PR 留了 1 条评论。" }, sent: null });
+    // 卡已经结束：结果只记下来，不代你回。「正在处理」那一条已经不是真的了：删掉。
+    expect(getChannelCard(db, item.cardId)).toMatchObject({ state: "resolved_elsewhere", sent: null });
     const [back] = listEvents(db, { kind: "channel.task.finished" });
-    expect(back).toMatchObject({ payload: { handedBack: true, messageEvent: asked } });
+    expect(back).toMatchObject({ payload: { cardId: item.cardId, decision: "ask_user", summary: expect.stringContaining("卡已经结束") } });
     expect(slack.sent("D0ETHAN").filter((message) => message.text.includes("is reviewing"))).toEqual([]);
 
-    // Fairy 在新的一轮里（用户说话以后才开始）回复派活的那条消息：不发，放到卡上。
+    // Fairy 在新的一轮里（用户说话以后才开始）回复派活的那条消息：卡已经结束，没有卡可以放，不发，告诉 Fairy 为什么。
     later(60_000);
-    const reply = await leadReplies(channels, item.cardId, "可以，这个名字能用。", asked, clock.getTime() + 1);
-    expect(reply).toMatchObject({ outcome: "drafted", card: { id: item.cardId, note: expect.stringContaining("亲手回过") } });
+    await expect(leadReplies(channels, item.cardId, "可以，这个名字能用。", asked, clock.getTime() + 1))
+      .rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("亲手回过") });
     await channels.idle();
     expect(autoReplies()).toEqual([]);
-    expect(getChannelCard(db, item.cardId)).toMatchObject({ draft: { drafter: "lead", text: "可以，这个名字能用。" }, sent: null });
-    expect(getChannelCard(db, item.cardId)!.state).not.toBe("auto_replied");
+    expect(getChannelCard(db, item.cardId)!.state).toBe("resolved_elsewhere");
     expect(listEvents(db, { kind: "channel.reply.auto_sent" })).toEqual([]);
   });
 
   it("is sent for you as before when the user did not reply", async () => {
-    const smart = gatedModel("fails");
-    const channels = hub(smart.model);
+    const channels = hub(smartModel());
     const { item, finish } = await dispatchReview(channels);
     await finish();
     await channels.idle();
@@ -156,10 +125,8 @@ describe("an agent task that finishes after the user replied by hand", () => {
 });
 
 describe("Fairy's own reply to a message the user then answered by hand", () => {
-  it.each(JUDGES)("is not sent (the judgement %s)", async (judge) => {
-    const smart = gatedModel(judge);
-    smart.release();
-    const channels = hub(smart.model);
+  it("is not sent", async () => {
+    const channels = hub(smartModel());
     const item = await receive(channels, slack.dm("U0ETHAN", "周五的评审你能来吗？"));
     // Fairy 这一轮开始，用户在这以后亲手回了。
     const turnStartedAt = clock.getTime() + 1;
@@ -167,22 +134,15 @@ describe("Fairy's own reply to a message the user then answered by hand", () => 
     await channels.receive("slack", slack.selfReply("D0ETHAN", "可以，我三点以后都行"));
     await channels.idle();
     const reply = leadReplies(channels, item.cardId, "周五下午可以，三点以后都行。", eventOf(item.cardId), turnStartedAt);
-    if (judge === "answers") {
-      // 卡已经「别处已处理」：没有卡可以放，回复不发，告诉 Fairy 为什么、下一步做什么。
-      await expect(reply).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("亲手回过") });
-      expect(getChannelCard(db, item.cardId)!.state).toBe("resolved_elsewhere");
-    } else {
-      await expect(reply).resolves.toMatchObject({ outcome: "drafted", card: { id: item.cardId, state: "replying_self" } });
-      expect(getChannelCard(db, item.cardId)).toMatchObject({ draft: { drafter: "lead", text: "周五下午可以，三点以后都行。" }, sent: null });
-    }
+    // 用户回了对方最新的话，卡已经「别处已处理」：没有卡可以放，回复不发，告诉 Fairy 为什么、下一步做什么。
+    await expect(reply).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("亲手回过") });
+    expect(getChannelCard(db, item.cardId)!.state).toBe("resolved_elsewhere");
     await channels.idle();
     expect(autoReplies()).toEqual([]);
   });
 
   it("goes out as before when the user did not reply, and for a new message after the user's reply", async () => {
-    const smart = gatedModel("acknowledges");
-    smart.release();
-    const channels = hub(smart.model);
+    const channels = hub(smartModel());
     const first = await receive(channels, slack.dm("U0ETHAN", "周五的评审你能来吗？"));
     await expect(leadReplies(channels, first.cardId, "周五下午可以。", eventOf(first.cardId), clock.getTime() + 1))
       .resolves.toMatchObject({ outcome: "auto_sent", card: { state: "auto_replied" } });
@@ -191,10 +151,11 @@ describe("Fairy's own reply to a message the user then answered by hand", () => 
     later(60_000);
     await channels.receive("slack", slack.selfReply("D0ETHAN", "我看一下"));
     await channels.idle();
-    // 对方在用户说话以后又问了一个新问题：Fairy 回复的是这条新消息，照常发。
+    // 用户回了对方最新的话，第二张卡结束。对方在用户说话以后又问了一个新问题：新的卡，Fairy 回复的是这条新消息，照常发。
+    expect(getChannelCard(db, second.cardId)!.state).toBe("resolved_elsewhere");
     later(60_000);
     const third = await receive(channels, slack.dm("U0ETHAN", "周日也行吗？"));
-    expect(third.cardId).toBe(second.cardId);
+    expect(third.cardId).not.toBe(second.cardId);
     await expect(leadReplies(channels, third.cardId, "周日可以。", eventOf(third.cardId), clock.getTime() + 1))
       .resolves.toMatchObject({ outcome: "auto_sent" });
     expect(autoReplies()).toHaveLength(2);
@@ -202,10 +163,8 @@ describe("Fairy's own reply to a message the user then answered by hand", () => 
 });
 
 describe("an auto-reply waiting to be sent again", () => {
-  it.each(JUDGES)("is dropped once the user replied by hand (the judgement %s)", async (judge) => {
-    const smart = gatedModel(judge);
-    smart.release();
-    const channels = hub(smart.model);
+  it("is dropped once the user replied by hand", async () => {
+    const channels = hub(smartModel());
     const item = await receive(channels, slack.dm("U0ETHAN", "周五的评审你能来吗？"));
     slack.failNext("chat.postMessage", "ECONNRESET");
     const first = await leadReplies(channels, item.cardId, "周五下午可以。", eventOf(item.cardId), clock.getTime() + 1);
@@ -218,7 +177,7 @@ describe("an auto-reply waiting to be sent again", () => {
     await channels.tick();
     await channels.idle();
     expect(autoReplies()).toEqual([]);
-    // 已回答时卡「别处已处理」，本来就不再发；另外两种卡还开着，排着的那条撤掉，草稿留在卡上。
-    if (judge !== "answers") expect(getChannelCard(db, item.cardId)).toMatchObject({ sent: null, draft: { text: "周五下午可以。" } });
+    // 用户回了对方最新的话，卡「别处已处理」，排着的那条不再发。
+    expect(getChannelCard(db, item.cardId)!.state).toBe("resolved_elsewhere");
   });
 });
