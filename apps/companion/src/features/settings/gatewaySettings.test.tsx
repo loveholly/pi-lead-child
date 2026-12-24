@@ -24,7 +24,7 @@ afterEach(()=>{cleanup();vi.unstubAllGlobals();state.connection='connected';stat
 it('identifies the local Gateway and shows its actual connection state',async()=>{
   vi.stubGlobal('bytezardLead',{});
   renderUI(<HostsRoute/>);
-  expect(screen.getByText('Gateway on this Mac')).toBeTruthy();
+  expect(screen.getByText('Gateway on this computer')).toBeTruthy();
   expect(screen.getByText('Connected')).toBeTruthy();
   expect(screen.getByText('Check Gateway migration')).toBeTruthy();
   cleanup();
@@ -85,5 +85,5 @@ it('labels an SSH-connected Gateway as remote even in the original desktop profi
   renderUI(<HostsRoute/>);
   expect(await screen.findByText('Remote Gateway')).toBeTruthy();
   expect(screen.getByText('build-box')).toBeTruthy();
-  expect(screen.queryByText('Gateway on this Mac')).toBeNull();
+  expect(screen.queryByText('Gateway on this computer')).toBeNull();
 });

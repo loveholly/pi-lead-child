@@ -14,7 +14,7 @@ it('shows both catalogs and changes only the Mac worker after Apply',async()=>{
   fireEvent.click(await screen.findByText('Remote Gateway'));
   fireEvent.click(screen.getByText('cloud/test'));
   expect(selectModel).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('Apply to this Mac'));
-  expect(await screen.findByText('Saved for the next task on this Mac.')).toBeTruthy();
+  fireEvent.click(screen.getByText('Apply to this computer'));
+  expect(await screen.findByText('Saved for the next task on this computer.')).toBeTruthy();
   expect(selectModel).toHaveBeenCalledWith('gateway','cloud/test');
 });

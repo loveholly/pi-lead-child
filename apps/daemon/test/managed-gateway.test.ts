@@ -48,3 +48,23 @@ it("serializes preparation and activation for a source and releases the lock on 
   })).rejects.toThrow("interrupted");
   await expect(exclusiveMigration(source,async()=>true)).resolves.toBe(true);
 });
+
+it("discovers local loopback models without forwarding secrets or following redirects",async()=>{
+  const {desktopRoutes}=await import("../src/managed-gateway.js");
+  const provider={baseUrl:"http://127.0.0.1:31000/v1",discover:true};
+  const calls:string[]=[];
+  const routes=await desktopRoutes({models:["home/first"],providers:{
+    home:provider,cloud:{...provider,baseUrl:"https://example.com/v1"},
+    secret:{...provider,apiKey:{fromEnv:"TEST_PROVIDER_KEY"}},
+    custom:{...provider,headers:{"x-secret":"example"}},
+    credentials:{...provider,baseUrl:"http://user@example.com/v1"},
+  }},async(input,options)=>{
+    calls.push(String(input));
+    expect(options?.redirect).toBe("error");
+    expect(new Headers(options?.headers).has("authorization")).toBe(false);
+    return Response.json({data:[{id:"first"},{id:"group/second"}]});
+  });
+  expect(calls).toEqual([provider.baseUrl+"/models"]);
+  expect(Object.keys(routes)).toEqual(["home/first","home/group/second"]);
+  expect(Object.keys(await desktopRoutes({models:["home/first"],providers:{home:provider}},async()=>{throw new Error("offline");}))).toEqual(["home/first"]);
+});

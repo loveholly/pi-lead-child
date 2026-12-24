@@ -7,11 +7,28 @@ import { distDir } from "@pi-lead-child/core";
 import { runSshHelper, nodeToolchain } from "@pi-lead-child/engine";
 import { validWorkerId } from "@pi-lead-child/protocol";
 import { claimInstanceLock, supervisorRequest } from "@pi-lead-child/supervisor";
-import { loadLeadModelConfig, selectedLeadModelSpec } from "@pi-lead-child/lead";
+import { discoverOpenAICompatibleModels, type LeadModelConfig, loadLeadModelConfig, selectedLeadModelSpec } from "@pi-lead-child/lead";
 import { remote, transferGateway } from "./gateway-transfer.js";
 
 const hash=(text:string)=>createHash("sha256").update(text).digest("hex");
 const slotPattern=/^[0-9a-f]{24}$/;
+// Discover only opted-in, credential-free loopback routes in the retired local
+// profile. URLs stay in the desktop main process, never in the remote catalog.
+export async function desktopRoutes(local:LeadModelConfig,fetchImpl:typeof fetch=fetch) {
+  const providers=await Promise.all(Object.entries(local.providers).map(async ([name,p])=>{
+    if(!URL.canParse(p.baseUrl)||p.apiKey||Object.keys(p.headers??{}).length)return [];
+    const u=new URL(p.baseUrl);
+    if(!["http:","https:"].includes(u.protocol)||!["127.0.0.1","localhost","[::1]"].includes(u.hostname)
+      ||u.username||u.password||u.search||u.hash)return [];
+    const found=p.discover===true ? await discoverOpenAICompatibleModels(p.baseUrl,undefined,
+      (input,options)=>fetchImpl(input,{...options,redirect:"error",signal:AbortSignal.timeout(3000)})).catch(()=>[]) : [];
+    const ids=[...local.models.filter(id=>id.startsWith(name+"/")),...(p.models??[]).map(m=>name+"/"+m.id),
+      ...found.map(id=>name+"/"+id)];
+    return ids.map(id=>[id,{baseUrl:p.baseUrl,api:p.api??"openai-completions"}] as const);
+  }));
+  return Object.fromEntries(providers.flat());
+}
+
 export function inspectSource(source:string) {
   const db=new Database(join(source,"plc.db"),{readonly:true});
   try {

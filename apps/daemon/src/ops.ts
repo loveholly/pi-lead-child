@@ -37,7 +37,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, statfsSync } from "node:fs";
 import { connect } from "node:net";
 import { enrollWorker, openDb as openGatewayDb } from "@pi-lead-child/store";
-import { prepareManaged, migrateManaged, resumeManaged } from "./managed-gateway.js";
+import { desktopRoutes, prepareManaged, migrateManaged, resumeManaged } from "./managed-gateway.js";
 import { receiveGateway, transferGateway } from "./gateway-transfer.js";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -874,16 +874,7 @@ try {
     case "gateway-worker-models": {
       const found=await runtimeAdapter(LOCAL_RUNTIME_ID).discoverModels?.({cwd:PROJECT_ROOT,timeoutMs:8000}).catch(()=>undefined);
       const local=loadLeadModelConfig(dataDir());
-      const routes:Record<string,{baseUrl:string;api:string}>={};
-      // Only credential-free loopback providers can be used directly from the retired profile.
-      for(const [name,p] of Object.entries(local.providers)){
-        if(!URL.canParse(p.baseUrl)||p.apiKey||Object.keys(p.headers??{}).length)continue;
-        const u=new URL(p.baseUrl);
-        if(!["http:","https:"].includes(u.protocol)||!["127.0.0.1","localhost","[::1]"].includes(u.hostname)
-          ||u.username||u.password||u.search||u.hash)continue;
-        const ids=[...(p.models??[]).map(m=>name+"/"+m.id),...local.models.filter(id=>id.startsWith(name+"/"))];
-        for(const id of ids)routes[id]={baseUrl:p.baseUrl,api:p.api??"openai-completions"};
-      }
+      const routes=await desktopRoutes(local);
       const models=[...new Set([...Object.keys(routes),...(found?.ok?found.models.map(m=>m.id):[])])];
       const preferred=local.models.find(id=>routes[id])??(found?.ok?found.cliDefaultModel:null);
       console.log(JSON.stringify({models,preferred,routes}));
