@@ -390,7 +390,7 @@ describe("spec acceptance: replaying 10-26 (unified-message-events 11)", () => {
         return { say: "NO_REPLY" };
       },
     });
-    await received(slack.dm("U0KENT", "在吗？"));
+    const hello = await received(slack.dm("U0KENT", "在吗？"));
     await daemon!.channels!.receive("slack", slack.selfReply("D0KENT", "ep-gateway 这个仓库是谁在维护？对外的吗？"));
     await daemon!.channels!.idle();
     const kent = await received(slack.dm("U0KENT", "不是对外的，是 内部服务"));
@@ -405,7 +405,11 @@ describe("spec acceptance: replaying 10-26 (unified-message-events 11)", () => {
     // Lead 处理以前卡上没有占位草稿（D8：起草器删掉）。
     expect(draftBefore).toBeNull();
     // Lead 在用户的对话里转告，记成已告诉用户；不派子 agent，不在 Slack 发「正在处理」，也不在 Slack 回别的。
-    expect(decisionsOf(kent.cardId).map((decision) => [decision.decision, decision.by])).toEqual([["superseded", "system"], ["told", "lead"]]);
+    // 用户在「在吗？」以后自己在这个对话里说了话：那张卡结束（工单 #902），它的请求关掉。Kent 的回答开一张新卡。
+    expect(getChannelCard(db, hello.cardId)!.state).toBe("resolved_elsewhere");
+    expect(decisionsOf(hello.cardId).map((decision) => [decision.decision, decision.by])).toContainEqual(["closed", "system"]);
+    expect(kent.cardId).not.toBe(hello.cardId);
+    expect(decisionsOf(kent.cardId).map((decision) => [decision.decision, decision.by])).toEqual([["told", "lead"]]);
     expect(listEvents(db, { kind: "channel.task.finished" })).toEqual([]);
     expect(handlingNotices(kent.cardId)).toEqual([]);
     expect(slack.sent("D0KENT")).toEqual([]);
