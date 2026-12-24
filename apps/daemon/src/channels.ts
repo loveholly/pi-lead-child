@@ -50,8 +50,8 @@ export type ChannelDaemonOptions = false | {
 } & Pick<
   ChannelHubOptions,
   | "classifyTimeoutMs" | "snoozeMs" | "outboundRetryBaseMs" | "outboundMaxAttempts" | "urgencyTimeoutMs" | "intakeTimeoutMs"
-  | "replyCheckTimeoutMs" | "selfReplyTimeoutMs" | "pullRequestOf" | "audit" | "labelSettleMs"
-  | "selfReplyRetryDelaysMs" | "replyingSelfTimeoutMs" | "unnoticedRemind"
+  | "replyCheckTimeoutMs" | "pullRequestOf" | "audit" | "labelSettleMs"
+  | "replyingSelfTimeoutMs" | "unnoticedRemind"
 >;
 
 /** config.json 的 channels 段。没有、读不了（日志里说一句）时是 undefined：来源按缺省接上。 */

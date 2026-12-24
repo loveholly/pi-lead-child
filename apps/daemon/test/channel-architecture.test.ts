@@ -74,7 +74,7 @@ describe("the channel kernel does not name a source (spec D14)", () => {
       // 请求 A、请求 B、信心模型和回复决定（落地计划 A4–A6）。
       "packages/engine/src/channels/intake.ts", "packages/engine/src/channels/reply-check.ts", "packages/engine/src/channels/reply-gate.ts",
       "packages/engine/src/channels/confidence-model.ts", "packages/engine/src/channels/reply-decision.ts",
-      "packages/engine/src/channels/disclosure.ts", "packages/engine/src/channels/self-reply.ts",
+      "packages/engine/src/channels/disclosure.ts",
       "packages/engine/src/channels/lookup-dto.ts",
       // 外部通道共用的入站层（统一消息事件 spec D2，工单 03）和上下文包（spec D5，工单 04）。
       "packages/engine/src/channels/inbound.ts", "packages/engine/src/channels/context-pack.ts",
