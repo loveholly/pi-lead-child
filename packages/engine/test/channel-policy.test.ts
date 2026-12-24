@@ -141,9 +141,10 @@ describe("the channel_policy actions", () => {
     expect(channelPolicy(db, "slack")!.params).toMatchObject({ autoReply: false, confidence: { tiers: [0.6, 0.75, 0.9, 0.9] } });
   });
 
-  it("Lead cannot use update: it gets a refusal that says where you click", async () => {
+  // 工单 #890：放宽是放权操作。不是用户本人正在说话的一轮时 Lead 不能用 update，拒绝里写明去哪里点。
+  it("Lead cannot use update outside the user's own live turn: it gets a refusal that says where you click", async () => {
     await expect(runUiAction(db, { target, action: "update", input: CHANNEL_POLICY_DEFAULTS, reason: "测试", caller: lead }))
-      .rejects.toMatchObject({ code: "user_direct", refusal: { where: "设置 → 消息通道 → 自动代你处理" } });
+      .rejects.toMatchObject({ code: "needs_user_turn", refusal: { where: "设置 → 消息通道 → 自动代你处理" } });
   });
 
   it("Lead can tighten (turn it off), and is refused as soon as one item loosens", async () => {

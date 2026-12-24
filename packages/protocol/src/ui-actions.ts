@@ -62,7 +62,10 @@ const Nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null
 //   user_only     只属于你。Lead 只在你本人当前这一轮（已认证、凭证有效）里代你做，账本记 actor=lead、onBehalfOf=user。
 //   lead_allowed  Lead 可以按自己的判断做，账本记 actor=lead。
 //   delegated     托管或长期授权范围内 Lead 自己做；不在范围内时同 user_only。
-//   user_direct   授予 Lead 权力或带密钥的操作。Lead 能调用，但总是拿到结构化的拒绝，拒绝里写明你去哪里点。
+//   user_direct   带密钥或凭据的操作、批准 Lead 自己的提议、设备配对和作废这类。Lead 能调用，但总是拿到结构化的拒绝，
+//                 拒绝里写明你去哪里点。
+// 授予 Lead 权力、放宽规则的操作（engine 定义里的 grantsPower，工单 #890）不是 user_direct：它们是 user_only，
+// 只有你本人正在说话的那一轮、你明确要求时 Lead 才能代你做（定时器、外部消息叫醒的一轮都不行），账本记成代你做。
 // 对外（external）和不可逆（irreversible）的操作另有一条：每次都要你在这一轮明确要求，托管也不能代替。
 export const ACTION_PERMISSIONS = ["user_only", "lead_allowed", "delegated", "user_direct"] as const;
 export type ActionPermission = typeof ACTION_PERMISSIONS[number];
@@ -134,6 +137,8 @@ export const ActionPermissionSchema = Type.Union([
 //   topic  One topic: rename, close (with a conclusion for the main conversation), reopen, set its model. The id is the topic id.
 //   review_attempt  一次已经结束的核查（工单 #503，review-evidence.ts）：把那次核查工作区里的截图补挂成核查证据。
 //     编号是核查员的执行记录编号（attemptId）。
+//   standing_order_change  Lead 在你这一轮里代你放宽的一次常设指令修改（交接说明、自动代你处理，工单 #890）：撤销它
+//     （回到上一版）。编号是 <指令编号>@v<版本>，例如 channel.handbook@v3。
 //   budget_raise  One token budget raise that Lead made on its own (ticket #562, ticket-budget.ts): undo it.
 //     The id is the ledger row of the raise (the activityId of ticket_budget.changed).
 //   standing_approvals  常设规则的清单（工单 #621、#634，standing-approvals.ts）：从一张确认卡建一条规则。编号只有 lead。
@@ -149,6 +154,7 @@ export const UI_ACTION_TARGET_TYPES = [
   "topics", "topic",
   "review_attempt",
   "budget_raise",
+  "standing_order_change",
   "standing_approvals", "standing_approval",
   "telemetry_settings", "telemetry",
 ] as const;
@@ -577,6 +583,10 @@ export const UI_ACTION_INPUT_SCHEMAS = {
     // Put the token budget back to the value before Lead's raise. Refused when the budget changed again after the raise.
     undo: Empty,
   },
+  standing_order_change: {
+    // 回到这次修改以前的那一版。这条指令之后又改过时做不了。
+    undo: Empty,
+  },
   standing_approvals: {
     // 从一张确认卡建一条常设规则：以后同一类操作不发卡，直接做。规则的内容从卡上存下的操作算出来。只有你本人能做。
     create: CreateStandingApprovalRequestSchema,
@@ -666,6 +676,9 @@ export const UiActionPerformedPayloadSchema = Type.Object({
   bindingId: Nullable(Type.Integer()),
   // 这个操作自己的记录，例如执行器停用前后的状态。
   detail: Type.Record(Type.String(), Type.Unknown()),
+  // 只对 Lead 在你这一轮里代你做的放权操作（工单 #890）：这条事件是 digest 级，进「Lead 动态」，summary 是卡上那一句
+  // （做了什么、怎么撤销）。
+  summary: Type.Optional(Type.String()),
 });
 export type UiActionPerformedPayload = Static<typeof UiActionPerformedPayloadSchema>;
 

@@ -465,6 +465,8 @@ export function recordDelegationPreflight(
     actor: "user" | "lead";
     channel: DelegationVia | "lead_tool";
     accepted: boolean;
+    // Lead 在用户本人这一轮里代他授权托管时（工单 #890）：代谁、凭哪一轮，和别的代做的活动一样。
+    behalf?: { onBehalfOf?: "user"; sourceTurnId?: string };
   },
 ): number {
   return addActivity(db, {
@@ -476,6 +478,7 @@ export function recordDelegationPreflight(
       policyId: input.policyId ?? null,
       channel: input.channel,
       preflight: input.preflight,
+      ...input.behalf,
     },
   });
 }

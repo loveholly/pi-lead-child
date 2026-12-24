@@ -1,5 +1,7 @@
 // Lead 凭什么做一个操作（工单和别的目标共用，仓库 AGENTS.md「UI Actions」）：
-//   1. 授予 Lead 权力或带密钥的操作（user_direct）：Lead 永远不能代做。工具总是返回结构化的拒绝，写明用户去哪里点。
+//   1. 带密钥或凭据的操作、批准 Lead 自己的提议这类（user_direct）：Lead 永远不能代做。工具总是返回结构化的拒绝，写明用户去哪里点。
+//   1b. 授予 Lead 权力、放宽规则的操作（grantsPower，工单 #890，用户 2026-12-24）：只有用户本人正在说话的一轮、用户明确要求时
+//      Lead 才能代他做（user_turn），账本记成代用户做。用户设的跟进到点的一轮、外部消息叫醒的一轮、Lead 自己判断时都不行。
 //   2. Lead 自己能做的（lead_allowed）：照做，账本写 actor=lead。
 //   3. 托管范围内的操作（delegated）：Lead 按托管授权自己做。
 //   4. 只属于用户的（user_only）、对外的（external）、不可逆的（irreversible）、托管范围外的：Lead 在哪一轮都能做
@@ -34,6 +36,8 @@ export interface AuthorityFacts {
   userTurnOnly?: boolean;
   // 只对 userTurnOnly：按目标算出的原因，代替缺省的说法。
   userTurnOnlyWhy?: string | null;
+  // 授予 Lead 权力、放宽规则的操作（见文件头第 1b 条）。
+  grantsPower?: boolean;
   // 改规则的操作，和这一轮带不带外部内容（见文件头第 6 条）。
   changesRules?: boolean;
   turnHasExternalContent?: boolean;
@@ -50,6 +54,7 @@ export function leadAuthorityFor(facts: AuthorityFacts): { mode: LeadAuthorityMo
   if (facts.changesRules && facts.turnHasExternalContent) {
     return { mode: "external_turn", why: "这是改规则的操作，这一轮带着外部内容，外部的话不能改系统的规则", forUser: false };
   }
+  if (facts.grantsPower) return { mode: "user_turn", why: GRANTS_POWER_WHY, forUser: true };
   if (!facts.external && !facts.irreversible) {
     if (facts.permission === "lead_allowed") return { mode: "own", why: null, forUser: false };
     if (facts.permission === "delegated" && facts.delegatedInScope) return { mode: "delegated", why: null, forUser: false };
@@ -69,6 +74,23 @@ export function leadAuthorityFor(facts: AuthorityFacts): { mode: LeadAuthorityMo
 
 // 用户设的跟进到点、只为它开的一轮（store 的 activePairedUserTurn 对 timer:<编号> 返回的 origin_kind）。
 const TIMER_TURN_ORIGIN = "paired:timer";
+
+// 放权操作（第 1b 条）为什么要用户本人这一轮。
+export const GRANTS_POWER_WHY = "这个操作授予你权力或者放宽规则，只有用户本人正在说话的这一轮、他明确要求时你才能代他做；"
+  + "用户设的跟进到点的一轮、外部消息叫醒的一轮都不行";
+
+/**
+ * 放权操作（第 1b 条）这一轮为什么不能凭（不带句号）。能凭时为 null：用户本人正在说话的配对轮次，凭证有这个 scope。
+ * 用户设的跟进到点的一轮（timer:<编号>）凭证有效，但用户不在场，不算。
+ */
+export function liveUserTurnBlocker(db: Db, turnId: string | null, scope: Scope): string | null {
+  try {
+    const turn = activePairedUserTurn(db, turnId, "action", scope);
+    return turn.origin_kind === TIMER_TURN_ORIGIN ? "这一轮是用户设的跟进到点叫醒的，用户不在场" : null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
 
 /**
  * 这一轮是不是用户本人正在说话的那一轮（第 6 条的例外）：用户的实时消息建的、还在进行、凭证有效而且有这个 scope 的配对轮次

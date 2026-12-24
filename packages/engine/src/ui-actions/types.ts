@@ -526,6 +526,14 @@ export interface UiActionDefinition<T = any, I = any> {
   // 按目标算时返回一句话（不带句号），写给 Lead 看：为什么这一次要用户本人；返回 null 表示这次不受限。例如外部消息派的执行
   // 要的审批（工单 #246 第 6 节）。这时用户本人正在说话的一轮读过外部内容也不例外（拒绝，带确认卡）。
   userTurnOnly?: boolean | ((target: T, env: UiActionEnv) => string | null);
+  // 授予 Lead 权力、放宽规则的操作（工单 #890，用户 2026-12-24：「设置页里我能操作的，Lead 都要能操作；我在自己这一轮明确说了就是授权」）：
+  // 例如放宽交接说明、打开「代你往来源里写」。要和 permission: "user_only" 一起写。Lead 只在用户本人正在说话的一轮
+  // （authority.ts 的 isLiveUserTurn）、用户明确要求时代他做，账本记成代用户做；用户设的跟进到点的一轮、外部消息叫醒的一轮、
+  // Lead 自己判断时都不行，被拒时只拒绝、不发确认卡。带密钥的操作不用它，照旧 user_direct。
+  grantsPower?: boolean;
+  // 只对 grantsPower：Lead 代用户做成以后，「Lead 动态」里那张卡上的一句话（做了什么、怎么撤销）：ui_action.performed 升成
+  // digest 级。不给时不出卡（例如交接说明：常设指令自己的 standing_order.changed 卡带撤销按钮）。
+  onBehalfSummary?(run: UiActionRun<T, I>, result: unknown): string | null;
   // 改规则的操作（external-content.ts）：授权表、投递规则（常设指令）、连接配置、设置页的选项。外部的一轮里 Lead 做不了。
   // 每个操作都要写明。新加的操作属于这几类时写 true。
   changesRules: boolean;

@@ -1,5 +1,6 @@
 // 交接说明的操作（操作层的 channel_handbook，issue 06/07）：设置页和 Lead 调同一个函数。
-//   - update：你本人改，可以放宽，写一个作者是你的新版本；Lead 用它被拒绝，拿到「去哪里点」。
+//   - update：你本人改，可以放宽，写一个作者是你的新版本；Lead 不在你正在说话的一轮里用它被拒绝，拿到「去哪里点」
+//     （在你这一轮里代你改的见 grants-power-actions.test.ts）。
 //   - tighten：Lead 只能收紧（一句改严、关开关），有一项放宽就拒绝；和最新版本一样时不写新版本。
 //   - rehearse：没有接任何来源时说明为什么做不了。
 import { join } from "node:path";
@@ -34,9 +35,11 @@ describe("the channel_handbook actions", () => {
     expect(channelHandbook(db)!.handbook.situations.find((item) => item.id === "work_build")!.mode).toBe("auto");
   });
 
-  it("Lead cannot use update: it gets a refusal that says where you click", async () => {
+  // 工单 #890：放宽是放权操作。不是用户本人正在说话的一轮时 Lead 不能用 update，拒绝里写明去哪里点。
+  it("Lead cannot use update outside the user's own live turn: it gets a refusal that says where you click", async () => {
     await expect(runUiAction(db, { target, action: "update", input: withMode("work_build", "auto"), reason: "测试", caller: lead }))
-      .rejects.toMatchObject({ code: "user_direct", refusal: { where: "设置 → 消息通道 → 自动代你处理" } });
+      .rejects.toMatchObject({ code: "needs_user_turn", refusal: { where: "设置 → 消息通道 → 自动代你处理" } });
+    expect(listStandingOrderVersions(db, "channel.handbook")).toHaveLength(1);
   });
 
   it("Lead can tighten, and is refused as soon as one item loosens", async () => {

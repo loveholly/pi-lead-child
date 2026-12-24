@@ -200,7 +200,8 @@ const CASES: Case[] = [
   // 核查没做成时（工单 11）。
   { action: "retry_review", authority: "lead", fixture: (db) => ({ itemId: reviewFailed(db) }) },
   { action: "accept_without_review", authority: "on_behalf", ownerAction: "ticket.complete", fixture: (db) => ({ itemId: reviewFailed(db) }) },
-  { action: "delegate", authority: "user_direct", ownerAction: "lead.delegation",
+  // 授权托管是给 Lead 放权（工单 #890）：用户本人正在说话的一轮里，Lead 代他授权。
+  { action: "delegate", authority: "on_behalf", ownerAction: "lead.delegation",
     fixture: (db) => ({ itemId: deliveredIndependent(db), input: { acceptWithoutReview: true, maxReworkCycles: 1 } }) },
   { action: "widen_grant", authority: "on_behalf", ownerAction: "run.grant", fixture: (db) => {
     const itemId = createItem(db, { title: "通道派的工单", brief: "b", createdBy: "system", purpose: "lookup" });

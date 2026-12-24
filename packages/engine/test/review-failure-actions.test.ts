@@ -299,7 +299,7 @@ describe("delegation needs an independent review", () => {
     const check = preflight.checks.find((entry) => entry.id === "verification_authority")!;
     expect(check).toMatchObject({ state: "failed", evidence: expect.stringContaining("这张工单不要求独立核查（verification_policy=lead_static）") });
     expect(await action(itemId, "delegate")).toEqual(expect.objectContaining({
-      available: false, permission: "user_direct", reason: check.evidence,
+      available: false, permission: "user_only", reason: check.evidence,
     }));
     await expect(runTicketAction(db, { itemId, action: "delegate", caller: USER }))
       .rejects.toMatchObject({ code: "unavailable", message: check.evidence });
@@ -308,24 +308,31 @@ describe("delegation needs an independent review", () => {
     expect(getItem(db, itemId)!.verification_policy).toBe("lead_static");
   });
 
-  it("grants with the D11 option from the page, refuses Lead with where to click", async () => {
+  it("grants with the D11 option from the page, and Lead grants it only in the user's own live turn", async () => {
     const { itemId, executorRunId } = delivered();
     // 所有核查员都不能用：没勾时托管不生效，勾了照样生效。
     noReviewerCanRun(itemId, executorRunId);
     await expect(runTicketAction(db, { itemId, action: "delegate", caller: USER }))
       .rejects.toMatchObject({ code: "unavailable", message: expect.stringContaining("勾选「核查做不成时由 Lead 凭证据验收」") });
-    const { binding } = createLoopbackBinding(db, { name: "Mac 网页" });
-    const turn = createTurn(db, { id: "turn-delegate", originBindingId: binding.id, originKind: "paired:companion", userText: "托管吧", state: "streaming" });
-    // 用户这一轮里 Lead 也不能代做：给 Lead 授权的操作只有用户本人能做。
+    // 工单 #890：托管是给 Lead 放权。不是用户本人正在说话的一轮时 Lead 不能代做，拒绝里写明去哪里点。
     const refused = await runTicketAction(db, {
-      itemId, action: "delegate", input: { acceptWithoutReview: true }, caller: { kind: "lead", turnId: turn.id }, reason: "用户说托管吧",
+      itemId, action: "delegate", input: { acceptWithoutReview: true }, caller: { kind: "lead", turnId: null }, reason: "我觉得该托管",
     }).then(() => null, (error: unknown) => error);
     expect(refused).toBeInstanceOf(TicketActionError);
-    expect(refused).toMatchObject({ code: "user_direct", message: expect.stringContaining("工单详情的「授权托管」") });
-    expect((await listLeadTicketActions(db, itemId, { turnId: turn.id })).find((entry) => entry.id === "delegate"))
-      .toMatchObject({ lead: "user_direct", leadReady: false });
+    expect(refused).toMatchObject({ code: "needs_user_turn", message: expect.stringContaining("工单详情的「授权托管」") });
+    expect((await listLeadTicketActions(db, itemId, { turnId: null })).find((entry) => entry.id === "delegate"))
+      .toMatchObject({ lead: "user_turn", leadReady: false });
+    expect(activeDelegationPolicy(db, itemId)).toBeNull();
 
-    const outcome = await runTicketAction(db, { itemId, action: "delegate", input: { acceptWithoutReview: true }, caller: USER });
+    // 用户本人正在说话的一轮里，他说「托管吧」：Lead 代他授权，账本记成代用户做。
+    const { binding } = createLoopbackBinding(db, { name: "Mac 网页" });
+    const turn = createTurn(db, { id: "turn-delegate", originBindingId: binding.id, originKind: "paired:companion", userText: "托管吧", state: "streaming" });
+    expect((await listLeadTicketActions(db, itemId, { turnId: turn.id })).find((entry) => entry.id === "delegate"))
+      .toMatchObject({ lead: "user_turn", leadReady: true, leadReason: null });
+    const outcome = await runTicketAction(db, {
+      itemId, action: "delegate", input: { acceptWithoutReview: true }, caller: { kind: "lead", turnId: turn.id }, reason: "用户说托管吧",
+    });
+    expect(outcome).toMatchObject({ authority: "on_behalf", by: { actor: "lead", onBehalfOf: { actor: "user", sourceTurnId: turn.id } } });
     expect(outcome.result).toMatchObject({ granted: true, policy: { accept_without_review: 1 }, reworkStarted: false });
     expect((outcome.result as { preflight: { checks: Array<{ id: string; state: string }> } }).preflight.checks
       .find((entry) => entry.id === "reviewer_runtime")).toMatchObject({ state: "warning" });

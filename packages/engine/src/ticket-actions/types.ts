@@ -85,6 +85,9 @@ export interface TicketActionDefinition<K extends TicketActionId = TicketActionI
   delegatedWhy?: string;
   external: boolean;
   irreversible: boolean;
+  // 授予 Lead 权力的操作（例如授权托管，工单 #890）：要和 permission: "user_only" 一起写。Lead 只在用户本人正在说话的一轮、
+  // 用户明确要求时代他做（ui-actions/authority.ts 第 1b 条）；用户设的跟进到点的一轮、外部消息叫醒的一轮、Lead 自己判断时都不行。
+  grantsPower?: boolean;
   // 做完以后记一次主人操作（「不是我」能撤销的在 protocol 的 OWNER_ACTIONS 里写着）。没有时为 null。
   ownerAction: OwnerActionId | null;
   // 给 Lead 的一句话：什么时候用。进 ticket_action 的工具说明。

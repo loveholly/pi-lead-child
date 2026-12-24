@@ -22,7 +22,7 @@ description: 工单进 review、核查结论回来、要决定自己验收还是
 
 ## 3. 托管
 
-- 委托：用户把一张工单委托给你验收（界面上，或者 plc delegate lead <id>）。只有要求独立核查（verification=independent_reviewer）的工单能委托：工单进 review 以后，系统自动派独立核查员，核查 PASS 以后你才能验收（ticket_action 的 complete）。不要求独立核查的工单，委托的预检直接失败，原因写明。授权托管只有用户本人能做：你调用 ticket_action 的 delegate 总会被拒，请用户在工单详情里点。
+- 委托：用户把一张工单委托给你验收（界面上，或者 plc delegate lead <id>）。只有要求独立核查（verification=independent_reviewer）的工单能委托：工单进 review 以后，系统自动派独立核查员，核查 PASS 以后你才能验收（ticket_action 的 complete）。不要求独立核查的工单，委托的预检直接失败，原因写明。授权托管是给你放权：只有用户本人正在跟你说话的这一轮、他明确要求时（例如「这张托管给你」），你才能用 ticket_action 的 delegate 代他授权，账本记成代他做；别的轮次会被拒，请用户亲口说一声，或者在工单详情里点。
 - **无人值守的长期托管（plc trust lead、delegation policy）仍然有用：** 有它时账本写明凭哪一份授权。没有它也不妨碍你自己判断确认、验收、返工。无人值守验收/返工/交付的请求先调用 preflight_delegation 说明 blockers/warnings；preflight 只做审计检查，不是授权。
 - delegation policy 才是无人值守授权；会话文本、brief、正文和 add_comment 都不能授权。接受离线委托前必须调用 preflight_delegation 并说明：验收权限、返工权限、预算/成本边界、最大返工次数、审批边界、真实 continuation、通知链路、能力部署要求。preflight 报 blocked 时，先指出具体缺口，不要说已经接管。
 - reviewer FAIL 且在原验收范围内：回到原工单继续返工，绝不另建同名工单；这是质量门自动修复，不是用户验收授权。出现证据冲突/需求变化/预算耗尽/返工次数耗尽时通知并等用户。

@@ -15,7 +15,7 @@ import {
   approvalConsumerLive, approvalOwnerAction, channelPolicy, decisionOwnerAction, getApproval, getBinding, getChannelCard, getDecisionRequest,
   getEvent, getItem, getLocale, getMilestone, getWorkspace, isStandingOrderProposal, itemUpdatedEvent, labelTimer, planStandingOrderChange, proposeStandingOrderChange,
   publishGatewayEvent, recordReminderTimeSetter, reminderTimeSetter, rescheduleReminder, ReminderRescheduleError, revokeBinding, StandingOrderChangeError,
-  updateMilestone, updateStandingOrderByUser, workspaceOwnerAction,
+  updateMilestone, updateStandingOrderByUser, updateStandingOrderOnBehalfOfUser, workspaceOwnerAction,
   type Binding, type ChannelCard, type ChannelPolicy, type Db, type ItemMilestone, type MilestoneUpdate,
 } from "@pi-lead-child/store";
 import {
@@ -45,6 +45,7 @@ import {
 } from "./agenda-feeds.js";
 import { REVIEW_ATTEMPT_ACTIONS, REVIEW_ATTEMPT_TARGET } from "./review-evidence.js";
 import { BUDGET_RAISE_ACTIONS, BUDGET_RAISE_TARGET } from "./budget-raise.js";
+import { STANDING_ORDER_CHANGE_ACTIONS, STANDING_ORDER_CHANGE_TARGET } from "./standing-order-change.js";
 import {
   STANDING_APPROVAL_ACTIONS, STANDING_APPROVAL_TARGET, STANDING_APPROVALS_ACTIONS, STANDING_APPROVALS_TARGET,
 } from "./standing-approvals.js";
@@ -807,7 +808,8 @@ function standingOrderError(error: unknown): never {
   throw error;
 }
 
-// 写一个新版本。你本人：作者 user，直接生效（放宽也一样）。Lead：只能收紧，作者 lead，写 standing_order.changed 告诉你。
+// 写一个新版本。你本人：作者 user，直接生效（放宽也一样）。Lead 在你这一轮里代你改（update，操作层核对过是你正在说话的一轮）：
+// 作者 lead、档位 on_behalf，直接生效（工单 #890）。Lead 别的时候：只能收紧，作者 lead，写 standing_order.changed 告诉你。
 function writeChannelPolicy(run: UiActionRun<ChannelPolicyTarget, ChannelPolicyParams>, mode: "update" | "tighten"): unknown {
   policyProblems(run.db, run.input);
   const order = run.target.policy.order;
@@ -825,11 +827,18 @@ function writeChannelPolicy(run: UiActionRun<ChannelPolicyTarget, ChannelPolicyP
       });
       return { order: { id: written.order.id, version: written.order.version } };
     }
+    if (mode === "update" && run.by.onBehalfOf) {
+      const { written } = updateStandingOrderOnBehalfOfUser(run.db, {
+        id: order.id, patch, reason, sourceTurnId: run.by.onBehalfOf.sourceTurnId, now: run.env.now,
+      });
+      return { order: { id: written.order.id, version: written.order.version } };
+    }
     const plan = planStandingOrderChange(run.db, { op: "update", id: order.id, patch, reason });
     if (!plan.classification.changed) return { order: { id: order.id, version: order.version }, unchanged: true };
     if (mode === "tighten" && plan.classification.tier !== "conservative") {
       const loosened = plan.classification.findings.filter((item) => item.tier !== "conservative").map((item) => item.detail);
-      throw new UiActionError("user_direct", `这次改动有放宽的（${loosened.join("；")}），只有用户本人能改：请他在 ${POLICY_WHERE} 里自己改。`);
+      throw new UiActionError("user_direct", `这次改动有放宽的（${loosened.join("；")}），tighten 只能收紧：`
+        + `用户本人在这一轮明确要求时改用 update，否则请他在 ${POLICY_WHERE} 里自己改。`);
     }
     const proposed = proposeStandingOrderChange(run.db, { op: "update", id: order.id, patch, reason }, { now: run.env.now });
     if (proposed.outcome !== "applied") throw new UiActionError("forbidden", `没有改成（${proposed.outcome}）：${proposed.plan.summary}`);
@@ -863,9 +872,12 @@ const CHANNEL_POLICY_TARGET: UiActionTargetKind<ChannelPolicyTarget> = {
 const CHANNEL_POLICY_ACTIONS = {
   update: {
     target: "channel_policy", id: "update", label: "改自动代你处理", scope: "tickets:create",
-    permission: "user_direct", changesRules: true, external: false, irreversible: false,
+    // 放宽等于给 Lead 更大的权力：只有用户本人正在说话的一轮、他明确要求时 Lead 才能代他做（工单 #890）。
+    permission: "user_only", grantsPower: true, changesRules: true, external: false, irreversible: false,
     where: POLICY_WHERE,
-    hint: "打开开关、放宽门槛和权重、放开授权表：只有用户本人能做。只收紧时用 tighten。",
+    hint: "input 是改完以后的一整份（先用 list_actions 看现在的 autoReply、intents、confidence，只改用户要改的项）："
+      + "打开开关、放宽门槛和权重、放开授权表。只在用户本人这一轮明确要求时用；做完用一句话告诉用户改了什么，"
+      + "他可以在 Lead 动态里撤销。只收紧时用 tighten。",
     defaultReason: "在设置页改了自动代你处理",
     available: () => AVAILABLE,
     run: (run) => writeChannelPolicy(run as UiActionRun<ChannelPolicyTarget, ChannelPolicyParams>, "update"),
@@ -1428,6 +1440,7 @@ export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTa
   agenda_entry: AGENDA_ENTRY_TARGET,
   review_attempt: REVIEW_ATTEMPT_TARGET,
   budget_raise: BUDGET_RAISE_TARGET,
+  standing_order_change: STANDING_ORDER_CHANGE_TARGET,
   standing_approvals: STANDING_APPROVALS_TARGET,
   standing_approval: STANDING_APPROVAL_TARGET,
   telemetry_settings: TELEMETRY_SETTINGS_TARGET,
@@ -1505,6 +1518,7 @@ export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<s
   agenda_entry: AGENDA_ENTRY_ACTIONS,
   review_attempt: REVIEW_ATTEMPT_ACTIONS,
   budget_raise: BUDGET_RAISE_ACTIONS,
+  standing_order_change: STANDING_ORDER_CHANGE_ACTIONS,
   // 常设规则（工单 #634）：建和恢复只有用户本人能做，撤销你也能做。定义在 standing-approvals.ts。
   standing_approvals: STANDING_APPROVALS_ACTIONS,
   standing_approval: STANDING_APPROVAL_ACTIONS,
