@@ -3307,7 +3307,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
       description:
         "列出一张工单现在能做的操作：和用户在工单详情里看到的是同一份清单（能不能做、为什么不能）。"
         + "另外写明你凭什么能做（lead：own 你自己的权限；delegated 托管授权；user_turn 要用户在这一轮明确要求；"
-        + "user_direct 只有用户本人能做，你调用总会被拒）"
+        + "给你放权的操作（授权托管）只认用户本人正在说话的一轮；user_direct 只有用户本人能做，你调用总会被拒）"
         + "和你现在能不能做（leadReady、leadReason）。",
       parameters: Type.Object({ ticket_id: Type.Integer({ minimum: 1 }) }),
       execute: async (_id, params: { ticket_id: number }) => {
@@ -3326,7 +3326,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
         "执行一个工单操作，和用户在工单详情里点按钮是同一份实现、同样的检查、同样的账本。"
         + "自然语言理解由你完成：工具只接收工单编号、操作和结构化参数，不接收用户原话。reason 写凭什么做，例如「用户说先暂停」。"
         + "你在哪一轮都能自己判断着做（开 PR 也一样）；用户这一轮要求的记成代他做。读过外部内容的一轮里（用户本人正在说话的那一轮除外），"
-        + "确认、验收、合并、丢弃这类原来属于用户的操作不直接做；改预算、放宽子 agent 权限、打开交付文件、确认验收标准只认用户本人这一轮（例外：只调高 token 预算、加幅不超过当前预算的 50% 时，你在哪一轮都能自己做，见 set_budget）。"
+        + "确认、验收、合并、丢弃这类原来属于用户的操作不直接做；授权托管（delegate）只认用户本人正在说话的一轮；改预算、放宽子 agent 权限、打开交付文件、确认验收标准只认用户本人这一轮（例外：只调高 token 预算、加幅不超过当前预算的 50% 时，你在哪一轮都能自己做，见 set_budget）。"
         + "这两种情况系统会存下操作、给你一张确认卡（结果里的 user_action），用 render_ui 发给用户，他点了系统就执行。"
         + "验收（complete）附上这一轮你实际读过的依据。先用 list_ticket_actions 看现在能做什么。\n"
         + "操作：\n" + ticketActionCatalogText(),
@@ -3359,7 +3359,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
             });
             if (card) return card;
           }
-          // 只有用户本人能做的操作（user_direct，例如授权托管）：结构化的拒绝，写明用户去哪里点（AGENTS.md「UI Actions」）。
+          // 只有用户本人能做的操作（user_direct）：结构化的拒绝，写明用户去哪里点（AGENTS.md「UI Actions」）。
           // 没有做成：结果标 isError，会话卡片不会把它写成做完了的操作（Core Invariants 第 4 条）。
           if (!(error instanceof TicketActionError) || error.code !== "user_direct") throw error;
           return {

@@ -6,7 +6,9 @@
 //   2. 托管范围内的操作（delegated）：Lead 按托管授权自己做，规则不变。不在托管范围内时同 1。
 //   3. 对外的（external）和不可逆的（irreversible）：每次都要你在这一轮明确要求，托管也不能代替。
 //   4. Lead 自己能做的（lead_allowed）：照做，账本写 actor=lead。
-//   5. 授予 Lead 权力或带密钥的操作（user_direct，例如授权托管）：Lead 永远不能代做，拒绝里写明你去哪里点。
+//   5. 带密钥的操作（user_direct）：Lead 永远不能代做，拒绝里写明你去哪里点。
+//   5b. 授予 Lead 权力的操作（grantsPower，例如授权托管，工单 #890）：只有用户本人正在说话的一轮、用户明确要求时 Lead 才能代他做，
+//      账本写「Lead 代你做」。用户设的跟进到点的一轮、外部消息叫醒的一轮都拒绝（走兜底授权卡，用户点了才算他本人做）。
 // 用户 2026-10-28：「工单操作让 Lead 自己判断」。上面 1、2、3 不再要用户这一轮：Lead 在哪一轮都能做，账本写 actor=lead；
 // 在用户本人这一轮里做的记成代用户做（和工单以外的操作一样，ui-actions/authority.ts 第 4 条）。留下两条：
 //   - 读过外部内容的一轮里，原来要用户这一轮的操作 Lead 做不了：外部的话不能替用户确认、验收、合并、丢弃。
@@ -23,7 +25,8 @@ import type { Item } from "@pi-lead-child/core";
 import type { TicketActionPermission } from "@pi-lead-child/protocol";
 import { UserTurnScopeError, type Db } from "@pi-lead-child/store";
 import {
-  activeUserTurnBlocker, isLiveUserTurn, leadAuthorityFor, userTurnAttribution, userTurnRefusalText, type LeadAuthorityMode,
+  activeUserTurnBlocker, isLiveUserTurn, leadAuthorityFor, liveUserTurnBlocker, userTurnAttribution, userTurnRefusalText,
+  type LeadAuthorityMode,
 } from "../ui-actions/authority.js";
 import type { ActionAttribution } from "./attribution.js";
 
@@ -54,7 +57,7 @@ export function leadAuthorityMode(
   const delegatedInScope = permission === "delegated" && Boolean(definition.delegatedScope?.(item, env));
   const { mode, why, forUser } = leadAuthorityFor({
     permission, external: definition.external, irreversible: definition.irreversible, delegatedInScope,
-    userTurnOnly: USER_TURN_ONLY_TICKET_ACTIONS.has(definition.id),
+    userTurnOnly: USER_TURN_ONLY_TICKET_ACTIONS.has(definition.id), grantsPower: definition.grantsPower === true,
     ...(definition.delegatedWhy ? { delegatedWhy: definition.delegatedWhy } : {}),
   });
   return { mode, permission, why, forUser };
@@ -109,6 +112,14 @@ export function resolveAuthority(
       `${definition.label}（${definition.id}）：${why}。请用户${definition.where ? `在${definition.where}` : "在工单详情里"}自己点。`,
     );
   }
+  // 放权操作只认用户本人正在说话的一轮（文件头第 5b 条）：用户设的跟进到点的一轮也拒绝。
+  const notLive = definition.grantsPower ? liveUserTurnBlocker(db, caller.turnId, definition.scope) : null;
+  if (notLive !== null) {
+    throw new TicketActionError(
+      "needs_user_turn",
+      `${definition.label}（${definition.id}）：${why}（${notLive}）。请用户在会话里亲口说一声，或者${definition.where ? `在${definition.where}` : "在工单详情里"}自己点。`,
+    );
+  }
   let onBehalfOf;
   try {
     onBehalfOf = userTurnAttribution(db, caller.turnId, definition.id, definition.scope);
@@ -143,9 +154,9 @@ export function narrowCredentialTurn(
   }
 }
 
-/** 现在这一轮能不能当作用户对这个操作的明确要求（给 list_ticket_actions 看）。 */
+/** 现在这一轮能不能当作用户对这个操作的明确要求（给 list_ticket_actions 看）。放权操作只认用户本人正在说话的一轮。 */
 export function activeUserTurnReason(
   db: Db, turnId: string | null, definition: TicketActionDefinition<never> | TicketActionDefinition,
 ): string | null {
-  return activeUserTurnBlocker(db, turnId, definition.scope);
+  return definition.grantsPower ? liveUserTurnBlocker(db, turnId, definition.scope) : activeUserTurnBlocker(db, turnId, definition.scope);
 }

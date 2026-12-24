@@ -2,13 +2,16 @@
 // 哪种事件带哪个操作写在这里；现在能不能做由操作层的 available 判断（和页面、Lead 的 list_actions 是同一个函数）。
 // 做不了时卡上没有按钮。网关算卡时调它（gateway 的 lead-activity.ts）。
 import {
-  CHANNEL_MUTE_STARTED_KIND, CORE_MEMORY_CHANGED_KIND, LEAD_INSTALL_CHANGED_KIND, MEMORY_FACT_CHANGED_KIND, TICKET_BUDGET_CHANGED_KIND,
+  CHANNEL_MUTE_STARTED_KIND, CORE_MEMORY_CHANGED_KIND, LEAD_INSTALL_CHANGED_KIND, MEMORY_FACT_CHANGED_KIND,
+  TICKET_BUDGET_CHANGED_KIND,
   type LeadActivityCardAction,
 } from "@pi-lead-child/protocol";
-import { getLocale, type Db, type EventRecord } from "@pi-lead-child/store";
+import { getLocale, STANDING_ORDER_CHANGED_KIND, type Db, type EventRecord } from "@pi-lead-child/store";
 import { channelMuteMessages } from "../channels/mute.messages.js";
 import { budgetMessages } from "../ticket-actions/budget.messages.js";
 import { UI_ACTIONS, UI_ACTION_TARGETS } from "./catalog.js";
+import { grantsPowerMessages } from "./grants-power.messages.js";
+import { standingOrderChangeId } from "./standing-order-change.js";
 import type { UiActionEnv } from "./types.js";
 
 const idOf = (value: unknown): number | null => (typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null);
@@ -36,6 +39,15 @@ function undoFor(db: Db, event: Pick<EventRecord, "kind" | "payload">): LeadActi
     const activityId = idOf(payload.activityId);
     if (payload.actor !== "lead" || payload.action !== "raised" || activityId === null) return null;
     return { target: { type: "budget_raise", id: String(activityId) }, action: "undo", label: budgetMessages(getLocale(db)).undo };
+  }
+  if (event.kind === STANDING_ORDER_CHANGED_KIND) {
+    // Lead 在用户本人这一轮里代他改的常设指令（工单 #890，档位 on_behalf）：撤销就是回到上一版。之后又改过时按钮消失。
+    const version = idOf(payload.version);
+    if (payload.tier !== "on_behalf" || typeof payload.orderId !== "string" || version === null) return null;
+    return {
+      target: { type: "standing_order_change", id: standingOrderChangeId(payload.orderId, version) }, action: "undo",
+      label: grantsPowerMessages(getLocale(db)).undo,
+    };
   }
   if (event.kind === LEAD_INSTALL_CHANGED_KIND) {
     // Lead 装了一个能力（2026-11-02）：撤销就是断开这个连接，或者卸载这个 skill。

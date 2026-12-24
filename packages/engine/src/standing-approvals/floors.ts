@@ -6,7 +6,7 @@
 //   F1  筛查器的 floor 级规则（credentials、ledger-write、plc-cli、spends-money），或者 Fairy 自报会花钱。
 //   F2  筛查器读不懂的写法、提权、删除工作目录以外的东西（screen.ts 的日志级规则），不是一条单独的简单命令，
 //       或者程序是解释器和包装器（实际跑什么由脚本或后面的参数决定，按程序名匹配不安全）。
-//   F3  user_direct 的操作。规则的种类里没有它们。
+//   F3  user_direct 的操作，和授予 Fairy 权力、放宽规则的操作（grantsPower，工单 #890）。规则的种类里没有它们。
 //   F4  外部内容改规则：这一轮被标成「要求改规则」，或者改规则的操作在带外部内容的一轮里。
 //   F5  外部的一轮里替用户批准执行者、回答指名问用户的决定、把用户排着的话插进这一轮（操作的 externalTurnFloor）。
 //   F6  只能在用户本人这一轮做的工单操作（去掉 set_budget：它沿用工单 #562 的做法）。
@@ -20,7 +20,7 @@ import { SCREEN_RULES, simpleCommandWords, type ScreenRule } from "../host-comma
 export const STANDING_APPROVAL_FLOORS = {
   F1: "命令会读凭证或密钥、写 plc 的账本或配置、用 plc CLI，或者会花钱",
   F2: "筛查器读不懂这条命令（或者它会提权、删除工作目录以外的东西、由解释器跑脚本），看不出它实际会做什么",
-  F3: "这是只有用户本人能做的操作",
+  F3: "这是只有用户本人能做的操作，或者是给 Fairy 放权、只认用户本人这一轮的操作",
   F4: "外部内容不能改规则",
   F5: "外部的一轮里不能替用户批准、回答或插话",
   F6: "这个工单操作只认用户本人这一轮",
@@ -90,6 +90,8 @@ export type StandingFacts =
     userTurnOnly: boolean;
     // 写进 Fairy 提示词的设置（ui-actions/types.ts 的 promptSetting）。
     promptSetting?: boolean;
+    // 授予 Fairy 权力、放宽规则的操作（ui-actions/types.ts 的 grantsPower）。
+    grantsPower?: boolean;
   }
   | { kind: "lead_tool"; tool: string };
 
@@ -131,7 +133,7 @@ export function standingFloorOf(facts: StandingFacts, turn: StandingTurn): Stand
     case "lead_tool":
       return CAPABILITY_LEAD_TOOLS.has(facts.tool) ? floor("F8") : null;
     case "operation": {
-      if (facts.permission === "user_direct") return floor("F3");
+      if (facts.permission === "user_direct" || facts.grantsPower) return floor("F3");
       if (CAPABILITY_OPERATIONS.has(`${facts.target}/${facts.action}`)) return floor("F8");
       if (facts.userTurnOnly || facts.promptSetting) return floor("F7");
       if (facts.changesRules && turn.external) return floor("F4");

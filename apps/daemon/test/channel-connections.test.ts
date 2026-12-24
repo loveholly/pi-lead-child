@@ -198,8 +198,9 @@ describe("the switch for sending on the user's behalf", () => {
     await vi.waitFor(() => expect(settings.state("slack")!.mode).toBe("session"));
   });
 
-  it("only the user can turn it on; Lead can turn it off; it takes effect at once", async () => {
-    await expect(act("allow_writes", lead)).rejects.toMatchObject({ code: "user_direct" });
+  // 工单 #890：打开它是给 Lead 放权，只有用户本人正在说话的一轮里 Lead 才能代他打开（engine 的 grants-power-actions.test.ts）。
+  it("Lead cannot turn it on outside the user's own live turn; Lead can turn it off; it takes effect at once", async () => {
+    await expect(act("allow_writes", lead)).rejects.toMatchObject({ code: "needs_user_turn" });
     expect(adapter.capabilities.reply).toBe(false);
     await act("allow_writes", user);
     expect(settings.state("slack")).toMatchObject({ writes: true, writesBlocked: null });

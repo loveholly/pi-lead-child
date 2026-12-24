@@ -11,6 +11,7 @@ export const leadActivityMessages = defineMessages({
       conservative: `${lead} made it safer, so it took effect directly`,
       permissive: `you approved the change of ${lead}`,
       user: "you changed it",
+      on_behalf: `${lead} changed it because you asked in the conversation`,
     } as Record<string, string>)[tier] ?? "",
     // tier 是空字符串时不写。
     standingOrder: (title: string, op: string, versions: string, tier: string, reason: string | null, details: string) =>
@@ -29,6 +30,7 @@ export const leadActivityMessages = defineMessages({
       conservative: `${lead} 改得更保守，直接生效`,
       permissive: `你批准了 ${lead} 的修改`,
       user: "你改的",
+      on_behalf: `你在会话里要 ${lead} 改的`,
     } as Record<string, string>)[tier] ?? "",
     standingOrder: (title, op, versions, tier, reason, details) =>
       `常设指令「${title}」${op}${versions ? ` ${versions}` : ""}${tier ? `（${tier}）` : ""}`

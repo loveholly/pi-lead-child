@@ -1,7 +1,8 @@
 // 交接说明（设置 → 消息通道 → 自动代你处理，方案 B，.scratch/auto-handling-handbook，issue 06/07）的操作。
 // 页面（gateway 的 handbook-routes.ts）和 Lead（perform_action）调同一个定义：
-//   - update：改交接说明，可以放宽（一句的做法、对方的上限、打开开关、加一句）。放宽等于给 Lead 更大的权力，只有你本人能做
-//     （user_direct）。输入是改完以后的一整份。
+//   - update：改交接说明，可以放宽（一句的做法、对方的上限、打开开关、加一句）。放宽等于给 Lead 更大的权力（grantsPower，
+//     工单 #890）：你本人能做；Lead 只在你正在说话的一轮、你明确要求时代你做，写的新版本作者 lead、档位 on_behalf，
+//     「Lead 动态」里常设指令改了的那张卡带撤销（standing_order_change.undo）。输入是改完以后的一整份。
 //   - tighten：只收紧，Lead 可以自己判断（和常设指令的规则一样：收紧 Lead 能直接改），有一项放宽就拒绝，说明去哪里改。
 //     只减少 Lead 代你做的事，外部消息叫醒的一轮也能做（onlyTightens，工单 #533）。
 //   - rehearse：预演一条消息。只读，不发任何东西。
@@ -15,7 +16,7 @@ import {
 } from "@pi-lead-child/protocol";
 import {
   CHANNEL_HANDBOOK_ORDER_ID, channelHandbookDto, getLocale, getStandingOrder, planStandingOrderChange, proposeStandingOrderChange, publishGatewayEvent,
-  StandingOrderChangeError, updateStandingOrderByUser,
+  StandingOrderChangeError, updateStandingOrderByUser, updateStandingOrderOnBehalfOfUser,
 } from "@pi-lead-child/store";
 import { handbookSuggestions, handbookWithSuggestion, settleHandbookSuggestion } from "../channels/handbook-suggestions.js";
 import { proposeHandbookSituation } from "../handbook-propose.js";
@@ -75,7 +76,8 @@ function changeError(error: unknown): never {
   throw error;
 }
 
-// 写一个新版本。你本人：作者 user，直接生效（放宽也一样）。Lead：只能收紧，作者 lead，写 standing_order.changed 告诉你。
+// 写一个新版本。你本人：作者 user，直接生效（放宽也一样）。Lead 在你这一轮里代你改（update，操作层核对过是你正在说话的一轮）：
+// 作者 lead、档位 on_behalf，直接生效，放宽也一样。Lead 别的时候：只能收紧，作者 lead，写 standing_order.changed 告诉你。
 function writeHandbook(
   run: UiActionRun<ChannelHandbookDto, unknown>, mode: "update" | "tighten", next: ChannelHandbook = run.input as ChannelHandbook,
 ): { order: { id: string; version: number }; unchanged?: true } {
@@ -93,12 +95,17 @@ function writeHandbook(
       written = updateStandingOrderByUser(run.db, {
         id: order.id, patch, reason: run.reason, resolvedBy: `user via ${HANDBOOK_WHERE}`, now: run.env.now,
       }).written.order;
+    } else if (mode === "update" && run.by.onBehalfOf) {
+      written = updateStandingOrderOnBehalfOfUser(run.db, {
+        id: order.id, patch, reason: run.reason, sourceTurnId: run.by.onBehalfOf.sourceTurnId, now: run.env.now,
+      }).written.order;
     } else {
       const plan = planStandingOrderChange(run.db, { op: "update", id: order.id, patch, reason: run.reason });
       if (!plan.classification.changed) return { order: { id: order.id, version: order.version }, unchanged: true };
       if (mode === "tighten" && plan.classification.tier !== "conservative") {
         const loosened = plan.classification.findings.filter((item) => item.tier !== "conservative").map((item) => item.detail);
-        throw new UiActionError("user_direct", `这次改动有放宽的（${loosened.join("；")}），只有用户本人能改：请他在 ${HANDBOOK_WHERE} 里自己改。`);
+        throw new UiActionError("user_direct", `这次改动有放宽的（${loosened.join("；")}），tighten 只能收紧：`
+          + `用户本人在这一轮明确要求时改用 update，否则请他在 ${HANDBOOK_WHERE} 里自己改。`);
       }
       const proposed = proposeStandingOrderChange(run.db, { op: "update", id: order.id, patch, reason: run.reason }, { now: run.env.now });
       if (proposed.outcome !== "applied") throw new UiActionError("forbidden", `没有改成（${proposed.outcome}）：${proposed.plan.summary}`);
@@ -114,9 +121,12 @@ function writeHandbook(
 export const CHANNEL_HANDBOOK_ACTIONS = {
   update: {
     target: "channel_handbook", id: "update", label: "改交接说明", scope: "tickets:create",
-    permission: "user_direct", changesRules: true, external: false, irreversible: false,
+    // 放宽等于给 Lead 更大的权力：只有用户本人正在说话的一轮、他明确要求时 Lead 才能代他做（工单 #890）。
+    permission: "user_only", grantsPower: true, changesRules: true, external: false, irreversible: false,
     where: HANDBOOK_WHERE,
-    hint: "改一句的做法、对方的上限、打开开关、加一句，可以放宽：只有用户本人能做。只收紧时用 tighten。",
+    hint: "input 是改完以后的一整份交接说明（先用 list_actions 看现在的 handbook，只改用户要改的项）：改一句的做法、对方的上限、"
+      + "打开开关、加一句，可以放宽。只在用户本人这一轮明确要求时用（例如「同事请勾发版预检这类，直接判断处理」）；"
+      + "做完用一句话告诉用户改了什么，他可以在 Lead 动态里撤销。只收紧时用 tighten。",
     defaultReason: "在设置页改了交接说明",
     available: () => AVAILABLE,
     run: (run) => writeHandbook(run, "update"),
@@ -152,7 +162,7 @@ export const CHANNEL_HANDBOOK_ACTIONS = {
     where: HANDBOOK_WHERE,
     hint: "把用户随口说的一句（例如「以后有人请我看线上日志，你查完直接回他」）整理成交接说明里的一句：说法、例句、做法、会做什么、能力。"
       + "input 是 {text}。只读，不保存，要调一次模型。结果先原样给用户看；same 不是 null 时，说明已有那一句，改它的做法就行。"
-      + "用户确认以后：只收紧的（做法不比兜底的一句宽）可以用 tighten 加上；放宽的只有用户本人能在设置页加。",
+      + "用户确认以后：只收紧的（做法不比兜底的一句宽）可以用 tighten 加上；放宽的在用户本人这一轮里用 update 加上。",
     defaultReason: "整理成交接说明里的一句",
     available: () => AVAILABLE,
     run: (run) => proposeHandbookSituation(run.input as HandbookProposalRequest, {
@@ -175,8 +185,8 @@ export const CHANNEL_HANDBOOK_ACTIONS = {
     target: "channel_handbook", id: "accept_suggestion", label: "接受交接说明的一条建议", scope: "tickets:create",
     permission: "lead_allowed", changesRules: true, external: false, irreversible: false,
     where: HANDBOOK_WHERE,
-    hint: "input 是 {key}（suggestions 里的编号）。放宽的建议只有用户本人能接受（你调用会被拒绝，告诉用户去设置页点）；"
-      + "加一句的建议做法不比兜底的一句宽时你可以接受。接受以后同一条不再出现。",
+    hint: "input 是 {key}（suggestions 里的编号）。放宽的建议你用它接受会被拒绝：用户本人在这一轮明确要求时，"
+      + "改用 update 写进去，或者请他去设置页点；加一句的建议做法不比兜底的一句宽时你可以接受。接受以后同一条不再出现。",
     defaultReason: "接受交接说明的一条建议",
     available: () => AVAILABLE,
     run: (run) => acceptSuggestion(run as UiActionRun<ChannelHandbookDto, HandbookSuggestionKey>),

@@ -149,9 +149,9 @@ describe("a delegated ticket whose review cannot run (D11)", () => {
       // 4. 页面读到的核查一节写明没有独立核查。
       const reviews = await server.get(`/v1/tickets/${itemId}/reviews`);
       expect(reviews.body.reviews.acceptedWithoutReview).toMatchObject({ by: "lead", authority: "delegated", onBehalfOf: null });
-      // 授权托管只有用户本人能做：Lead 调用被拒，拒绝里写明去哪里点。
+      // 授权托管是给 Lead 放权（工单 #890）：不是用户本人正在说话的一轮时 Lead 调用被拒，拒绝里写明去哪里点。
       const refused = JSON.parse(await leadTool("ticket_action")({ ticket_id: itemId, action: "delegate", reason: "再托管一次" }));
-      expect(refused).toMatchObject({ refused: true, refusal: { permission: "user_direct", where: "工单详情的「授权托管」" } });
+      expect(refused).toMatchObject({ refused: true, refusal: { code: "needs_user_turn", where: "工单详情的「授权托管」" } });
     } finally {
       await server.close();
     }
@@ -239,7 +239,7 @@ describe("a delegated ticket whose review cannot run (D11)", () => {
       expect(refused.body.error).toMatchObject({ code: "delegation_preflight_failed", message: expect.stringContaining("不要求独立核查") });
       const actions = await server.get(`/v1/tickets/${itemId}/actions`);
       expect(actions.body.actions.find((entry: { id: string }) => entry.id === "delegate")).toMatchObject({
-        available: false, permission: "user_direct", reason: expect.stringContaining("这张工单不要求独立核查（verification_policy=lead_static）"),
+        available: false, permission: "user_only", reason: expect.stringContaining("这张工单不要求独立核查（verification_policy=lead_static）"),
       });
       expect(getItem(db, itemId)).toMatchObject({ acceptance_policy: "user_only", verification_policy: "lead_static" });
     } finally {

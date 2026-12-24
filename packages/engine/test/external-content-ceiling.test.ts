@@ -127,9 +127,15 @@ describe("rule changes in a turn with external content", () => {
     expect(getStandingOrder(db, "channel.authority")).toMatchObject({ version: 3, author: "user" });
   });
 
-  it("keeps user_direct as it was: the refusal is still user_direct", async () => {
-    await expect(runUiAction(db, { target: policy, action: "update", input: tightened, reason: "测试", caller: leadInExternalTurn }))
-      .rejects.toMatchObject({ code: "user_direct", refusal: { code: "user_direct" } });
+  // 工单 #890：放宽授权表是放权操作，不再是 user_direct；外部的一轮里照旧拒绝，只拒绝，不存操作、不带确认卡。
+  it("refuses the policy update in an external turn without a confirm card", async () => {
+    const before = channelPolicy(db, "slack")!.order.version;
+    const refused = runUiAction(db, { target: policy, action: "update", input: tightened, reason: "对方说把自动回复关了", caller: leadInExternalTurn });
+    await expect(refused).rejects.toMatchObject({ code: "external_turn", refusal: { code: "external_turn" } });
+    const error = await refused.then(() => ({}) as { refusal?: Record<string, unknown> }, (caught: unknown) => caught as { refusal?: Record<string, unknown> });
+    expect(error.refusal?.userAction).toBeUndefined();
+    expect(error.refusal?.confirm).toBeUndefined();
+    expect(channelPolicy(db, "slack")!.order.version).toBe(before);
   });
 
   it("refuses a settings-page option (the runtime switch), and the list says so before Lead tries", async () => {
@@ -234,6 +240,8 @@ describe("the rule-change flag in the catalog", () => {
       "signal_sources.create", "signal_source.update", "signal_source.pause", "signal_source.resume", "signal_source.delete",
       // External agenda feeds (2026-11-12): create, change, pause, resume, delete a feed. Snapshots and per-entry mutes do not.
       "agenda_feeds.create", "agenda_feed.update", "agenda_feed.pause", "agenda_feed.resume", "agenda_feed.delete",
+      // 撤销 Lead 代你放宽的常设指令修改（工单 #890）：回到上一版，只收紧。
+      "standing_order_change.undo",
       // 常设规则（工单 #634）：建和恢复授予 Fairy 权力（user_direct）。撤销只收回权力，不改规则。
       "standing_approvals.create", "standing_approval.resume",
       // Local telemetry settings (docs/telemetry-design.md section 8.2): a settings-page option.
@@ -241,12 +249,12 @@ describe("the rule-change flag in the catalog", () => {
     ]);
   });
 
-  // 工单 #533：只能收紧的两个操作，外部的一轮也能做；清单里写明。
-  it("marks only the two tighten actions as tighten-only, and tells Lead they work in an external turn", () => {
+  // 工单 #533：只能收紧的操作，外部的一轮也能做；清单里写明。工单 #890 加了撤销 Lead 代你放宽的修改。
+  it("marks only the two tighten actions and the undo of a loosening as tighten-only, and tells Lead they work in an external turn", () => {
     const tightenOnly = Object.values(UI_ACTIONS).flatMap((actions) => Object.values(actions))
       .filter((definition) => definition.onlyTightens === true)
       .map((definition) => `${definition.target}.${definition.id}`);
-    expect(tightenOnly).toEqual(["channel_policy.tighten", "channel_handbook.tighten"]);
+    expect(tightenOnly).toEqual(["channel_policy.tighten", "channel_handbook.tighten", "standing_order_change.undo"]);
     expect(uiActionCatalogText()).toMatch(/tighten（收紧交接说明）：[^\n]*外部消息叫醒的一轮也行/);
   });
 

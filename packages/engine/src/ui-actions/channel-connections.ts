@@ -4,9 +4,12 @@
 //   - sign_in：user_direct。打开登录窗口，用户登录成功、检查通过以后保存密钥、换到这种方式。它把账号的权限交给系统。
 //   - cancel_sign_in：关掉正在等的登录窗口。Lead 可以做。
 //   - use_mode：换回一种不用登录的方式（例如 Slack 应用）。改连接设置（changesRules），Lead 可以做。
-//   - allow_writes：user_direct。打开「代你往来源里写」：这种方式下以你的身份发言。
+//   - allow_writes：放权（grantsPower，工单 #890）。打开「代你往来源里写」：这种方式下以你的身份发言。你本人能做；
+//     Lead 只在你正在说话的一轮、你明确要求时代你打开，「Lead 动态」里出一张卡，写明怎么关（block_writes）。
 //   - block_writes：关掉它，只减少权限。改连接设置，Lead 可以做。
 import type { UiActionInputOf } from "@pi-lead-child/protocol";
+import { getLocale, leadDisplayName } from "@pi-lead-child/store";
+import { grantsPowerMessages } from "./grants-power.messages.js";
 import { AVAILABLE, unavailable } from "../ticket-actions/types.js";
 import {
   UiActionError, type ChannelConnectionService, type ChannelConnectionState, type UiActionDefinition, type UiActionEnv, type UiActionTargetKind,
@@ -83,13 +86,16 @@ export const CHANNEL_CONNECTION_ACTIONS = {
   },
   allow_writes: {
     target: "channel_connection", id: "allow_writes", label: "允许代你往来源里写", scope: "tickets:create",
-    permission: "user_direct", changesRules: true, external: false, irreversible: false,
+    // 给 Lead 以用户身份发言的权力：只有用户本人正在说话的一轮、他明确要求时 Lead 才能代他打开（工单 #890）。
+    permission: "user_only", grantsPower: true, changesRules: true, external: false, irreversible: false,
     where: CHANNEL_CONNECTION_WHERE,
-    hint: "打开以后，这种连接方式下你可以以用户的身份发消息、改消息、回表情。只有用户本人能打开：告诉用户去设置页打开开关。",
+    hint: "打开以后，这种连接方式下你可以以用户的身份发消息、改消息、回表情。只在用户本人这一轮明确要求时代他打开；"
+      + "做完告诉用户一声。要撤销时用 block_writes，或者请用户在设置页关掉。",
     defaultReason: "在设置页允许代你发消息",
     available: (target) => (target.writes === false ? AVAILABLE : unavailable(target.writes === true ? "已经打开了" : "现在的连接方式没有这个开关")),
     run: (run) => service(run.env).setWrites(run.target.source, true),
     forLead: (_run, result) => result,
+    onBehalfSummary: (run) => grantsPowerMessages(getLocale(run.db)).allowWrites(leadDisplayName(run.db), run.target.label, run.reason),
   },
   block_writes: {
     target: "channel_connection", id: "block_writes", label: "不再代你往来源里写", scope: "tickets:create",

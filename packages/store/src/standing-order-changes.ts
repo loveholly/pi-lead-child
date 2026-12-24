@@ -227,8 +227,9 @@ export function planStandingOrderChange(db: Db, request: StandingOrderChangeRequ
 interface WriteMeta {
   author: "lead" | "user";
   approvedBy: string | null;
-  // conservative：Lead 的更保守的修改；permissive：用户批准的 Lead 的修改；user：用户自己改的。
-  tier: "conservative" | "permissive" | "user";
+  // conservative：Lead 的更保守的修改；permissive：用户批准的 Lead 的修改；user：用户自己改的；
+  // on_behalf：用户在自己正在说话的一轮里要 Lead 改的，Lead 代他写（工单 #890）。
+  tier: "conservative" | "permissive" | "user" | "on_behalf";
   approvalId: number | null;
   now: Date;
 }
@@ -586,6 +587,26 @@ export function updateStandingOrderByUser(
       throw new StandingOrderChangeError("forbidden", plan.classification.findings.map((item) => item.detail).join("；"));
     }
     return { plan, written: writeVersion(db, plan, { author: "user", approvedBy: input.resolvedBy, tier: "user", approvalId: null, now }) };
+  }).immediate();
+}
+
+/**
+ * 用户在自己正在说话的一轮里明确要 Lead 改一条指令（工单 #890，例如「同事请勾发版预检这类，直接判断处理」）：Lead 代他写一个新版本，
+ * 作者 lead，批准人是那一轮的用户（approvedBy 写「user via conversation turn <编号>」），档位 on_behalf，直接生效，放宽也一样。
+ * 「这一轮是用户本人正在说话的一轮」由调用方（engine 的操作层）核对过；这里只写。碰到硬性规则时拒绝；内容没变时抛 conflict。
+ */
+export function updateStandingOrderOnBehalfOfUser(
+  db: Db, input: { id: string; patch: StandingOrderPatch; reason: string; sourceTurnId: string; now?: Date },
+): { plan: StandingOrderChangePlan; written: StandingOrderWritten } {
+  const now = input.now ?? new Date();
+  return db.transaction(() => {
+    const plan = planStandingOrderChange(db, { op: "update", id: input.id, patch: input.patch, reason: input.reason });
+    if (!plan.classification.changed) throw new StandingOrderChangeError("conflict", "内容和现在的版本一样，不用改");
+    if (plan.classification.tier === "forbidden") {
+      throw new StandingOrderChangeError("forbidden", plan.classification.findings.map((item) => item.detail).join("；"));
+    }
+    const approvedBy = `user via conversation turn ${input.sourceTurnId}`;
+    return { plan, written: writeVersion(db, plan, { author: "lead", approvedBy, tier: "on_behalf", approvalId: null, now }) };
   }).immediate();
 }
 
