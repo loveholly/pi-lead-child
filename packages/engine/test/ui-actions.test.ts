@@ -152,6 +152,17 @@ describe("runUiAction", () => {
     expect(byLead.onBehalfOf).toBeUndefined();
   });
 
+  it("keeps device enrollment and the phone listener under direct desktop control", async () => {
+    const {turnId}=userTurn();
+    for(const op of ["invite","cancel","approve","disable"]){
+      await expect(runUiAction(db,{
+        target:{type:"phone_access",id:"gateway"},action:"manage",input:{op},
+        caller:{kind:"lead",turnId},reason:"Pair phone",
+      })).rejects.toMatchObject({code:"user_direct",refusal:{where:expect.stringContaining("Android")}});
+    }
+    expect(ledger()).toEqual([]);
+  });
+
   it("refuses a user_direct action from Lead with a structured refusal that says where to click", async () => {
     const { binding } = createLoopbackBinding(db, { name: "iPhone" });
     const { turnId } = userTurn();

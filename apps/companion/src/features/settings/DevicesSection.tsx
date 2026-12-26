@@ -4,7 +4,8 @@ import {
 import type { AdminBinding, BindingDto } from '@pi-lead-child/protocol';
 import { useState, type ReactNode } from 'react';
 
-import { useLocale } from '@/i18n';
+import { useLocale, useMessages } from '@/i18n';
+import { phoneMessages } from './phone.messages';
 import { useCompanionRuntime } from '@/state/CompanionStateProvider';
 import { useConnectionPhase, useConnectionState } from '@/state/hooks';
 
@@ -24,12 +25,15 @@ export function DevicesSection() {
   const phase = useConnectionPhase();
   const paired = isDevicePaired(phase);
   const list = useBindingList(paired);
+  const phone = useMessages(phoneMessages);
 
   if (!paired) return <UnpairedNotice />;
 
   return (
     <Column gap="page-section">
       <DeviceList list={list} />
+      {isWeb && typeof window!=='undefined' && 'bytezardLead' in window ?
+        <Text size="note" tone="secondary">{phone.manageHint}</Text> : null}
       {isWeb ? <AddPhone onPaired={list.reload} /> : null}
     </Column>
   );

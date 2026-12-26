@@ -293,6 +293,26 @@ const AGENT_DEFAULT_ACTIONS = {
 
 // ── 设备（设置 → 设备 → 已配对设备）───────────────────────────────────────────────────────────
 
+const PHONE_TARGET: UiActionTargetKind<string> = {
+  type: "phone_access", label: "手机接入", idHint: "gateway",
+  load: (_env, id) => id === "gateway" ? id : null,
+  name: () => "Gateway", describe: () => ({}),
+};
+const PHONE_ACTIONS = {
+  manage: {
+    target: "phone_access", id: "manage", label: "管理手机接入", scope: "admin",
+    permission: "user_direct", changesRules: false, external: true, irreversible: true,
+    where: "桌面端设置 → 主机 → Android 手机接入", hint: "由用户在桌面上生成邀请码、核对配对码、确认或关闭手机接入",
+    defaultReason: "管理手机接入", available: () => AVAILABLE,
+    run: r => {
+      if (!r.env.services.phoneAccess) throw new Error("Desktop required");
+      return r.env.services.phoneAccess(r.input);
+    },
+    forLead: () => null,
+    detail: r => ({ operation: r.input.op }),
+  },
+} satisfies Record<string, UiActionDefinition<string, import("@pi-lead-child/protocol").UiActionInputOf<"phone_access","manage">>>;
+
 const SSH_TARGET: UiActionTargetKind<string> = {
   type: "ssh_host", label: "SSH 执行主机", idHint: "local",
   load: (_env, id) => id === "local" ? id : null,
@@ -1462,6 +1482,7 @@ export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTa
   runtime: RUNTIME_TARGET,
   model_family: MODEL_FAMILY_TARGET,
   agent_default: AGENT_DEFAULT_TARGET,
+  phone_access: PHONE_TARGET,
   ssh_host: SSH_TARGET,
   worker_route: ROUTE_TARGET,
   worker_transfer: TRANSFER_TARGET,
@@ -1523,6 +1544,7 @@ export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<s
   runtime: RUNTIME_ACTIONS,
   model_family: MODEL_FAMILY_ACTIONS,
   agent_default: AGENT_DEFAULT_ACTIONS,
+  phone_access: PHONE_ACTIONS,
   ssh_host: SSH_ACTIONS,
   worker_route: ROUTE_ACTIONS,
   worker_transfer: TRANSFER_ACTIONS,

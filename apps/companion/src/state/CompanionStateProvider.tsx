@@ -1,3 +1,4 @@
+import { deviceAdapter } from '@/data/deviceAdapter';
 import { createContext, useContext, useEffect, useState, type PropsWithChildren } from 'react';
 import { useStore } from 'zustand';
 
@@ -53,7 +54,7 @@ const connectivity: ConnectivitySource = {
   },
 };
 
-export const savedHosts = hostProfiles(profileStorage);
+export const savedHosts = hostProfiles(profileStorage,deviceAdapter);
 export const HostContext = createContext<{ profiles: Profiles; update: (profiles: Profiles) => void } | null>(null);
 
 export function CompanionStateProvider({ children }: PropsWithChildren) {
@@ -68,17 +69,21 @@ export function CompanionStateProvider({ children }: PropsWithChildren) {
   if (!profiles) return null;
   return (
     <HostContext.Provider value={{ profiles, update }}>
-      <HostRuntime key={profiles.active} id={profiles.active}>{children}</HostRuntime>
+      <HostRuntime key={profiles.active} id={profiles.active} certificate={profiles.hosts.find(h=>h.id===profiles.active)?.certificate}>{children}</HostRuntime>
     </HostContext.Provider>
   );
 }
 
-function HostRuntime({ id, children }: PropsWithChildren<{ id: string }>) {
+function HostRuntime({ id, children, certificate }: PropsWithChildren<{ id: string; certificate?: boolean }>) {
   const [platformCredentialStore] = useState(() => savedHosts.credentials(id));
   const [runtime] = useState(() => createCompanionStateRuntime({
     client: new ControlPlaneClient({
       // This app keeps the turns of topics apart from the main conversation (state/topics.ts).
       topics: true,
+      ...(certificate ? deviceAdapter?.transport(id) ?? {
+        fetch:async()=>{throw Error("Missing certificate transport");},
+        createWebSocket:()=>{throw Error("Missing certificate transport");},
+      } : {}),
       credentials: platformCredentialStore,
       randomBytes: platformRandomBytes,
       sha256: platformSha256,

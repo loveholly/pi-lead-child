@@ -6,3 +6,5 @@ export * from './credentialStore.ts';
 export * from './discovery.ts';
 export * from './loopbackAutoPair.ts';
 export * from './hostProfiles.ts';
+
+export * from './devicePairing.ts';

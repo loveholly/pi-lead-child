@@ -1,5 +1,6 @@
 // Paired control-plane: authenticated HTTP snapshots + WebSocket channel transport.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { PhoneAccess } from "./phone-access.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { ModelService } from "@pi-lead-child/model-service";
 import { authorizeInference, desktopModel, setDesktopModel, workerForToken, workerModel } from "@pi-lead-child/store";
@@ -343,6 +344,7 @@ export interface PairedServerOptions {
   // 所以同一台 Mac 上别的系统用户伪造 Origin 也配不上（docs/ARCHITECTURE.md 的回环自动配对一节）。
   loopbackAutoPairShellKey?: string;
   sshShellKey?: string;
+  phoneDataDir?: string;
   workerModels?: ModelService;
   prepareGateway?:(target:string)=>Promise<NonNullable<import("@pi-lead-child/protocol").SshView["migration"]>>;
   gatewayPlan?:(target:string)=>Promise<{digest:string;memory:boolean}>;
@@ -1086,7 +1088,7 @@ export async function startPairedServer(
 
   function requireAuth(req: IncomingMessage, scope?: Scope): { binding: Binding; scopes: Scope[] } {
     const token = bearerOf(req);
-    const binding = token ? authenticateToken(bridge.db, token) : null;
+    const binding = phones?.binding(req) ?? (token ? authenticateToken(bridge.db, token) : null);
     if (!binding && token) {
       const admin = adminTokenBinding(token, scope);
       if (admin) return { binding: admin, scopes: [ADMIN_SCOPE] };
@@ -1459,6 +1461,34 @@ export async function startPairedServer(
           if (res.headersSent) res.destroy();
           else json(req,res,502,{error:"Model request failed"});
         }
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/local/phones") {
+        const header=req.headers[SHELL_PAIRING_HEADER];
+        if (!phones || !opts.sshShellKey || typeof header!=="string" || !isLoopbackAddress(req.socket.remoteAddress)
+          || !isOwnWebOrigin(req.headers.origin??"") || Buffer.byteLength(header)!==Buffer.byteLength(opts.sshShellKey)
+          || !timingSafeEqual(Buffer.from(header),Buffer.from(opts.sshShellKey))) {
+          throw new HttpError(403,"forbidden","Desktop required");
+        }
+        const body=parseJson(await readBody(req,4096));
+        res.setHeader("cache-control","no-store");
+        try {
+          if(body.op==="revoke"){
+            const id=body.bindingId;
+            if(typeof id!=="number" || !Number.isSafeInteger(id) || !phones.isDevice(id))throw Error("device");
+            await runUiAction(bridge.db,{target:{type:"device",id},action:"revoke",caller:{kind:"user"},log:bridge.log});
+            phones.disconnect(id);
+            json(req,res,200,{});
+          }else if(body.op==="status"){
+            json(req,res,200,await phones.manage({op:"status"}));
+          }else{
+            const data=await runUiAction(bridge.db,{target:{type:"phone_access",id:"gateway"},action:"manage",input:body,
+              caller:{kind:"user"},services:{phoneAccess:input=>phones.manage(input)},log:bridge.log});
+            json(req,res,200,data.result);
+          }
+        }
+        catch {throw new HttpError(400,"invalid_request","Cannot update phone access");}
         return;
       }
 
@@ -2198,6 +2228,7 @@ export async function startPairedServer(
         // 转调操作层（device 的 revoke，user_direct）：Lead 的 perform_action 调同一个操作，总是被拒。
         await performUiActionAsUser(req, caller, { target: { type: "device", id: bindingId }, action: "revoke" });
         // 已连着的 WebSocket 在下一条事件或命令时按 4001 断开（deliverGatewayEvent / handleClient）。
+        phones?.disconnect(bindingId);
         bridge.log(`[gateway] binding #${bindingId} revoked`);
         json(req, res, 200, { binding: adminBinding(getBinding(bridge.db, bindingId)!) });
         return;
@@ -3573,6 +3604,7 @@ export async function startPairedServer(
   void tunnels.sync().catch(()=>bridge.log("[worker] unavailable SSH relay"));
   const workers = new WorkerConnections(bridge.db,opts.workerModels);
   const wss = new WebSocketServer({ noServer: true, maxPayload: Math.max(maxBodyBytes, CHAT_SEND_MAX_BYTES) });
+  const phones=opts.phoneDataDir ? new PhoneAccess(bridge.db,opts.phoneDataDir,server) : undefined;
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.pathname === "/v2/worker/connect") {
@@ -3605,7 +3637,7 @@ export async function startPairedServer(
       const issued = wsTickets.get(oneTime);
       wsTickets.delete(oneTime);
       if (issued && issued.expiresAt > Date.now()) binding = getBinding(bridge.db, issued.bindingId);
-      if (binding?.status !== "active") binding = null;
+      if (binding?.status !== "active" || (phones && !phones.matches(req,binding))) binding = null;
     } else {
       const token = bearerOf(req);
       binding = token ? authenticateToken(bridge.db, token) : null;
@@ -3954,6 +3986,7 @@ export async function startPairedServer(
     throw err;
   }
   const port = (server.address() as AddressInfo).port;
+  await phones?.restore().catch(()=>bridge.log("[gateway] phone listener unavailable"));
   bridge.log(`[gateway] paired plane listening on ${listenHost}:${port}`);
   return {
     port,
@@ -3984,6 +4017,7 @@ export async function startPairedServer(
       clearNodeInterval(outboxTimer);
       clearNodeInterval(heartbeatTimer);
       for (const close of [...extraListeners.values()]) void close();
+      phones?.close();
       tunnels.close();
       workers.close();
       for (const client of wss.clients) client.terminate();

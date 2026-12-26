@@ -76,7 +76,7 @@ describe("sandboxPolicy", () => {
     for (const path of [".ssh", ".aws", ".config/gh/hosts.yml", ".netrc", ".kube", ".config/acme"]) {
       expect(policy.denyRead).not.toContain(`${home}/${path}`);
     }
-    expect(policy.denyRead).toEqual(expect.arrayContaining(["/data/config.json", "/data/cli-credential.json", "/data/connections.key", "/data/shell-pairing.key"]));
+    expect(policy.denyRead).toEqual(expect.arrayContaining(["/data/config.json", "/data/cli-credential.json", "/data/connections.key", "/data/shell-pairing.key", "/data/phone-access"]));
     // 账本本身能读：Lead 排查问题要用。
     expect(policy.denyRead).not.toContain("/data/plc.db");
   });
@@ -374,7 +374,7 @@ describe("folder-type denied paths on Linux", () => {
     const dataDir = join(home, ".local/share/bytezard-lead");
     const linux = sandboxPolicy({ role: "executor", writable: [], home, dataDir, env: {}, platform: "linux" });
     expect(linux.denyDirectories).toEqual(expect.arrayContaining([
-      join(home, ".config/systemd/user"), join(home, ".ssh"), join(dataDir, "agent"), join(dataDir, "backups"),
+      join(home, ".config/systemd/user"), join(home, ".ssh"), join(dataDir, "agent"), join(dataDir, "backups"), join(dataDir, "phone-access"),
     ]));
     expect(linux.hostWrittenDirs).toEqual([dataDir]);
     for (const entry of SANDBOX_DENY_WRITE_HOME_MACOS_ONLY) expect(linux.denyWrite).not.toContain(join(home, entry));

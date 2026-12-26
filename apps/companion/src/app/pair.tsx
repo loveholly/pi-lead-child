@@ -1,3 +1,4 @@
+import { AcceptPhone } from '@/features/settings/AcceptPhone';
 import {
   Box, Button, Card, Column, Dot, Icon, IconButton, isWeb, platformOS, Pressable, Row, Screen, Text, TextField,
 } from '@pi-lead-child/components';
@@ -21,6 +22,7 @@ export default function PairScreen() {
   const leadName = useLeadName();
   const m = useMessages(pairingMessages);
   const controlPlaneError = useControlPlaneError();
+  const [device,setDevice]=useState('');
   const [invitation, setInvitation] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [code, setCode] = useState('');
@@ -66,6 +68,7 @@ export default function PairScreen() {
   const submitSocket = async (value = invitation) => {
     const uri = value.trim();
     if (!uri) return;
+    if (!isWeb && uri.startsWith('plc-pair://device?')) { setDevice(uri); return; }
     setSubmitting(true);
     setFormError(null);
     try {
@@ -92,6 +95,7 @@ export default function PairScreen() {
   const invitationDisabled = submitting || !invitation.trim();
   const manualDisabled = submitting || !endpoint.trim() || !code.trim();
 
+  if (device) return <AcceptPhone uri={device} onPaired={()=>router.replace("/")} close={()=>{setDevice('');setInvitation('');}}/>;
   if (scannerOpen && !isWeb) {
     return <PairingScanner onClose={() => setScannerOpen(false)} onScanned={handleScanned} />;
   }

@@ -7627,6 +7627,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
         port,
         host,
         ...(process.env.PLC_GATEWAY_HEARTBEAT_MS ? { heartbeatMs: Number(process.env.PLC_GATEWAY_HEARTBEAT_MS) } : {}),
+        phoneDataDir: opts.dataDir,
         sshShellKey: shellPairingKey(),
         prepareGateway:target=>prepareManaged(opts.dataDir,target),
         gatewayPlan:target=>transferGateway({source:opts.dataDir,target}),

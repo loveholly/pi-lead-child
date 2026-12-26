@@ -3,6 +3,7 @@ import { Button, Card, ChoiceGroup, Column, Row, Text, TextField, copyText } fro
 import type { SshHost, SshRequest, SshView } from '@pi-lead-child/protocol';
 import { useModelSettings } from '@/state/hooks';
 import { useMessages } from '@/i18n';
+import { useGatewayMove } from './gatewayMove';
 import { sshMessages } from './ssh.messages';
 
 export type MacChoice={source:'local'|'gateway';model:string};
@@ -29,6 +30,12 @@ export async function localSsh(request: SshRequest, signal?: AbortSignal): Promi
   return value;
 }
 
+function operationError(m:Messages,code:string) {
+  const key = (['timeout','moveFailed','recover','dependencies','sqlite','gatewayPort','gatewayPackage','gatewayNode','gatewayData','gatewayVersion','auth','network','hostKey','python','migration','ssh','target','runtime','model','busy','noTunnel','setup','failedSetup','runtimeMissing'] as const)
+    .find(k => code===k);
+  return key ? m[key] : m.error;
+}
+
 // Keep a single request in flight. A timed out install may still finish on the server.
 function useOperation(m: Messages) {
   const active = useRef<AbortController | null>(null);
@@ -47,9 +54,7 @@ function useOperation(m: Messages) {
     } catch (e) {
       if (active.current !== controller) return;
       const code = e instanceof Error ? e.message : '';
-      const key = (['moveFailed','recover','dependencies','sqlite','gatewayPort','gatewayPackage','gatewayNode','gatewayData','gatewayVersion','auth','network','hostKey','python','migration','ssh','target','runtime','model','busy','noTunnel','setup','failedSetup','runtimeMissing'] as const)
-        .find(k => code===k);
-      setError(controller.signal.aborted ? m.timeout : key ? m[key] : m.error);
+      setError(controller.signal.aborted ? m.timeout : operationError(m,code));
     } finally {
       clearTimeout(timer);
       if (active.current === controller) { active.current = null; setBusy(''); }
@@ -62,17 +67,19 @@ function HostPicker({target, change, busy}: {target:string; change:(v:string)=>v
   const m = useMessages(sshMessages);
   const [aliases, setAliases] = useState<string[]>([]);
   const [failed, setFailed] = useState(false);
+  const [lookup,setLookup]=useState(!target);
   useEffect(() => {
+    if(!lookup)return;
     const controller = new AbortController();
     const timer = setTimeout(()=>controller.abort(), 8000);
     localSsh({op:'aliases'},controller.signal).then(result=>setAliases(result.aliases ?? []))
       .catch(()=>setFailed(true)).finally(()=>clearTimeout(timer));
     return ()=>{ clearTimeout(timer); controller.abort(); };
-  },[]);
+  },[lookup]);
   const choices = aliases.filter(name=>name.toLowerCase().includes(target.trim().toLowerCase())).slice(0,6);
   return <Column gap="card-row">
     <Text size="note" tone="secondary">{m.hostHint}</Text>
-    <TextField value={target} onChangeText={change} disabled={busy} placeholder={m.alias} variant="filled" size="sm" autoCapitalize="none" autoCorrect={false}/>
+    <TextField value={target} onChangeText={value=>{setLookup(true);change(value);}} disabled={busy} placeholder={m.alias} variant="filled" size="sm" autoCapitalize="none" autoCorrect={false}/>
     {failed ? <Text size="note" tone="muted">{m.aliasesError}</Text> : null}
     {choices.length && !aliases.includes(target) ? <ChoiceGroup variant="cards" accessibilityLabel={m.alias}
       disabled={busy} options={choices.map(id=>({id,label:id}))} onSelect={change}/> : null}
@@ -81,13 +88,17 @@ function HostPicker({target, change, busy}: {target:string; change:(v:string)=>v
 
 export function GatewayMove({close}: {close:()=>void}) {
   const m = useMessages(sshMessages);
-  const [target,setTarget] = useState('');
   const bridge=desktopGateway();
+  const {move,session}=useGatewayMove(bridge);
+  const [target,setTarget] = useState(move?.target??'');
   const [manual,setManual]=useState(false);
   const managed=!!bridge&&!manual;
-  const [migration,setMigration] = useState<SshView['migration']>();
+  const [manualPlan,setMigration] = useState<SshView['migration']>();
+  const migration=managed ? (move?.phase==='ready'?move.plan:undefined) : manualPlan;
   const [copied,setCopied] = useState(false);
-  const {run,busy,error,clear} = useOperation(m);
+  const {run,busy,error:requestError,clear:clearRequest} = useOperation(m);
+  const error=move?.phase==='failed'?operationError(m,move.error):requestError;
+  function clear(){ session?.clear(); clearRequest(); }
   const command=migration?'plc gateway move '+migration.target+' --confirm '+migration.digest+(migration.memory?' --dump "$PG_DUMP"':''):'';
   return <Column gap="card-row">
     <Text size="card-title" weight="bold">{managed?m.transferGateway:m.move}</Text>
@@ -101,11 +112,7 @@ export function GatewayMove({close}: {close:()=>void}) {
       {migration.memory ? <Text size="note" tone="warning-dark">{m.memoryBlock}</Text> : null}
       {migration.modelReady && !migration.busy && !migration.memory ? <>
         <Text size="note" tone="warning-dark">{m.releaseWarning}</Text>
-        <Button label={busy||m.activate} disabled={!!busy} onPress={()=>void run(m.cutover,async()=>{
-          const outcome=await bridge!.activate(migration.target,migration.digest);
-          if(outcome==='recover')throw new Error('recover');
-          if(outcome!=='cancelled' && outcome!=='connected')throw new Error('moveFailed');
-        },3600000)}/>
+        <Button label={m.activate} onPress={()=>void session?.activate()}/>
       </> : null}
     </> : migration?.busy ? <Text role="alert" size="note" tone="warning-dark">{m.returnFirst}</Text> : migration ? <>
       <Text size="note">{m.moving}</Text>
@@ -115,11 +122,15 @@ export function GatewayMove({close}: {close:()=>void}) {
         onPress={()=>void copyText(command).then(setCopied)}/>
     </> : null}
     <Row gap="actions">
-      <Button label={busy||(managed?m.installGateway:m.checkMove)} variant={migration?"outline":"solid"} disabled={!!busy||!target.trim()} onPress={()=>void run(managed?m.preparingGateway:m.checkingMigration,async signal=>{
+      <Button label={busy||(managed?m.installGateway:m.checkMove)} variant={migration?"outline":"solid"} disabled={!!busy||!target.trim()} onPress={()=>{
         setMigration(undefined); setCopied(false);
-        setMigration((await localSsh({op:managed?'prepare':'plan',target:target.trim()},signal)).migration);
-      },managed?960000:50000)}/>
-      <Button label={m.cancel} variant="outline" disabled={!!busy} onPress={close}/>
+        const host=target.trim();
+        if(managed)void session?.prepare(host,signal=>localSsh({op:'prepare',target:host},signal));
+        else void run(m.checkingMigration,async signal=>{
+          setMigration((await localSsh({op:'plan',target:host},signal)).migration);
+        });
+      }}/>
+      <Button label={m.cancel} variant="outline" disabled={!!busy} onPress={()=>{clear();close();}}/>
     </Row>
     {bridge && !busy ? <Button variant="ghost" label={managed?m.manualMove:m.transferGateway}
       onPress={()=>{setManual(!manual);setMigration(undefined);clear();}}/> : null}

@@ -1,8 +1,11 @@
 import { useContext, useEffect, useState } from 'react';
 import { Badge, Button, Card, Column, Row, Text, TextField, isWeb } from '@pi-lead-child/components';
 import { ControlPlaneClientError, hostEndpoint, type Profiles, type HostStatus } from '@pi-lead-child/client';
+import { AcceptPhone } from '@/features/settings/AcceptPhone';
+import { PhoneAccessPanel } from '@/features/settings/PhoneAccessPanel';
 import { PairingScanner } from '@/components/PairingScanner';
 import { platformRandomBytes } from '@/data/platformCrypto';
+import { useGatewayMove } from '@/features/settings/gatewayMove';
 import { GatewayMove, desktopGateway } from '@/features/settings/WorkerSettings';
 import { sshMessages } from '@/features/settings/ssh.messages';
 import { SshHosts } from '@/features/settings/SshHosts';
@@ -17,10 +20,17 @@ export default function HostsRoute() {
   const ssh = useMessages(sshMessages);
   const [panel,setPanel] = useState<'pair'|'move'>();
   const bridge=desktopGateway();
+  const {move}=useGatewayMove(bridge);
+  const switched=move?.phase==='connected';
   const [tunnel,setTunnel]=useState<string|null|undefined>(bridge?undefined:null);
   useEffect(()=>{
-    if(bridge)void bridge.target().then(setTunnel).catch(()=>setTunnel(null));
-  },[bridge]);
+    let live=true;
+    if(bridge)void bridge.target().then(value=>{if(live)setTunnel(value);}).catch(()=>{});
+    return ()=>{live=false;};
+  },[bridge,switched]);
+  useEffect(()=>{
+    if(move?.phase==='ready'||move?.phase==='failed')setPanel('move');
+  },[move]);
   const [paired,setPaired] = useState(false);
   const state = useContext(HostContext);
   const runtime = useCompanionRuntime();
@@ -54,6 +64,7 @@ export default function HostsRoute() {
   const gateways = [{id:'',endpoint:tunnel || (desktop?m.local:m.original)}, ...profiles.hosts];
   const local = desktop && !profiles.active && tunnel===null;
   const remote = !!profiles.active || !!tunnel;
+  const progress=!remote && move && move.phase!=='ready' && move.phase!=='failed' ? move : undefined;
   const current = gateways.find(h=>h.id===profiles.active);
   const address = local ? location.host : remote ? current?.endpoint : undefined;
   function show(next?:'pair'|'move') {
@@ -82,6 +93,20 @@ export default function HostsRoute() {
   };
   let endpoint = '';
   try { endpoint = hostEndpoint(link.trim()); } catch { /* incomplete input */ }
+  if (progress) return (
+    <SettingsPage title={m.title} description={m.hint}>
+      <Card p="page-card" rounded="xl" gap="card-row">
+        <Text size="card-title" weight="extrabold">{ssh.transferGateway}</Text>
+        <Text size="body" weight="bold">{progress.target}</Text>
+        {progress.phase==='recover'||progress.phase==='unknown' ?
+          <Text role="alert" size="note" tone="danger-dark">{progress.phase==='recover'?ssh.recover:ssh.unknownMove}</Text> : <>
+            <Text size="body">{progress.phase==='preparing'?ssh.preparingGateway:progress.phase==='moving'?ssh.cutover:m.connecting}</Text>
+            <Text size="note" tone="secondary">{ssh.backgroundMove}</Text>
+          </>}
+      </Card>
+    </SettingsPage>
+  );
+  if (!isWeb && link.trim().startsWith('plc-pair://device?')) return <AcceptPhone uri={link.trim()} close={()=>setLink('')}/>;
   if (scanning) return <PairingScanner onClose={() => setScanning(false)} onScanned={uri => {
     setScanning(false);
     setLink(uri);
@@ -127,6 +152,7 @@ export default function HostsRoute() {
             </>}
           {error ? <Text role="alert" size="note" tone="danger-dark">{error}</Text> : null}
         </Card>
+        {bridge && !profiles.active && tunnel!==undefined ? <PhoneAccessPanel remote={!!tunnel}/> : null}
         {tunnel!==undefined ? <SshHosts remote={!!tunnel}/> : null}
         {status?.offers?.map(offer => (
           <Card key={offer.id} p="page-card" rounded="xl" gap="card-row">

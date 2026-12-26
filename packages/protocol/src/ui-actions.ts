@@ -146,7 +146,7 @@ export const ActionPermissionSchema = Type.Union([
 //   model_family  一家模型（工单 #647）：停用、启用。编号是家族（gpt、claude、gemini……，runtime 的 model-family.ts）。
 //   agent_default  用户定的缺省执行者或缺省核查员（工单 #735，runtime 的 agent-defaults.ts）：定、清掉。编号是 executor 或 reviewer。
 export const UI_ACTION_TARGET_TYPES = [
-  "runtime", "model_family", "agent_default", "device", "worker_transfer", "worker_route", "ssh_host", "approval", "decision", "channel_card", "channel_conversation", "channel_policy", "channel_handbook", "lead_model", "lead_context",
+  "runtime", "model_family", "agent_default", "device", "worker_transfer", "worker_route", "ssh_host", "phone_access", "approval", "decision", "channel_card", "channel_conversation", "channel_policy", "channel_handbook", "lead_model", "lead_context",
   "reminder", "workspace", "milestone", "rule_change", "lead_queue", "timer", "timer_request", "follow_up", "reply_style",
   "model_settings", "memory_settings", "core_memory", "core_memory_change", "memory_fact", "setup_hint",
   "widget_board", "widget", "channel_connection", "channel_subscriptions", "connections", "connection", "skills", "skill", "host_bypass",
@@ -199,6 +199,15 @@ export const UI_ACTION_INPUT_SCHEMAS = {
     }),
     // 清掉：各入口回到原来的规则。
     clear: Empty,
+  },
+  phone_access: {
+    manage: StrictObject({
+      op: Type.Union([Type.Literal("invite"), Type.Literal("cancel"), Type.Literal("approve"), Type.Literal("disable")]),
+      name: Type.Optional(Type.String({maxLength:80})),
+      endpoint: Type.Optional(Type.String({maxLength:300})),
+      id: Type.Optional(Type.String({pattern:"^[0-9a-f]{32}$"})),
+      code: Type.Optional(Type.String({pattern:"^[0-9]{6}$"})),
+    }),
   },
   ssh_host: {
     manage: StrictObject({

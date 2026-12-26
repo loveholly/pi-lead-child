@@ -1,9 +1,10 @@
+import { registerDevice, type DeviceAdapter } from './devicePairing.ts';
 import { parseSocketPairingUri, bytesToHex } from '@pi-lead-child/protocol';
 import { ControlPlaneClient } from './controlPlaneClient.ts';
 import { createJsonCredentialStore, type KeyValueStorage } from './credentialStore.ts';
 import { discoverHost } from './discovery.ts';
 
-export interface HostProfile { id: string; endpoint: string; instanceId: string | null }
+export interface HostProfile { id: string; endpoint: string; instanceId: string | null; certificate?: true }
 export interface Profiles { active: string; hosts: HostProfile[] }
 const INDEX = 'plc.hosts.v1';
 const ID = /^[a-f0-9]{32}$/;
@@ -17,7 +18,7 @@ export function hostEndpoint(uri: string): string {
   return url.toString().replace(/\/v1\/paired\/connect\/?$/, '');
 }
 
-export function hostProfiles(storage: KeyValueStorage) {
+export function hostProfiles(storage: KeyValueStorage,devices?:DeviceAdapter) {
   const credentials = (id: string) => {
     if (id && !ID.test(id)) throw new Error('Invalid host ID');
     return createJsonCredentialStore(storage, id ? 'plc.host.' + id : undefined);
@@ -50,7 +51,22 @@ export function hostProfiles(storage: KeyValueStorage) {
       if (!id || list.active === id) throw new Error('Cannot remove active host');
       const next = await write({ ...list, hosts: list.hosts.filter(h => h.id !== id) });
       await credentials(id).clear();
+      if(list.hosts.find(h=>h.id===id)?.certificate)await devices?.forget(id);
       return next;
+    },
+    async pairDevice(uri:string,randomBytes:(n:number)=>Promise<Uint8Array>,onCode:(code:string)=>void,signal:AbortSignal) {
+      if(!devices)throw Error('unsupported');
+      const {profile:id,instanceId,credentials:record}=await registerDevice(devices,uri,randomBytes,onCode,signal);
+      const store=credentials(id);
+      try {
+        const list=await read();
+        await store.save(record);
+        return await write({active:id,hosts:[...list.hosts,{id,endpoint:record.baseUrl,instanceId,certificate:true}]});
+      } catch(error) {
+        await store.clear().catch(()=>{});
+        await devices.forget(id).catch(()=>{});
+        throw error;
+      }
     },
     async add(uri: string, randomBytes: (length: number) => Promise<Uint8Array>, signal?: AbortSignal) {
       const endpoint = hostEndpoint(uri);

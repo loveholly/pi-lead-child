@@ -87,3 +87,82 @@ it('labels an SSH-connected Gateway as remote even in the original desktop profi
   expect(screen.getByText('build-box')).toBeTruthy();
   expect(screen.queryByText('Gateway on this computer')).toBeNull();
 });
+
+it.each(['connected','recover','failed','cancelled','unknown'] as const)('keeps one desktop migration across menu changes through %s',async outcome=>{
+  let target:string|null=null;
+  const preparation=Promise.withResolvers<Response>();
+  const activation=Promise.withResolvers<string>();
+  const activate=vi.fn(()=>activation.promise);
+  vi.stubGlobal('bytezardLead',{gateway:{target:async()=>target,activate}});
+  const prepare=vi.fn(()=>preparation.promise);
+  vi.stubGlobal('fetch',async (_url:string,init:RequestInit)=>{
+    const {op}=JSON.parse(String(init.body));
+    return op==='aliases'?Response.json({hosts:[],aliases:['build-box']}):prepare();
+  });
+  const open=()=>renderUI(<HostsRoute/>);
+  open();
+  fireEvent.click(await screen.findByText('Move Gateway to server'));
+  fireEvent.click(await screen.findByText('build-box'));
+  fireEvent.click(screen.getByText('Install and check Gateway'));
+  cleanup();
+  open();
+  expect(await screen.findByText(/Installing and checking/)).toBeTruthy();
+  expect(screen.queryByText('Install and check Gateway')).toBeNull();
+  preparation.resolve(Response.json({hosts:[],migration:{target:'build-box',busy:false,memory:false,digest:'abc',model:'example/model',modelReady:true}}));
+  fireEvent.click(await screen.findByText('Back up and move'));
+  cleanup();
+  open();
+  expect(await screen.findByText(/Backing up/)).toBeTruthy();
+  expect(screen.getByText('build-box')).toBeTruthy();
+  expect(screen.queryByText('Back up and move')).toBeNull();
+  expect(screen.queryByText('Install and check Gateway')).toBeNull();
+  cleanup();
+  if(outcome==='connected')target='build-box';
+  if(outcome==='unknown')activation.reject(new Error('lost IPC'));
+  else activation.resolve(outcome);
+  open();
+  const result={unknown:/Could not confirm/,connected:'Remote Gateway',recover:/source is retired/,failed:/Could not finish migration/,cancelled:'Back up and move'};
+  expect(await screen.findByText(result[outcome])).toBeTruthy();
+  expect(screen.queryByText(/Backing up/)).toBeNull();
+  if(outcome==='recover'||outcome==='unknown')expect(screen.queryByText('Install and check Gateway')).toBeNull();
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(activate).toHaveBeenCalledExactlyOnceWith('build-box','abc');
+});
+
+it('offers phone access for local and SSH-managed Gateways and requires a human approval',async()=>{
+  for(const remote of [false,true]){
+    vi.stubGlobal('bytezardLead',{gateway:{target:async()=>remote?'build-box':null}});
+    const ops:string[]=[];
+    const endpoint='https://192.168.0.8:47443';
+    let invited=false;
+    const id='a'.repeat(32);
+    vi.stubGlobal('fetch',async (url:string,init:RequestInit)=>{
+      expect(url).toBe('/v1/local/phones');
+      const request=JSON.parse(String(init.body));
+      ops.push(request.op);
+      if(request.op==='invite'){
+        expect(request.endpoint).toBe(endpoint);
+        invited=true;
+        return Response.json({id,qr:{size:1,rows:['1']}});
+      }
+      if(request.op==='approve'){
+        expect(request).toEqual({op:'approve',id,code:'123456'});
+        return Response.json({});
+      }
+      return Response.json({enabled:invited,endpoint:invited?endpoint:undefined,addresses:['192.168.0.8'],devices:ops.includes('approve')?[{id:3,name:'Android'}]:[],
+        pending:invited?{id,code:'123456',name:'Android',done:ops.includes('approve')}:undefined});
+    });
+    renderUI(<HostsRoute/>);
+    fireEvent.click(await screen.findByText('Pair or manage phones'));
+    const input=await screen.findByPlaceholderText('https://host.example.com:47443') as HTMLInputElement;
+    expect(input.value).toBe(remote?'':endpoint);
+    if(remote)fireEvent.change(input,{target:{value:endpoint}});
+    fireEvent.click(screen.getByText('Start access and show QR code'));
+    expect(await screen.findByText('123456')).toBeTruthy();
+    expect(ops).toEqual(['status','invite','status']);
+    fireEvent.click(screen.getByText('Trust this phone'));
+    expect(await screen.findByText(/Certificate issued/)).toBeTruthy();
+    expect(ops).toContain('approve');
+    cleanup();
+  }
+});

@@ -70,7 +70,8 @@
         }
       ],
       "expo-document-picker",
-      "./plugins/withLanCleartext"
+      "./plugins/withLanCleartext",
+      "./plugins/withPhone"
     ],
     "experiments": {
       "typedRoutes": true,
