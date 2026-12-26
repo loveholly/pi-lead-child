@@ -45,3 +45,11 @@ it('blocks malformed invitations without sending any data', () => {
   expect(screen.queryByText('Request access')).toBeNull();
   expect(state.pairDevice).not.toHaveBeenCalled();
 });
+
+it('explains when a certificate was issued but the first authenticated request failed', async () => {
+  state.pairDevice.mockRejectedValueOnce(new Error('handshake'));
+  renderUI(<AcceptPhone uri={uri} close={vi.fn()}/>);
+  fireEvent.click(screen.getByText('Request access'));
+  expect(await screen.findByText(/first authenticated request failed/)).toBeTruthy();
+  expect(screen.queryByText(/Check the network/)).toBeNull();
+});

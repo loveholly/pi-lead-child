@@ -78,10 +78,16 @@ export async function registerDevice(
       )
         throw Error('identity');
       const { endpoint } = invitation;
-      const response = await adapter.transport(profile).fetch(endpoint + '/v1/host', {
-        signal,
-        headers: { authorization: 'Bearer ' + reply.token },
-      });
+      let response: Response;
+      try {
+        response = await adapter.transport(profile).fetch(endpoint + '/v1/host', {
+          signal,
+          headers: { authorization: 'Bearer ' + reply.token },
+        });
+      } catch {
+        check();
+        throw Error('handshake');
+      }
       if (!response.ok) throw Error('handshake');
       const { instanceId, protocol } = await response.json();
       if (protocol !== PROTOCOL_VERSION || !/^[a-f0-9-]{36}$/.test(instanceId)) throw Error('protocol');

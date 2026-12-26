@@ -9,7 +9,7 @@ type Status = {
   enabled: boolean;
   endpoint?: string;
   addresses: string[];
-  devices: { id: number; name: string }[];
+  devices: { id: number; name: string; seen?: string | null }[];
   pending?: { id: string; qr?: QrMatrix; code?: string; name: string; approved?: boolean; done?: boolean };
 };
 async function desktop<T>(op: string, args: object = {}): Promise<T> {
@@ -35,6 +35,10 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
   const [confirm, setConfirm] = useState<number | 'stop'>();
   const generation = useRef(0);
   const pending = status?.pending;
+  // A completed invitation only means the certificate was issued. The Gateway
+  // records "seen" on the first authenticated request, newest binding first.
+  const awaitingFirstUse = pending?.done && status?.devices[0]?.seen === null;
+  const firstUsePolls = useRef(0);
   async function refresh() {
     const request = ++generation.current;
     const next = await desktop<Status>('status');
@@ -55,23 +59,26 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
     };
   }, [open]);
   useEffect(() => {
-    if (!open || !pending || pending.done || busy) return;
+    if (!open || !pending || busy) return;
+    if (!pending.done) firstUsePolls.current = 0;
+    else if (!awaitingFirstUse || firstUsePolls.current >= 16) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
+      if (pending?.done) firstUsePolls.current++;
       try {
         await refresh();
       } catch {
         if (live) setFailed(true);
       }
-      if (live) timer = setTimeout(poll, 1800);
+      if (live && (!pending?.done || firstUsePolls.current < 16)) timer = setTimeout(poll, 1800);
     }
     timer = setTimeout(poll, 1800);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [open, pending, busy]);
+  }, [open, pending, busy, awaitingFirstUse]);
   async function change(op: string, args: object = {}) {
     if (busy) return;
     generation.current++;
@@ -167,11 +174,6 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
                 </Column>
               ) : (
                 <>
-                  {pending?.done && status.devices.length > 0 ? (
-                    <Text size="note" tone="success-dark">
-                      {m.ready}
-                    </Text>
-                  ) : null}
                   {!status.enabled ? (
                     <>
                       <Text size="label">{m.address}</Text>
@@ -203,9 +205,12 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
               )}
               {status.devices.map((device) => (
                 <Row key={device.id} items="center" gap="actions">
-                  <Text flex={1} size="body">
-                    {device.name} · #{device.id}
-                  </Text>
+                  <Column flex={1} gap="inline-item">
+                    <Text size="body">{device.name} · #{device.id}</Text>
+                    <Text size="note" tone={device.seen ? 'success-dark' : 'secondary'}>
+                      {device.seen ? m.verified : m.issued}
+                    </Text>
+                  </Column>
                   <Button
                     variant="outline"
                     disabled={busy}

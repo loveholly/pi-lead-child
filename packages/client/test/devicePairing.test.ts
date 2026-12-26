@@ -82,3 +82,11 @@ it('discards keys on incompatible protocol or cancellation without switching the
   expect(forget).toHaveBeenCalledTimes(2);
   expect(storage.size).toBe(0);
 });
+
+it('distinguishes failed first certificate use from enrollment and removes the unused key', async () => {
+  const { open, storage, fetcher, forget } = setup();
+  fetcher.mockRejectedValueOnce(new Error('native transport error'));
+  await expect(open().pairDevice(uri, random, vi.fn(), new AbortController().signal)).rejects.toThrow('handshake');
+  expect(forget).toHaveBeenCalledOnce();
+  expect(storage.size).toBe(0);
+});

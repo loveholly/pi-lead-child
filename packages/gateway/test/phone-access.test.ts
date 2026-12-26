@@ -103,6 +103,7 @@ it("issues a phone certificate only after approval, survives restart and revokes
     const me = "/v1/paired/me";
     expect((await call(me, undefined, undefined, token)).status).toBe(401);
     expect((await call(me, undefined, cert, "wrong")).status).toBe(401);
+    expect((await status()).devices[0]).toMatchObject({ id: binding.id, seen: null });
     expect((await call("/v1/local/phones", {}, cert, token)).status).toBe(403);
     expect(
       (await fetch("http://127.0.0.1:" + server.port + me, { headers: { authorization: "Bearer " + token } }))
@@ -111,6 +112,7 @@ it("issues a phone certificate only after approval, survives restart and revokes
     await server.close();
     server = await start();
     expect((await call(me, undefined, cert, token)).value.binding.id).toBe(binding.id);
+    expect((await status()).devices[0]).toMatchObject({ id: binding.id, seen: expect.any(String) });
     const renew = "/v1/mobile/renew";
     expect((await call(renew, {}, cert, token)).value.cert).toBeUndefined();
     const later = Date.now() + 61 * 86_400_000;

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import type { InstallProgress } from "../src/install.js";
 import type { InstallView } from "../src/install-view.js";
+import * as bundle from "../src/runtime-bundle.js";
 import { IPC, startShell, type ShellElectron, type ShellOptions } from "../src/main.js";
 import { DEFAULT_LEAD_NAME } from "@pi-lead-child/protocol";
 
@@ -127,7 +128,7 @@ function fakeElectron(o: { packaged?: boolean; inApplications?: boolean; languag
     shell: { openExternal: vi.fn(async () => {}), openPath: vi.fn(async () => "") },
     clipboard: { writeText: vi.fn() },
     Menu: { buildFromTemplate: vi.fn((template: unknown) => template), setApplicationMenu: vi.fn() },
-    dialog: { showMessageBox: vi.fn(async (..._args: unknown[]) => ({ response: 0 })) },
+    dialog: { showErrorBox: vi.fn(), showMessageBox: vi.fn(async (..._args: unknown[]) => ({ response: 0 })) },
     // 缺省当作发不了通知：别的测试不去连 plc.sock。
     Notification: FakeNotification,
     session: {
@@ -216,6 +217,25 @@ function setup(o: Parameters<typeof fakeElectron>[0] & {
 }
 
 describe("startShell", () => {
+  it("updates the packaged client runtime before opening an already migrated Gateway", async () => {
+    const shell = setup({ packaged: true });
+    const current = join(shell.dataDir, "runtime/current");
+    const resources = join(shell.distDir, "..", "runtime");
+    mkdirSync(current, { recursive: true });
+    mkdirSync(resources, { recursive: true });
+    writeFileSync(join(current, "release.json"), JSON.stringify({version:"1.0.0-beta.2"}));
+    writeFileSync(join(shell.dataDir, "primary.retired"), "{}");
+    writeFileSync(join(resources, "bytezard-lead-runtime-1.0.0-beta.3-arm64.tar.gz"), "");
+    const unpack = vi.spyOn(bundle,"unpackRuntime").mockRejectedValue(new Error("stop at extraction"));
+    try {
+      await shell.ready();
+      expect(unpack).toHaveBeenCalledWith(expect.objectContaining({
+        bundled:expect.objectContaining({version:"1.0.0-beta.3"}),
+      }));
+      expect(shell.runInstall).not.toHaveBeenCalled();
+    } finally { unpack.mockRestore(); }
+  });
+
   it("accepts a migration only from the trusted main frame and cancels by default", async () => {
     const shell = setup();
     await shell.ready();

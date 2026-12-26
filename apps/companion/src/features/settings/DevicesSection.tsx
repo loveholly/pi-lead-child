@@ -2,13 +2,15 @@ import {
   Badge, Box, Button, Card, Code, Column, Icon, isWeb, Row, Text, type IconName,
 } from '@pi-lead-child/components';
 import type { AdminBinding, BindingDto } from '@pi-lead-child/protocol';
-import { useState, type ReactNode } from 'react';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
 
 import { useLocale, useMessages } from '@/i18n';
 import { phoneMessages } from './phone.messages';
-import { useCompanionRuntime } from '@/state/CompanionStateProvider';
+import { HostContext, useCompanionRuntime } from '@/state/CompanionStateProvider';
 import { useConnectionPhase, useConnectionState } from '@/state/hooks';
 
+import { desktopGateway } from './WorkerSettings';
+import { PhoneAccessPanel } from './PhoneAccessPanel';
 import { AddPhone } from './AddPhone';
 import {
   bindingKindLabel, canRevokeBinding, lastSeenLabel, reasonText, sortBindings,
@@ -26,15 +28,26 @@ export function DevicesSection() {
   const paired = isDevicePaired(phase);
   const list = useBindingList(paired);
   const phone = useMessages(phoneMessages);
+  const hosts = useContext(HostContext);
+  const bridge = isWeb && !hosts?.profiles.active ? desktopGateway() : undefined;
+  const [remote, setRemote] = useState<boolean>();
+  useEffect(() => {
+    let live = true;
+    if (bridge) void bridge.target().then(target => {
+      if (live) setRemote(!!target);
+    }).catch(() => { if (live) setRemote(undefined); });
+    return () => { live = false; };
+  }, [bridge]);
 
   if (!paired) return <UnpairedNotice />;
 
   return (
     <Column gap="page-section">
       <DeviceList list={list} />
-      {isWeb && typeof window!=='undefined' && 'bytezardLead' in window ?
-        <Text size="note" tone="secondary">{phone.manageHint}</Text> : null}
-      {isWeb ? <AddPhone onPaired={list.reload} /> : null}
+      {bridge && (remote === undefined ?
+        <Text size="note" tone="secondary">{phone.manageHint}</Text> :
+        <PhoneAccessPanel remote={remote} />)}
+      {isWeb && !hosts?.profiles.active && (!bridge || remote === false) ? <AddPhone onPaired={list.reload} /> : null}
     </Column>
   );
 }

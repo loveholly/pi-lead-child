@@ -105,7 +105,12 @@ public final class PhoneModule extends ReactContextBaseJavaModule {
                 new KeyGenParameterSpec.Builder(
                         tag, KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
                     .setKeySize(2048)
+                    // Conscrypt hashes TLS CertificateVerify itself. For RSA-PSS it also
+                    // supplies the encoded block. Both operations use a signing-only
+                    // Keystore key, without authorizing encryption or decryption.
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setDigests(
+                        KeyProperties.DIGEST_NONE,
                         KeyProperties.DIGEST_SHA256,
                         KeyProperties.DIGEST_SHA384,
                         KeyProperties.DIGEST_SHA512)

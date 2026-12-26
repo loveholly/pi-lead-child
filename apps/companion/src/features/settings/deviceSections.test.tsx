@@ -60,6 +60,21 @@ function render(element: ReactElement, runtime: ReturnType<typeof setup>['runtim
 
 beforeEach(() => vi.clearAllMocks());
 
+it('offers certificate pairing instead of a loopback invitation for a managed Gateway', async () => {
+  const {runtime}=setup({});
+  vi.stubGlobal('bytezardLead',{gateway:{target:async()=>'test-box'}});
+  const fetcher=vi.fn(async()=>Response.json({enabled:false,addresses:['192.168.1.2'],devices:[]}));
+  vi.stubGlobal('fetch',fetcher);
+  try {
+    render(<DevicesSection/>,runtime);
+    expect(screen.queryByTestId('add-phone')).toBeNull();
+    fireEvent.click(await screen.findByText('Pair or manage phones'));
+    const field=await screen.findByPlaceholderText('https://host.example.com:47443') as HTMLInputElement;
+    expect(field.value).toBe('');
+    expect(fetcher).toHaveBeenCalledWith('/v1/local/phones',expect.anything());
+  } finally { vi.unstubAllGlobals(); }
+});
+
 describe('paired devices without the admin scope', () => {
   it('shows only this device and how to manage the others from the Mac', async () => {
     const { runtime, fake } = setup({

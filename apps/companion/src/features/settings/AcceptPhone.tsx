@@ -11,7 +11,7 @@ export function AcceptPhone({ uri, close, onPaired }: { uri: string; close: () =
   const m = useMessages(phoneMessages);
   const hosts = useContext(HostContext);
   const [code, setCode] = useState('');
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<'denied' | 'handshake' | 'protocol'>();
   const [busy, setBusy] = useState(false);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
@@ -32,14 +32,17 @@ export function AcceptPhone({ uri, close, onPaired }: { uri: string; close: () =
         hosts.update(next);
         onPaired?.();
       }
-    } catch {
-      if (!controller.signal.aborted) setFailed(true);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const reason = error instanceof Error ? error.message : '';
+        setFailure(reason === 'handshake' || reason === 'protocol' ? reason : 'denied');
+      }
     } finally {
       active.current = null;
       setBusy(false);
     }
   }
-  const error = !deviceAdapter ? m.unavailable : !endpoint ? m.invalid : failed ? m.denied : '';
+  const error = !deviceAdapter ? m.unavailable : !endpoint ? m.invalid : failure ? m[failure] : '';
   return (
     <Screen bg="canvas">
       <Column flex={1} justify="center" px="page-x" py="page-y">

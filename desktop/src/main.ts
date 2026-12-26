@@ -536,6 +536,15 @@ export function startShell(electron: ShellElectron, options: ShellOptions): void
     appBuild = appBuildIdentity({ packaged: app.isPackaged, execPath: options.execPath ?? process.execPath, version: app.getVersion() });
     if (existsSync(join(paths.dataDir, "primary.retired")) || (options.env ?? process.env).PLC_CLIENT_ONLY === "1") {
       try {
+        // A migrated Mac still serves the UI and Worker from runtime/current.
+        // Refresh that bundle without running the installer for a local primary.
+        if (app.isPackaged && platform.id === "darwin") {
+          const bundled = findBundledRuntime(options.runtimeDir);
+          if (bundled && needsUnpack(bundled, installedVersion(paths))) {
+            await unpackRuntime({ bundled, paths, execFile: realExecFile, icon: appIcon() });
+            refreshAboutPanel();
+          }
+        }
         if(managedReceipt(paths.dataDir)){await openManaged();return;}
         const client = await serveInstalledClient(join(runtimeRoot, "apps", "daemon", "dist", "web"),
           Number((options.env ?? process.env).PLC_GATEWAY_PORT ?? 47130));

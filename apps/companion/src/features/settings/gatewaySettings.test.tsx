@@ -135,6 +135,7 @@ it('offers phone access for local and SSH-managed Gateways and requires a human 
     const ops:string[]=[];
     const endpoint='https://192.168.0.8:47443';
     let invited=false;
+    let seen=false;
     const id='a'.repeat(32);
     vi.stubGlobal('fetch',async (url:string,init:RequestInit)=>{
       expect(url).toBe('/v1/local/phones');
@@ -149,7 +150,7 @@ it('offers phone access for local and SSH-managed Gateways and requires a human 
         expect(request).toEqual({op:'approve',id,code:'123456'});
         return Response.json({});
       }
-      return Response.json({enabled:invited,endpoint:invited?endpoint:undefined,addresses:['192.168.0.8'],devices:ops.includes('approve')?[{id:3,name:'Android'}]:[],
+      return Response.json({enabled:invited,endpoint:invited?endpoint:undefined,addresses:['192.168.0.8'],devices:ops.includes('approve')?[{id:3,name:'Android',seen:seen?'2026-01-01 00:00:00':null}]:[],
         pending:invited?{id,code:'123456',name:'Android',done:ops.includes('approve')}:undefined});
     });
     renderUI(<HostsRoute/>);
@@ -163,6 +164,10 @@ it('offers phone access for local and SSH-managed Gateways and requires a human 
     fireEvent.click(screen.getByText('Trust this phone'));
     expect(await screen.findByText(/Certificate issued/)).toBeTruthy();
     expect(ops).toContain('approve');
+    expect(screen.queryByText(/Certificate verified/)).toBeNull();
+    seen=true;
+    expect(await screen.findByText(/Certificate verified/,{}, {timeout:3500})).toBeTruthy();
+    expect(screen.queryByText(/Certificate issued/)).toBeNull();
     cleanup();
   }
 });
