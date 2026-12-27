@@ -6,6 +6,8 @@ import { isRuntimeId, LOCAL_RUNTIME_ID, runtimeAdapter } from "@pi-lead-child/ru
 import { runSshHelper,validTarget } from "./ssh-transport.js";
 import type { SshRequest } from "@pi-lead-child/protocol";
 
+export const SSH_PI_VERSION = "1.12.0";
+
 export const nodeToolchain=String.raw`overrides=home/'.config/plc/worker-runtime.json'
 paths=json.loads(overrides.read_text()) if overrides.is_file() else {}
 base=home/'.local/share/plc/toolchain'
@@ -122,7 +124,7 @@ if req['op']=='ensure':
 ${nodeToolchain}runtime=req['runtime']
 binary=paths.get(runtime) or shutil.which(runtime)
 if not binary and runtime==req['builtin']:
-    version='1.9.1'
+    version='${SSH_PI_VERSION}'
     path=base/('agent-'+version)
     binary=str(path/'node_modules/.bin'/runtime)
     if not os.access(binary,os.X_OK):

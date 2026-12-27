@@ -2,7 +2,7 @@
 export * from "./agent-tools/connection-host.js";
 export { localRegistry } from "@pi-lead-child/worker";
 export { runSshHelper } from "./ssh-transport.js";
-export { nodeToolchain, ensureWorker, prepareTunnel, type SshDeployment } from "./ssh-install.js";
+export { SSH_PI_VERSION, nodeToolchain, ensureWorker, prepareTunnel, type SshDeployment } from "./ssh-install.js";
 export { sshHosts, sshDeployments } from "./ssh-hosts.js";
 export * from "./agent-tools/definitions.js";
 export * from "./agent-tools/task-bridge.js";

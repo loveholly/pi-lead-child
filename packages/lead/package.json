@@ -11,8 +11,8 @@
     "test": "cd ../.. && vitest run packages/lead"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "^1.9.1",
-    "@earendil-works/pi-coding-agent": "^1.9.1",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
     "@pi-lead-child/connections": "*",
     "@pi-lead-child/core": "*",
     "@pi-lead-child/engine": "*",

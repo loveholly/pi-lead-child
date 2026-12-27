@@ -8,6 +8,7 @@ import { runSshHelper, nodeToolchain } from "@pi-lead-child/engine";
 import { validWorkerId } from "@pi-lead-child/protocol";
 import { claimInstanceLock, supervisorRequest } from "@pi-lead-child/supervisor";
 import { discoverOpenAICompatibleModels, type LeadModelConfig, loadLeadModelConfig, selectedLeadModelSpec } from "@pi-lead-child/lead";
+import { managedDependencies, managedSandbox, stageSandbox, checkSandbox } from "./managed-runtime.js";
 import { remote, transferGateway } from "./gateway-transfer.js";
 
 const hash=(text:string)=>createHash("sha256").update(text).digest("hex");
@@ -88,7 +89,7 @@ def private(folder):
     if folder.resolve()!=folder or folder.stat().st_uid!=os.getuid() or folder.stat().st_mode&0o077:raise ValueError('unsafe')
 data=root/'data'
 `;
-const install=common+String.raw`
+export const managedInstall=common+String.raw`
 if sys.version_info<(3,9) or platform.system()!='Linux':respond(problem='runtime')
 root.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
 private(root.parent)
@@ -117,6 +118,12 @@ with tempfile.TemporaryDirectory(dir=root.parent) as temporary:
         def run(args):
             return subprocess.run(args,cwd=tmp,stdout=log,stderr=log,timeout=420).returncode==0
         if not run(['npm','install','--no-audit','--no-fund','--omit=dev','--ignore-scripts']):respond(problem='dependencies')
+        payload=req['sandbox']
+        try:
+${stageSandbox.split("\n").map(line=>"            "+line).join("\n")}
+        except (ValueError,OSError):respond(problem='gatewayPackage')
+        if not run([node,'--input-type=module','-e',${JSON.stringify(checkSandbox)}]):respond(problem='gatewayPackage')
+        if not run([node,'node_modules/.bin/pi','--version']):respond(problem='dependencies')
         if not run(['npm','rebuild','better-sqlite3']):respond(problem='sqlite')
         if not run([node,'-e',"new (require('better-sqlite3'))(':memory:').close()"]):respond(problem='sqlite')
         if not run([node,'apps/daemon/dist/ops.mjs','gateway-receive','plan','--managed']):respond(problem='gatewayPackage')
@@ -193,7 +200,7 @@ function save(source:string,d:Deployment) {
   renameSync(tmp,path);
 }
 async function call(d:Deployment,op:string,args:object={}) {
-  const reply=await runSshHelper(d.target,op==="install"?install:control,{op,slot:d.slot,port:d.port,...args},op==="install"?900000:70000);
+  const reply=await runSshHelper(d.target,op==="install"?managedInstall:control,{op,slot:d.slot,port:d.port,...args},op==="install"?900000:70000);
   if (typeof reply.problem==="string") throw new Error(reply.problem);
   return reply;
 }
@@ -227,21 +234,21 @@ export function prepareManaged(source:string,target:string) {
 async function prepare(source:string,target:string) {
   if(!validWorkerId(target)||existsSync(join(source,"primary.retired")))throw new Error("target");
   const files=releaseFiles();
-  const deps={"better-sqlite3":"12.11.1","@earendil-works/pi-coding-agent":"1.9.1",
-    "@earendil-works/pi-ai":"1.9.1","@anthropic-ai/sandbox-runtime":"0.0.81"};
-  const release=hash(JSON.stringify([files,deps]));
+  const deps=managedDependencies;
+  const sandbox=managedSandbox();
+  const release=hash(JSON.stringify([files,deps,hash(sandbox)]));
   const prior=existsSync(deploymentFile(source,target))?readDeployment(source,target):null;
   const model=modelInfo().spec;
   const d:Deployment=prior?.release===release?{...prior,model}:
     {slot:randomBytes(12).toString("hex"),target,port:20000+randomBytes(2).readUInt16BE()%30000,model,release};
   save(source,d);
-  let result=await call(d,"install",{files,deps,release});
+  let result=await call(d,"install",{files,deps,sandbox,release});
   if(result.staged && prior) {
     // Leave an interrupted, uncommitted import fenced. Never overwrite its contents.
     d.slot=randomBytes(12).toString("hex");
     delete d.digest;
     save(source,d);
-    result=await call(d,"install",{files,deps,release});
+    result=await call(d,"install",{files,deps,sandbox,release});
   }
   if(!result.installed)throw new Error("gatewayPackage");
   const {digest}=await transferGateway({source,target,slot:d.slot,transport:remote(target,d.slot)});
