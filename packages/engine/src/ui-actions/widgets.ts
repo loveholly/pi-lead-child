@@ -17,6 +17,7 @@ import {
   clearWidgetSource, countWidgets, createWidget, deleteWidget, getItem, getSignalSource, getWidget, getWidgetSource, listWidgets, publishGatewayEvent, renameView,
   reorderWidgets, requestWidgetRefresh, setWidgetSource, updateWidget, WidgetStoreError, type Db, type WidgetSource,
 } from "@pi-lead-child/store";
+import { WEATHER_PREFIX } from "../pipeline/widget-weather.js";
 import { runWidgetSource } from "../pipeline/widget-source-runner.js";
 import { ticketActionDefinition } from "../ticket-actions/index.js";
 import { AVAILABLE, permissionOf, unavailable } from "../ticket-actions/types.js";
@@ -154,6 +155,9 @@ async function firstRun(env: UiActionEnv, widgetId: number, template: WidgetSurf
     throw new UiActionError("invalid_input", "模板里没有绑定：数据要显示的地方写 {\"$data\": \"字段\"}（整个值）或者 \"{{字段}}\"（文字里）");
   }
   const result = await runWidgetSource(run, widgetId, template, source.command);
+  if (!result.ok && source.command.startsWith(WEATHER_PREFIX)) {
+    throw new UiActionError("invalid_input", `天气源取数或渲染失败：${result.error}`);
+  }
   if (!result.ok) throw new UiActionError("invalid_input", `数据源没跑通：${result.error}。先在 bash 里把命令跑通，确认标准输出只有一个 JSON 对象`);
   const resolved = resolveWidgetTemplate(template, result.data);
   if (!resolved.ok) throw new UiActionError("invalid_input", resolved.error);
@@ -161,6 +165,11 @@ async function firstRun(env: UiActionEnv, widgetId: number, template: WidgetSurf
 }
 
 const actorOf = (run: UiActionRun<unknown, unknown>) => (run.by.actor === "user" ? "user" as const : "lead" as const);
+
+const weatherHint = "实时天气用内置 Open-Meteo 数据源，直接给 source.command 填 plc:weather:纬度,经度（如 plc:weather:48.86,2.35），"
+  + "every_seconds 建议 900。只向 Open-Meteo 发送保留两位小数的坐标，不需要运行 bash。"
+  + "绑定 temperature（气温）、apparent（体感）、humidity（湿度）、precipitation（降水概率），均为带单位的字符串。"
+  + "用 Tile 的 value 放气温，其他指标另用 Text，标注数据来自 Open-Meteo。";
 
 export const WIDGET_BOARD_ACTIONS = {
   create: {
@@ -171,7 +180,9 @@ export const WIDGET_BOARD_ACTIONS = {
       + "（root、nodes、fallback_text），组件也一样，只是不能用 ChoiceGroup、UserAction、确认卡、SourceQuote、Message、Intervention、ChannelCard。"
       + "画之前先读 skill genui-cards。新控件排在最上面。第一期的控件是快照：数字不会自己更新，数据有时效时在模板里写明是什么时候的数据。"
       + "view 不给：控件放进缺省的视图。只有用户明确要按类别分成几个视图（面板上的 tab）时才给 view，写视图名，例如「投资」。"
-      + "要自动更新的数据（指数、天气、CI 状态）给 source：{ command, every_seconds }。系统按间隔在你的 bash 沙箱里跑 command，"
+      + "要自动更新的数据（指数、天气、CI 状态）给 source：{ command, every_seconds }。"
+      + weatherHint
+      + "其他数据源按间隔在你的 bash 沙箱里跑 command，"
       + `标准输出只能是一个 JSON 对象（最多 ${WIDGET_SOURCE_LIMITS.outputBytes} 字节，${WIDGET_SOURCE_LIMITS.timeoutSeconds} 秒内跑完，`
       + `间隔至少 ${WIDGET_SOURCE_LIMITS.minEverySeconds} 秒）。surface 这时是模板：属性的整个值写 {"$data": "字段"}（例如 Tile 的 value、`
       + "BarChart 的 bars），文字里写 {{字段}}（例如 caption 写 \"更新于 {{time}}\"），路径用点分，数组用数字下标。涨跌颜色、格式化都在命令里算好。"
@@ -259,6 +270,7 @@ export const WIDGET_ACTIONS = {
     where: WIDGETS_WHERE,
     hint: "改一个控件的标题、模板（surface，写法和 render_ui 的参数一样，整块替换）、所在的视图（view，移到别的 tab）"
       + "或者数据源（source：{ command, every_seconds, signal_sources? }；给 null 去掉数据源，控件停在最后一次的内容上）。"
+      + weatherHint
       + "signal_sources 写 command 读的数据来自哪些信号源；给 source 时不写 signal_sources 就是清掉它。"
       + "有数据源的控件，surface 是带 {\"$data\": …} 绑定的模板，改了以后系统马上跑一次命令，跑不通就不改。"
       + "改模板前先用 list_actions 读现在的模板，在它上面改。",
