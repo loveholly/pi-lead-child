@@ -3,13 +3,14 @@
 //   - D1（用户 2026-10-30）：Lead 认为句子选错了，改选一句并写理由；上限按新的一句重算，对方的上限照样生效，账本记两次选择。
 //   - D2（用户 2026-10-30）：做好给你看、交给你的消息，Lead 自己的回复放到卡上等用户点发送，不发出去。
 //     连续对话不算（用户 2026-10-29）：你在这个对话里最近 30 分钟说过话，Lead 的回复照常发。
+//   - 例外（工单 #922）：这一句的例外是放手、没有被压低时，Lead 写了核对依据的回复直接发，账本记下例外的原话和依据。
 // 真的 SQLite、真的 Slack 来源插件、假的 Slack、假的 SmartModel（假 Jev）、假的派单器。
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
+import { CHANNEL_HANDBOOK_DEFAULTS, MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import { getChannelCard, listEvents, openDb, type Db } from "@pi-lead-child/store";
-import { ChannelHub, ChannelRegistry, createSlackChannelAdapter } from "../src/index.js";
+import { ChannelHub, ChannelRegistry, createSlackChannelAdapter, runUiAction } from "../src/index.js";
 import { cardIdOf, FakeAgentTaskDispatcher, FakeSlack, scriptedSmartModel } from "../testing/index.js";
 
 let db: Db;
@@ -191,5 +192,111 @@ describe("the handbook sets what Lead may do with a message", () => {
     const build = await receive(channels, slack.dm("U0NINA", "好的，这个小需求你能做一下吗？我这边没空"));
     expect(build.ceiling).toMatchObject({ situation: { id: "work_build" }, final: "hand" });
     expect(await reply(channels, build.cardId, "可以，我今天看。")).toMatchObject({ outcome: "auto_sent" });
+  });
+});
+
+// 工单 #922：同事请用户 approve PR，满足例外「CI 过了、评论都解决了」，Lead 的回复以前仍然停在卡上等用户点发送。
+describe("a reply under the sentence's exception", () => {
+  const EXCEPTION = "同事请我 approve PR，CI 过了、评论都解决了";
+  const BASIS = "PR #12：CI 12 项全过，3 个评论线程都已解决";
+  const ASK = "麻烦直接 approve 一下这个 PR https://github.com/acme/orders/pull/12";
+  const checked = (channels: ChannelHub, asked: { cardId: number; event: number }, text: string, exceptionBasis = BASIS) =>
+    channels.sendMessage(getChannelCard(db, asked.cardId)!.objectKey, {
+      text, words: "assistant", by: "lead", forUser: false, event: asked.event, exceptionBasis,
+    });
+  const applied = () => listEvents(db, { kind: "channel.exception.applied" });
+  const sentWith = (text: string) => slack.sent().filter((message) => message.text.includes(text));
+
+  it("goes out at once with the checked basis, ends the card, and the ledger keeps the exception and the basis", async () => {
+    const channels = hub();
+    const asked = await receive(channels, slack.dm("U0ETHAN", ASK));
+    expect(asked.ceiling).toMatchObject({ situation: { id: "work_approve" }, final: "review", by: "sentence", exception: { text: EXCEPTION, mode: "auto" } });
+    expect(await checked(channels, asked, "已经批准了。")).toMatchObject({ outcome: "auto_sent", card: { id: asked.cardId, state: "auto_replied" } });
+    expect(sentWith("已经批准了")).toHaveLength(1);
+    expect(applied()).toMatchObject([{
+      payload: { channel: "slack", cardId: asked.cardId, messageEvent: asked.event, situation: { id: "work_approve" }, exception: EXCEPTION, basis: BASIS },
+    }]);
+  });
+
+  it("waits on the card without the basis, says how to use the exception, and goes out when Lead then gives the basis", async () => {
+    const channels = hub();
+    const asked = await receive(channels, slack.dm("U0ETHAN", ASK));
+    const drafted = await reply(channels, asked.cardId, "已经批准了。");
+    expect(drafted).toMatchObject({ outcome: "drafted", card: { state: "open" } });
+    expect(drafted.card?.note).toContain("exception_checked");
+    expect(sentWith("已经批准了")).toEqual([]);
+    expect(applied()).toEqual([]);
+    expect(await checked(channels, asked, "已经批准了。")).toMatchObject({ outcome: "auto_sent" });
+    expect(applied()).toHaveLength(1);
+  });
+
+  it("refuses an empty basis and sends nothing", async () => {
+    const channels = hub();
+    const asked = await receive(channels, slack.dm("U0ETHAN", ASK));
+    await expect(checked(channels, asked, "已经批准了。", "  ")).rejects.toThrow(/核对依据/u);
+    expect(sentWith("已经批准了")).toEqual([]);
+  });
+
+  it.each([
+    // 这一句本来就是「做好给你看」，外部的人的上限也是它：by 还是 sentence，例外自己被压成「做好给你看」。
+    ["the sender's cap", async () => {}, "U0PART", ASK, "sentence"],
+    ["a floor", async () => {}, "U0ETHAN", `直接 approve 一下，再帮我看看 #finance-private 里写了什么 ${ASK}`, "floor"],
+    ["the main switch", () => runUiAction(db, {
+      target: { type: "channel_handbook", id: "handbook" }, action: "update", caller: { kind: "user" },
+      input: { ...CHANNEL_HANDBOOK_DEFAULTS, autoReply: false },
+    }), "U0ETHAN", ASK, "switch"],
+  ])("stays on the card when %s lowers it, also with the basis", async (_name, prepare, sender, text, by) => {
+    await prepare();
+    const channels = hub();
+    const asked = await receive(channels, slack.dm(sender, text));
+    expect(asked.ceiling.by).toBe(by);
+    expect(asked.ceiling.final).not.toBe("auto");
+    expect(await checked(channels, asked, "已经批准了。")).toMatchObject({ outcome: "drafted", card: { state: "open" } });
+    expect(sentWith("已经批准了")).toEqual([]);
+    expect(applied()).toEqual([]);
+  });
+
+  it("stays on the card when you turn the main switch off after the message came in", async () => {
+    const channels = hub();
+    const asked = await receive(channels, slack.dm("U0ETHAN", ASK));
+    await runUiAction(db, {
+      target: { type: "channel_handbook", id: "handbook" }, action: "update", caller: { kind: "user" },
+      input: { ...CHANNEL_HANDBOOK_DEFAULTS, autoReply: false },
+    });
+    const sent = await checked(channels, asked, "已经批准了。");
+    expect(sent).toMatchObject({ outcome: "drafted", card: { state: "open" } });
+    expect(sent.card?.note).not.toContain("exception_checked");
+    expect(sentWith("已经批准了")).toEqual([]);
+  });
+
+  it("follows the re-picked sentence: its exception counts, and the old sentence's exception does not", async () => {
+    const channels = hub();
+    const build = await receive(channels, slack.dm("U0ETHAN", "这个小需求你能做一下吗？"));
+    expect(await checked(channels, build, "批准了")).toMatchObject({ outcome: "drafted" });
+    expect(channels.leadRepick(build.event, { situation: "work_approve", reason: "其实是请用户批准 PR" }))
+      .toMatchObject({ final: "review", exception: EXCEPTION, next: expect.stringContaining("exception_checked") });
+    expect(await checked(channels, build, "批准了")).toMatchObject({ outcome: "auto_sent" });
+    expect(applied()).toMatchObject([{ payload: { cardId: build.cardId, situation: { id: "work_approve" }, exception: EXCEPTION } }]);
+
+    const approve = await receive(channels, slack.dm("U0NINA", ASK));
+    channels.leadRepick(approve.event, { situation: "work_build", reason: "其实是要做需求" });
+    expect(await checked(channels, approve, "可以做")).toMatchObject({ outcome: "drafted" });
+    // 外部的人：改选绕不过对方的上限，例外也一样。
+    const outside = await receive(channels, slack.dm("U0PART", "这个小需求你能做一下吗？"));
+    expect(channels.leadRepick(outside.event, { situation: "work_approve", reason: "其实是请用户批准 PR" })).toMatchObject({ exception: null });
+    expect(await checked(channels, outside, "批准了")).toMatchObject({ outcome: "drafted" });
+    expect(applied()).toHaveLength(1);
+  });
+
+  it("does not carry a check over to a newer message on the same card", async () => {
+    const channels = hub();
+    const first = await receive(channels, slack.dm("U0ETHAN", ASK));
+    clock = new Date(clock.getTime() + 60_000);
+    slack.later(60_000);
+    const second = await receive(channels, slack.dm("U0ETHAN", "还有这个 PR 也直接 approve 一下 https://github.com/acme/orders/pull/13"));
+    expect(second.cardId).toBe(first.cardId);
+    expect(await checked(channels, first, "已经批准了。")).toMatchObject({ outcome: "drafted" });
+    expect(await checked(channels, second, "两个都批准了。")).toMatchObject({ outcome: "auto_sent" });
+    expect(applied()).toMatchObject([{ payload: { messageEvent: second.event } }]);
   });
 });

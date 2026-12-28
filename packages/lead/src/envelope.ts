@@ -9,6 +9,7 @@
 // 正文里的每一个「<」都写成 &lt;（发布评审 f796c1c：只换这两种标签挡不住空格、看不见的字符和长得像的字母）：
 // 正文里不可能出现任何标签，用户的话冒充不了系统事件，系统事件里转述的内容也冒充不了用户。
 // 系统提示词里有一段说明这两种块（prompt.ts）。
+import { usableHandbookException } from "@pi-lead-child/engine";
 import { backgroundFailingLines } from "./background-health-text.js";
 import {
   BACKGROUND_FAILING_KIND, CHANNEL_INTENT_LABELS, CHANNEL_RULE_CHANGE_FLAG, CHAT_IMAGE_ID_PATTERN, formatChatFileSize, channelRuleChangeNotice, isChannelIntent, isChannelRuleChangeKind,
@@ -336,7 +337,12 @@ function handbookCeilingLines(ceiling: Record<string, unknown>, final: HandbookM
   lines.push(`上限（代码按交接说明算，你只能收窄）：${HANDBOOK_MODE_LABELS[final]}${can}。${FINAL_HINTS[final]}。`);
   const exception = isRecord(ceiling.exception) && isHandbookMode(ceiling.exception.mode) ? ceiling.exception : null;
   if (exception) {
-    lines.push(`这一句的例外：${capped(textOf(exception.text) ?? "", FIELD_MAX)}，可以「${HANDBOOK_MODE_PHRASES[exception.mode as HandbookMode]}」。按例外做以前先核对条件。`);
+    const usable = usableHandbookException(ceiling) !== null;
+    const lowered = ceiling.by === "cap" || ceiling.by === "floor" || ceiling.by === "switch";
+    lines.push(`这一句的例外：${capped(textOf(exception.text) ?? "", FIELD_MAX)}，可以「${HANDBOOK_MODE_PHRASES[exception.mode as HandbookMode]}」。按例外做以前先核对条件。`
+      + (usable && final !== "auto"
+        ? "核对过、条件都满足时，用 reply_to_source 回复并在 exception_checked 写核对依据（你查了什么、结果是什么）：系统直接发，依据记进账本。不写时回复放到卡上，等用户点发送。"
+        : lowered ? "这一次的做法被对方的上限、底线或者总开关压低，例外不能用：回复放到卡上，等用户点发送。" : ""));
   }
   lines.push("如果你认为选错了句子，用 repick_situation 改选一句并写理由：上限会按新的一句重算，对方的上限和底线照样生效。");
   return lines;

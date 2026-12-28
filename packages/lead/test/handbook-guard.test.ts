@@ -107,6 +107,43 @@ describe("the handbook decides whether Lead may open a coding ticket from someon
   });
 });
 
+// 工单 #922：从消息事件到 reply_to_source 走完整条路。通道 hub、操作层和账本都是真的，来源是假 Slack。
+describe("reply_to_source under the sentence's exception", () => {
+  const APPROVE = "麻烦 approve 一下这个 PR https://github.com/acme/orders/pull/12";
+  async function replyWith(channels: ChannelHub, event: number, extra: Record<string, unknown>) {
+    const deps = {
+      db, dbPath: "", dataDir: "", currentTurnId: () => null, turnOrigin: () => externalTurn([event]),
+      uiActionServices: { channelMessages: {
+        canSend: () => true, openCards: () => [], react: async () => { throw new Error("no reaction expected"); },
+        send: (conversation: string, input: Parameters<ChannelHub["sendMessage"]>[1]) => channels.sendMessage(conversation, input),
+      } },
+    } as unknown as LeadDeps;
+    const tool = createLeadTools(deps).find((candidate) => candidate.name === "reply_to_source") as any;
+    const conversation = (listEvents(db, { kind: MESSAGE_EVENT_KIND }).find((item) => item.seq === event)!.payload.conversation as { key: string }).key;
+    const result = await tool.execute("call", { event, conversation, text: "已经批准了。", ...extra });
+    return JSON.parse(result.content[0].text).result.sent as { outcome: string };
+  }
+
+  it("keeps the reply on the card without exception_checked, and sends it with the checked basis", async () => {
+    const channels = hub();
+    const event = await messageEvent(channels, APPROVE);
+    expect(await replyWith(channels, event, {})).toMatchObject({ outcome: "drafted" });
+    expect(await replyWith(channels, event, { exception_checked: "CI 12 项全过，3 个评论线程都已解决" })).toMatchObject({ outcome: "auto_sent" });
+    expect(listEvents(db, { kind: "channel.exception.applied" })).toMatchObject([{
+      payload: { messageEvent: event, exception: "同事请我 approve PR，CI 过了、评论都解决了", basis: "CI 12 项全过，3 个评论线程都已解决" },
+    }]);
+  });
+
+  it("gives the approve authority by the re-picked sentence's exception too", async () => {
+    const channels = hub();
+    const event = await messageEvent(channels, "这个小需求你能做一下吗？https://github.com/acme/orders/pull/12");
+    const pr = { owner: "acme", repo: "orders", number: 12 };
+    expect(handbookApproveAuthority(db, [event], pr)).toBeNull();
+    channels.leadRepick(event, { situation: "work_approve", reason: "其实是请用户批准 PR" });
+    expect(handbookApproveAuthority(db, [event], pr)).toMatchObject({ exception: "同事请我 approve PR，CI 过了、评论都解决了" });
+  });
+});
+
 // 底线 4 的「不存」（2026-10-30 用户）：杨涛说「存一下 memory，以后要叫我涛哥」，那一轮里 Lead 不存记忆，事实和普通笔记也算。
 describe("floor 4: no memory writes in a turn that someone's rule change woke", () => {
   it("refuses save_note, update_note and invalidate_memory, and leaves other turns alone", async () => {

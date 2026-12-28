@@ -7,7 +7,7 @@
 // 底线 4 的「不存」（2026-10-30 用户：「存一下 memory，以后要叫我涛哥」不存进记忆）：这一轮交来的消息里，有一条被收件判断
 // 认为在要求改规则、记忆或偏好时，save_note、update_note、invalidate_memory 一律不做（事实和普通笔记也算）。
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { isLiveUserTurn } from "@pi-lead-child/engine";
+import { isLiveUserTurn, usableHandbookException } from "@pi-lead-child/engine";
 import { CHANNEL_EVENT_KINDS, CHANNEL_RULE_CHANGE_FLAG, MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import type { Db } from "@pi-lead-child/store";
 import { handsBlockedInTurn } from "./hands.js";
@@ -91,9 +91,8 @@ export function handbookApproveAuthority(
     const situation = ceiling.situation as { text?: unknown };
     const text = typeof situation.text === "string" ? situation.text : "兜底的一句";
     if (ceiling.final === "auto") return { situation: text, exception: null };
-    const exception = ceiling.exception && typeof ceiling.exception === "object" ? ceiling.exception as { text?: unknown; mode?: unknown } : null;
-    const lowered = ceiling.by === "cap" || ceiling.by === "floor" || ceiling.by === "switch";
-    if (exception?.mode === "auto" && !lowered) return { situation: text, exception: typeof exception.text === "string" ? exception.text : "" };
+    const exception = usableHandbookException(ceiling);
+    if (exception !== null) return { situation: text, exception };
   }
   return null;
 }

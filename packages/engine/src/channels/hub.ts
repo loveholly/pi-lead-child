@@ -113,7 +113,7 @@ import {
   answersOwnerAsk, BOT_ANSWER_SETTLE_MS, editMergeOf, externalMessageEvent, mergeEdit, messageCeiling, placeholderBecameText, REOPEN_MAX_AGE_MS,
   settledBotAnswer, type BotMessageState, type EditMerge,
 } from "./inbound.js";
-import { decideByHandbook, type HandbookDecision } from "./handbook-decision.js";
+import { decideByHandbook, usableHandbookException, type HandbookDecision } from "./handbook-decision.js";
 import { handbookDecisionFor } from "./handbook-suggestions.js";
 import {
   BUSINESS_MAP_NOTE_TITLE, channelIntakeRef, CHANNEL_INTAKE_QUESTION_VERSION, CHANNEL_INTAKE_TIMEOUT_MS, judgeChannelIntake, judgeHandlingVerb, type ChannelIntakeResult, type ChannelLookupCandidate,
@@ -357,7 +357,19 @@ export interface LeadRequest {
   objects: ChannelLeadObject[];
   bound: IntentGrantBound | null;
   // 交接说明的上限（issue 03）：起作用的一句、压过以后的做法和派活能用的能力。旧事件、子 agent 交回的结果是 null。
-  handbook: { situation: { id: string; text: string }; final: HandbookMode; abilities: HandbookAbility[]; ruleChange: boolean } | null;
+  // exception：这一句现在能用的例外的原话（放手、没有被压低，usableHandbookException）。没有或者不能用时是 null。
+  handbook: {
+    situation: { id: string; text: string }; final: HandbookMode; abilities: HandbookAbility[]; ruleChange: boolean; exception: string | null;
+  } | null;
+}
+
+// Lead 按例外直接回复时的事实（工单 #922，channel.exception.applied）。
+interface AppliedException {
+  messageEvent: number;
+  forSeq: number;
+  situation: { id: string; text: string };
+  exception: string;
+  basis: string;
 }
 
 // 交给 Lead 一个请求时的事实（requestLead）。nextStep：换掉按授权表结论写的下一步（没提醒过用户的卡，工单 #739）。
@@ -379,6 +391,8 @@ export interface ChannelLeadRepicked {
   by: string;
   limit: string | null;
   abilities: string[];
+  // 改选的一句现在能用的例外的原话。没有或者不能用时是 null。
+  exception: string | null;
   next: string;
 }
 
@@ -2494,10 +2508,12 @@ export class ChannelHub {
    * 外部通道的出站扩展（统一消息事件 spec D9，工单 05）：Lead 不在用户这一轮里写的回复。Lead 自己判断（用户 2026-10-29），
    * 不过信心检验：草稿记到卡上（drafter 是 lead），带 auto-reply 署名代你发，留撤回窗口，卡结束；这张卡上还没决定的请求都记成 answer。
    * 卡正在发别的回复时抛 conflict。reasons：没发出去时写原因（系统会用同一个幂等键再试）。
+   * basis：按例外发的，写进请求的决定里（工单 #922）。
    * since：这条回复排上的位置（ownReplySince）。用户本人在这以后在这个对话里亲手回过时不发：回复只放到卡上，held 是 true。
    */
   private async leadReply(
     adapter: ChannelAdapter, card: ChannelCard, text: string, since: { seq: number } | { at: number }, target?: Record<string, string>,
+    basis?: string,
   ): Promise<{ card: ChannelCard; reasons: string[]; held: boolean }> {
     // 派了活还没交回：子 agent 的结果交回以后由出站检验定代你回还是交给你，「正在处理」已经告诉了对方。现在回会让卡提前结束。
     const task = this.awaitingTask(card.id);
@@ -2516,7 +2532,7 @@ export class ChannelHub {
     if (!outcome && this.ownReplySince(adapter.id, latest.objectKey, since) !== null) return this.keepLeadReply(latest, text);
     if (!outcome) throw new ChannelActionError("conflict", `卡 #${card.id} 正在发别的回复，等它发完再回`);
     const failed = outcome.status === "failed" ? `这一次没有发出去，系统会用同一个幂等键再试（${outcome.error ?? "未知原因"}）` : null;
-    this.decidePending(latest.id, "answer", `Lead 的回复代你发了${failed ? `；${failed}` : ""}`);
+    this.decidePending(latest.id, "answer", `Lead 的回复代你发了${basis ? `（${basis}）` : ""}${failed ? `；${failed}` : ""}`);
     this.refreshLaneOf(latest);
     this.cardsChanged([latest.id]);
     await this.settleStatusNotices(latest.id);
@@ -2643,14 +2659,19 @@ export class ChannelHub {
    * cardId 是另一个对话里的卡时，这条消息做的是那张卡上的事（卡「已处理」，在对方的消息上回 ✅），这个对话上的卡不动。
    * seenBefore：你这一轮开始的时间（毫秒）。卡上最新的消息不早于它时，你说话时还没见过，卡不结束，card.note 写明。
    * refusal：Lead 用固定的话拒绝（回复到来源的固定拒绝，refuseForLead），不走上面这些。
+   * exceptionBasis：Lead 按交接说明这一句的例外核对过条件，写的依据（工单 #922）。例外能用时回复直接发，依据记进账本
+   * （channel.exception.applied）；不能用时照旧放到卡上。代码不核对条件本身。
    */
   async sendMessage(
     conversationId: string,
     input: {
       text: string; words: "user" | "assistant"; by: string; forUser: boolean; seenBefore?: number | null; cardId?: number; event?: number;
-      refusal?: boolean; targetChecked?: boolean;
+      refusal?: boolean; targetChecked?: boolean; exceptionBasis?: string;
     },
   ): Promise<ChannelSentMessage> {
+    if (input.exceptionBasis !== undefined && !input.exceptionBasis.trim()) {
+      throw new ChannelActionError("invalid_action", "声明按例外做时要写核对依据：查了什么、结果是什么");
+    }
     const source = conversationId.split(":")[0] ?? "";
     // 工单 #286：回复一条消息事件的（event）只能发到那条消息所在的对话。对不上时什么都不发：多半是给别的对话写的话。
     if (input.event !== undefined) this.assertReplyBelongs(conversationId, input.event);
@@ -2701,12 +2722,17 @@ export class ChannelHub {
         reasons: kept.reasons, card: { id: kept.card.id, state: kept.card.state, note: `${kept.reasons[0]}。${OWN_REPLY_NEXT}` },
       };
     }
+    let exception: AppliedException | null = null;
     if (!input.forUser && !input.refusal) {
       const open = answering ? getOpenChannelCard(this.db, place.objectKey) : undefined;
       const ceiling = open ? this.replyCeilingOf(open.id) : null;
       // 底线 4：对方在要求改规则、记忆或偏好：Lead 的回复（玩笑或者拒绝）可以直接发，它不做任何事。
       if (open && ceiling && !replyAllowed(ceiling.final) && !ceiling.ruleChange && !this.inConversation(adapter, open)) {
-        return this.draftForUser(adapter, open, input.text.trim(), ceiling, { conversation: conversationId, label: place.label, objectKey: place.objectKey });
+        // 例外（工单 #922）：Lead 写了核对依据、例外能用时直接发。
+        exception = this.exceptionFor(open, ceiling, input);
+        if (!exception) {
+          return this.draftForUser(adapter, open, input.text.trim(), ceiling, { conversation: conversationId, label: place.label, objectKey: place.objectKey });
+        }
       }
     }
     if (input.refusal) return this.refuseForLead(adapter, conversationId, place, input);
@@ -2726,13 +2752,17 @@ export class ChannelHub {
       if (this.sending.has(waiting.id) || waiting.sent?.status === "pending") {
         throw new ChannelActionError("conflict", `卡 #${waiting.id} 正在发别的回复，等它发完再回`);
       }
-      const replied = await this.leadReply(adapter, waiting, text, since ?? { seq: waiting.lastSeq }, target);
+      const replied = await this.leadReply(
+        adapter, waiting, text, since ?? { seq: waiting.lastSeq }, target,
+        exception ? `按例外「${exception.exception}」，核对依据：${exception.basis}` : undefined,
+      );
       if (replied.held) {
         return {
           ...sent, outcome: "drafted", reasons: replied.reasons,
           card: { id: replied.card.id, state: replied.card.state, note: `${replied.reasons[0]}。${OWN_REPLY_NEXT}` },
         };
       }
+      if (exception) this.recordException(waiting, exception);
       this.log(`[channels] ${adapter.id}: Lead's own reply on card #${waiting.id}: auto_sent`);
       const landed = this.landedOfCard(adapter, replied.card);
       return {
@@ -2778,6 +2808,7 @@ export class ChannelHub {
       },
     });
     if (outcome.status === "failed") throw new ChannelActionError("outbound_failed", `没有发出去：${outcome.error ?? "未知原因"}`);
+    if (exception && answering) this.recordException(answering, exception);
     this.log(`[channels] ${adapter.id}: sent a message to ${place.objectKey} for the user (${input.by})`);
     if (input.cardId !== undefined && input.cardId !== waiting?.id) card = await this.handledBy(input.cardId, place.label, input);
     const landed = this.landedOf(adapter, place.target, outcome.remoteRef);
@@ -3423,6 +3454,34 @@ export class ChannelHub {
     return ago !== null && ago <= AUTHORITY_ANSWER_WINDOW_MS;
   }
 
+  // Lead 声明按例外核对过条件时，这张卡最新一条消息的例外能不能用（工单 #922）。依据只对 Lead 核对的那条消息（event）算：
+  // 卡上又来了新消息、还没核对的，不沿用。消息到了以后你才关总开关的，也不按例外发。不能用时是 null。
+  private exceptionFor(
+    card: ChannelCard, ceiling: NonNullable<LeadRequest["handbook"]>, input: { event?: number; exceptionBasis?: string },
+  ): AppliedException | null {
+    if (input.exceptionBasis === undefined || input.event === undefined || ceiling.exception === null) return null;
+    if (!this.handbookNow().autoReply) return null;
+    const forSeq = getEvent(this.db, input.event)?.payload.forSeq;
+    const newest = this.leadRequestRows({ cardId: card.id, stage: "intake", undecided: false, newest: true })[0];
+    if (typeof forSeq !== "number" || newest?.forSeq !== forSeq) return null;
+    return {
+      messageEvent: input.event, forSeq, situation: ceiling.situation, exception: ceiling.exception,
+      basis: clipEventText(input.exceptionBasis.trim(), CHANNEL_CARD_NOTE_MAX),
+    };
+  }
+
+  // 账本：Lead 按哪条例外直接回复了对方、核对依据是什么（工单 #922）。
+  private recordException(card: ChannelCard, applied: AppliedException): void {
+    this.db.transaction(() => appendEvent(this.db, {
+      source: "system", kind: CHANNEL_EVENT_KINDS.exceptionApplied, entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`,
+      level: "record", causationId: String(applied.messageEvent), occurredAt: this.now().toISOString(),
+      payload: {
+        channel: card.source, cardId: card.id, ...applied,
+        summary: `Lead 在卡 #${card.id} 上按「${applied.situation.text}」的例外「${applied.exception}」直接回复了对方。核对依据：${applied.basis}`,
+      },
+    }))();
+  }
+
   // Lead 的回复不能直接发（D2）：放到卡上当草稿，推送这张卡，告诉 Lead 下一步。不抛错：这是交接说明的正常结果，不是失败。
   private draftForUser(
     adapter: ChannelAdapter, card: ChannelCard, text: string, ceiling: NonNullable<LeadRequest["handbook"]>,
@@ -3442,6 +3501,8 @@ export class ChannelHub {
       card: {
         id: after.id, state: after.state,
         note: `${why}：回复没有发出去，放到了卡 #${card.id} 上等用户点发送。下一步：在用户的对话里说一声卡上有你的草稿，不要换个办法再发；`
+          + (ceiling.exception !== null && this.handbookNow().autoReply
+            ? `核对过例外「${ceiling.exception}」、条件都满足时，用 reply_to_source 重发，event 填卡上最新的消息事件，exception_checked 写核对依据；` : "")
           + "认为句子选错了，用 repick_situation 改选一句并写理由",
       },
     };
@@ -3489,18 +3550,22 @@ export class ChannelHub {
         channel: adapter.id, cardId: card.id, forSeq: source.seq, messageEvent: event.seq,
         from: before?.situation.id ?? null, to: decided.situation.id, reason,
         situation: decided.situation, mode: decided.mode, final: decided.final, by: decided.by, limit: decided.limit, abilities: decided.abilities,
+        exception: decided.exception,
         ...(decided.ruleChange ? { ruleChange: true } : {}),
         summary: `Lead 把卡 #${card.id} 改按「${decided.situation.text}」（原来按「${before?.situation.text ?? "没有"}」）：${reason}。`
           + `上限：${HANDBOOK_MODE_LABELS[decided.final]}`,
       },
     }))();
     this.cardsChanged([card.id]);
+    const exception = usableHandbookException(decided);
+    const byException = exception !== null && decided.final !== "auto"
+      ? `。核对过例外「${exception}」、条件都满足时，reply_to_source 的 exception_checked 写核对依据，可以直接回复对方` : "";
     const next = decided.final === "auto" ? "可以去做，做完直接回复对方"
       : decided.final === "review" ? "可以去做；你的回复会放到卡上，等用户点发送"
         : decided.final === "refuse" ? "只能用固定的话拒绝" : "不派活；拟一份回复用 notify_user 交给用户";
     return {
-      cardId: card.id, situation: decided.situation, final: decided.final, by: decided.by, limit: decided.limit, abilities: decided.abilities,
-      next: decided.by === "sentence" ? next : `被「${decided.limit ?? ""}」压过：${next}`,
+      cardId: card.id, situation: decided.situation, final: decided.final, by: decided.by, limit: decided.limit, abilities: decided.abilities, exception,
+      next: decided.by === "sentence" ? `${next}${byException}` : `被「${decided.limit ?? ""}」压过：${next}`,
     };
   }
 
@@ -6410,7 +6475,7 @@ function handbookOfCeiling(ceiling: Record<string, unknown>): LeadRequest["handb
     ? ceiling.abilities.filter((ability): ability is HandbookAbility => (HANDBOOK_ABILITIES as readonly unknown[]).includes(ability)) : [];
   return {
     situation: { id: situation.id, text: typeof situation.text === "string" ? situation.text : situation.id }, final: ceiling.final, abilities,
-    ruleChange: ceiling.ruleChange === true,
+    ruleChange: ceiling.ruleChange === true, exception: usableHandbookException(ceiling),
   };
 }
 
