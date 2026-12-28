@@ -2976,7 +2976,9 @@ export async function startPairedServer(
         requireAuth(req, "tickets:view");
         const items = service().listTicketAttachments(Number(attachmentsMatch[1]));
         if (!items) throw new HttpError(404, "not_found", "ticket not found");
-        json(req, res, 200, { items });
+        // ?include=local：带上本机文件来源的附件。旧客户端严格校验来源，不带时不列出它们，别的附件照常显示。
+        const local = url.searchParams.getAll("include").includes("local");
+        json(req, res, 200, { items: local ? items : items.filter((item) => item.origin.kind !== "local") });
         return;
       }
       const attachmentMatch = url.pathname.match(/^\/v1\/tickets\/(\d+)\/attachments\/([^/]+)$/);

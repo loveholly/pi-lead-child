@@ -1045,8 +1045,9 @@ describe("schema version", () => {
     // (store/test/shadow-conversations.test.ts).
     // v69 (2026-12-09, standing approvals, tickets #621 and #634): standing_approvals
     // (store/test/standing-approvals-migration.test.ts).
-    expect(LATEST_SCHEMA_VERSION).toBe(69);
-    expect(db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 69 });
+    // v70 (2026-12-28, local files as ticket attachments, ticket #933): ticket_attachments.origin_kind accepts 'local'
+    expect(LATEST_SCHEMA_VERSION).toBe(70);
+    expect(db.prepare("SELECT MAX(version) AS version FROM schema_migrations").get()).toEqual({ version: 70 });
   });
 });
 

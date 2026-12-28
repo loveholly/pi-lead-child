@@ -30,7 +30,7 @@ export interface TicketAttachmentInput {
   // 来源里的文件编号，例如 slack:F0123、img_xxx。
   sourceRef: string;
   origin: TicketAttachmentOrigin;
-  addedBy: "lead" | "user" | "system";
+  addedBy: "lead" | "user" | "system" | "executor";
   now?: Date;
 }
 
@@ -87,7 +87,7 @@ interface AttachmentRow {
   sha256: string;
   storage_path: string;
   source_ref: string;
-  origin_kind: "external" | "user";
+  origin_kind: "external" | "user" | "local";
   origin_source: string;
   origin_conversation: string | null;
   origin_message: string | null;
@@ -104,7 +104,9 @@ function toAttachment(row: AttachmentRow): TicketAttachment {
         kind: "external", source: row.origin_source,
         conversation: row.origin_conversation, message: row.origin_message, sender: row.origin_sender,
       }
-    : { kind: "user", source: "chat" };
+    : row.origin_kind === "local"
+      ? { kind: "local", source: row.origin_source === "executor" ? "executor" : "lead" }
+      : { kind: "user", source: "chat" };
   return {
     id: row.id, ticketId: row.item_id, name: row.name, kind: row.kind, mimeType: row.mime_type, size: row.byte_size,
     sourceRef: row.source_ref, origin, createdAt: row.created_at,

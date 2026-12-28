@@ -55,7 +55,10 @@ export function scratchPromptSection(dir: string, role: ScratchRole): string {
         + "Save review screenshots in the scratch directory and attach them from there with attach_review_evidence.",
     );
   } else {
-    lines.push("Files in the scratch directory are not committed and not merged; commit the real work in the workspace.");
+    lines.push(
+      "Files in the scratch directory are not committed and not merged; commit the real work in the workspace. "
+        + "Attach the screenshots that the user needs to see with add_ticket_attachments.",
+    );
   }
   return lines.join("\n");
 }

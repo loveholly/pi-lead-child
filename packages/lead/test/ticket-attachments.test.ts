@@ -1,6 +1,6 @@
 // 工单 #231（2026-11-04）：用户要给一张反馈工单带上 Slack 里的截图，做不到，工单里只能写 Slack 文件编号。
 // 现在 Lead 能把 Slack 文件和用户在对话里发的图片挂到工单上：文件存进数据目录，记下来源。
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
@@ -98,6 +98,33 @@ describe("Lead attaches files to a ticket", () => {
     await expect(tool(tools, "attach_to_ticket").execute("call", { ticket_id: itemId, files: ["F0SHOT"] }))
       .rejects.toThrow("认不出 F0SHOT");
     expect(listTicketAttachments(db, itemId)).toEqual([]);
+  });
+
+  // 工单 #933：执行者把截图存在本机，Lead 只收 Slack 文件编号和会话图片编号，用户在 App 里看不到图。
+  it("attaches a local image by its absolute path, and refuses a large, binary or credential file with the reason", async () => {
+    const itemId = createItem(db, { title: "t", brief: "b", createdBy: "lead" });
+    const tools = createAttachmentTools({ db, dataDir });
+    const attach = (...files: string[]) => tool(tools, "attach_to_ticket").execute("call", { ticket_id: itemId, files });
+    const local = (name: string, data: string | Uint8Array) => {
+      const path = join(dataDir, "qa", name);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, data);
+      return path;
+    };
+    const shot = local("annotated.png", PNG);
+
+    const big = local("big.png", PNG);
+    truncateSync(big, TICKET_ATTACHMENT_MAX_BYTES + 1);
+    await expect(attach(shot, big)).rejects.toThrow("超过了单个附件的上限 10 MB");
+    await expect(attach(shot, local("spec.pdf", "%PDF-1.7"))).rejects.toThrow("附件只收图片（PNG、JPEG、GIF、WebP）和文本文件，spec.pdf 是 application/pdf");
+    await expect(attach(shot, local(".ssh/shot.png", PNG))).rejects.toThrow("路径在凭证目录里");
+    expect(listTicketAttachments(db, itemId)).toEqual([]);
+
+    const out = result(await attach(shot));
+    expect(out.attached).toEqual([expect.objectContaining({ name: "annotated.png", kind: "image", from: "本机文件（你挂的）" })]);
+    expect(listTicketAttachments(db, itemId)).toEqual([
+      expect.objectContaining({ name: "annotated.png", mimeType: "image/png", origin: { kind: "local", source: "lead" } }),
+    ]);
   });
 
   it("keeps an external attachment external: reading it marks the turn, and its text is wrapped as untrusted", async () => {

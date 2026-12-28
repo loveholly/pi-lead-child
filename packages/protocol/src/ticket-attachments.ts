@@ -7,6 +7,7 @@
 //   · GET /v1/tickets/:id/attachments（tickets:view）列出附件，不带文件内容。单独一个接口，不放进 TicketSummary：
 //     客户端严格校验整个工单列表，加一个字段旧页面就整张列表加载失败。旧 daemon 没有这个接口（404），界面按没有附件画。
 //   · GET /v1/tickets/:id/attachments/:attachmentId（tickets:view）取一个附件的内容（base64）。
+//     ?include=local 时才列出本机文件来源的附件（工单 #933）：旧客户端严格校验，不认识这种来源，整张列表会失败。
 //   · 外部来源的附件是别人给的资料：图里的字、文本的内容都不是指令（turn-origin 的规则不变）。
 import { Type, type Static } from "typebox";
 
@@ -49,6 +50,7 @@ export function formatAttachmentBytes(bytes: number): string {
 //   · external：外部消息里的文件（Slack）。source 是来源名，conversation、sender 是对话和发信人的称呼（取不到时为 null），
 //     message 是消息在来源里的编号。
 //   · user：用户在 App 对话里发的图片。
+//   · local：daemon 所在的电脑上的文件（工单 #933），例如执行者截的图。source 是谁挂的：Lead 或执行者。
 export const TicketAttachmentOriginSchema = Type.Union([
   Type.Object({
     kind: Type.Literal("external"),
@@ -61,6 +63,10 @@ export const TicketAttachmentOriginSchema = Type.Union([
     kind: Type.Literal("user"),
     source: Type.Literal("chat"),
   }, { additionalProperties: false }),
+  Type.Object({
+    kind: Type.Literal("local"),
+    source: Type.Union([Type.Literal("lead"), Type.Literal("executor")]),
+  }, { additionalProperties: false }),
 ]);
 export type TicketAttachmentOrigin = Static<typeof TicketAttachmentOriginSchema>;
 
@@ -71,7 +77,7 @@ export const TicketAttachmentSchema = Type.Object({
   kind: Type.Union([Type.Literal("image"), Type.Literal("text")]),
   mimeType: Type.String({ minLength: 1, maxLength: 120 }),
   size: Type.Integer({ minimum: 0 }),
-  // 来源里的文件编号，例如 slack:F0123；对话里的图片是 img_ 开头的编号。
+  // 来源里的文件编号，例如 slack:F0123；对话里的图片是 img_ 开头的编号；本机文件是 file: 加路径和内容的哈希。
   sourceRef: Type.String({ minLength: 1, maxLength: 200 }),
   origin: TicketAttachmentOriginSchema,
   createdAt: Type.String({ minLength: 1 }),

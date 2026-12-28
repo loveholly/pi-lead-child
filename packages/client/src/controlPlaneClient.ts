@@ -1399,7 +1399,7 @@ export class ControlPlaneClient {
 
   // 工单附件（工单 #231，protocol 的 ticket-attachments.ts）：列表不带内容；旧 daemon 没有这个接口时报错（404）。
   async getTicketAttachments(ticketId: number, signal?: AbortSignal): Promise<TicketAttachment[]> {
-    const response = await this.request<TicketAttachmentList>(`/v1/tickets/${ticketId}/attachments`, TicketAttachmentListSchema, { signal });
+    const response = await this.request<TicketAttachmentList>(`/v1/tickets/${ticketId}/attachments?include=local`, TicketAttachmentListSchema, { signal });
     return response.items;
   }
 

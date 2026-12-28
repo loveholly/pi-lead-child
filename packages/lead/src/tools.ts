@@ -2207,7 +2207,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
         attachments: Type.Optional(attachmentRefsSchema(
           "建单时一起挂上的截图、图片或文本文件（给已有的工单挂用 attach_to_ticket）。用户要把别人发来的截图或者他在对话里发的图"
           + "带给执行者时用，不要只在 brief 里写文件编号。编号的写法：外部消息里的文件写文件编号（例如 slack:F0123），"
-          + "用户在对话里发的图片写 image_ids 里的编号（img_ 开头）。只收图片和文本，单个最大 10 MB；一个取不到或不合规时整张单都不建。",
+          + "用户在对话里发的图片写 image_ids 里的编号（img_ 开头），本机文件写绝对路径。只收图片和文本，单个最大 10 MB；一个取不到或不合规时整张单都不建。",
         )),
         draft_pr: Type.Optional(Type.Boolean({
           description: "改代码的工单交付以后，系统自动开草稿 PR，返工以后自动更新它（缺省 true）。"

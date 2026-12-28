@@ -33,9 +33,12 @@ function useAttachmentContent(load: TicketAttachmentLoader | undefined, attachme
 const SOURCE_NAMES: Record<string, string> = { slack: 'Slack' };
 
 /** 附件从哪里来，一行：「来自 Slack · #returns · Ethan」「你在对话里发的」。 */
-export function attachmentOriginLabel(attachment: TicketAttachment, m: ReturnType<typeof ticketAttachmentsMessages>): string {
+export function attachmentOriginLabel(
+  attachment: TicketAttachment, m: ReturnType<typeof ticketAttachmentsMessages>, leadName: string,
+): string {
   const origin = attachment.origin;
   if (origin.kind === 'user') return m.fromUser;
+  if (origin.kind === 'local') return origin.source === 'executor' ? m.fromExecutor : m.fromLead(leadName);
   const where = [origin.conversation, origin.sender].filter((part): part is string => Boolean(part)).join(' · ');
   return m.fromExternal(SOURCE_NAMES[origin.source] ?? origin.source, where || null);
 }
@@ -105,7 +108,7 @@ export function TicketAttachmentViewer({ attachment, load, onClose }: {
   const leadName = useLeadName();
   const { content, failed } = useAttachmentContent(load, attachment?.id ?? null);
   if (attachment?.kind === 'image') {
-    const origin = attachmentOriginLabel(attachment, m);
+    const origin = attachmentOriginLabel(attachment, m, leadName);
     return (
       <ImageViewer
         testID="ticket-attachment-viewer"
@@ -129,7 +132,7 @@ export function TicketAttachmentViewer({ attachment, load, onClose }: {
       open={attachment !== null}
       onClose={onClose}
       title={attachment?.name ?? ''}
-      subtitle={attachment ? attachmentOriginLabel(attachment, m) : undefined}
+      subtitle={attachment ? attachmentOriginLabel(attachment, m, leadName) : undefined}
     >
       {attachment ? (
         <Column gap="card-row" pb="card-row">
