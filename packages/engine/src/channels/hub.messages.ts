@@ -12,6 +12,11 @@ export const channelHubMessages = defineMessages({
       answer: (lead: string) => `the answer ${lead} wrote`,
       lookup: (playbook: string) => `a lookup result (${playbook})`,
     },
+    // 回复没发出去（工单 #923）：等重试时写在卡上，放弃以后写在推送和卡上。
+    unsent: {
+      waiting: "The reply is not sent yet. The system will try again",
+      failed: (sender: string, attempts: number) => `The reply to ${sender} was not sent after ${attempts} attempts. The other person did not receive it. Please handle this card`,
+    },
   },
   zh: {
     autoReply: {
@@ -20,6 +25,10 @@ export const channelHubMessages = defineMessages({
       task: "子 agent 做完的结果",
       answer: (lead) => `${lead} 写的回复`,
       lookup: (playbook) => `代查的结果（${playbook}）`,
+    },
+    unsent: {
+      waiting: "回复还没发出去，系统会再试",
+      failed: (sender, attempts) => `给${sender}的回复试了 ${attempts} 次都没有发出去，对方没有收到，请你处理`,
     },
   },
 });

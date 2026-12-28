@@ -446,6 +446,8 @@ export interface ChannelMessageService {
     targetChecked?: boolean;
     // Lead 按交接说明的例外核对条件的依据（工单 #922，engine 的 ChannelHub.sendMessage）。
     exceptionBasis?: string;
+    // 替一张工单问的：第一次没发出去、重试才发出去时，由 hub 在发出去以后登记（工单 #923）。
+    question?: { ticketId: number; decisionId?: number; actor: "user" | "lead" };
   }): Promise<ChannelSentMessage>;
   // 回一个表情（缺省回对方最后一条）。出错时抛带 code 的 ChannelActionError（invalid_action：表情名不对；not_found；outbound_failed）。
   react(conversationId: string, input: { emoji: string; seq?: number; remove?: boolean; by: string; seenBefore?: number | null }): Promise<ChannelReaction>;
