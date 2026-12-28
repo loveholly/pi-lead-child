@@ -78,7 +78,7 @@ import {
   CHANNEL_POLICY_REPLAY_MAX_CALLS,
   type ChannelPolicyParams, type ChannelPolicyReplayResult, type ChannelPolicyTestRequest, type ChannelPolicyTestResult,
   type AgentTaskDispatch, type AgentTaskDispatcher, type AgentTaskOutcome, type AgentTaskRestart, type ChannelAuthorityActionKind, type ChannelCardHandling,
-  type ChannelLeadDecision, type ChannelLeadStage,
+  type ChannelLeadDecision, type ChannelLeadStage, type ChannelReplyDeliveryStatus,
   type ChannelReplyDecision, type ChannelReplyDraftKind, type ChannelReplyLabel, type ChannelLookupCheckStatus, type ConnectionSource, type GrantIntent,
   type ExternalGrantScope, type GrantReviewEvent, type IntentGrantBound, type LookupSource, isExternalReviewEvent,
   MESSAGE_CONTEXT_EVENT_KIND, MESSAGE_EVENT_KIND, messageEventConversationKey, messageSessionGroupOf, type MessageReceivedPayload,
@@ -93,9 +93,10 @@ import {
   listOpenChannelLanes, listRecentChannelLanes, openChannelCard,
   recordChannelLaneMessage, setChannelLaneOrigin, setChannelLaneSummary, setEventDisposition, syncSystemStandingOrders, updateChannelCard,
   updateChannelLookup, CHANNEL_LANE_ORIGIN_LIMIT,
-  type ChannelCard, type ChannelCardPatch, type ChannelMuteRecord, type ChannelCardSent, type ChannelLane, type ChannelLaneMessage, type ChannelLookup,
+  type ChannelCard, type ChannelCardPatch, type ChannelMuteRecord, type ChannelCardSent, type ChannelReplyBooking, type ChannelLane, type ChannelLaneMessage, type ChannelLookup,
   type Db, type EventRecord,
 } from "@pi-lead-child/store";
+import { recordQuestionSent } from "../coordinator/outbound-questions.js";
 import { channelDeliveryDecision } from "./delivery.js";
 import {
   AUTHORITY_ANSWER_WINDOW_MS, AUTHORITY_NO_REPLY_BELOW, AUTHORITY_ORDER, AUTHORITY_REFUSAL_TEXT, AUTHORITY_REVOKE_WINDOW_MS, closingReaction, type AuthorityAction,
@@ -364,13 +365,7 @@ export interface LeadRequest {
 }
 
 // Lead 按例外直接回复时的事实（工单 #922，channel.exception.applied）。
-interface AppliedException {
-  messageEvent: number;
-  forSeq: number;
-  situation: { id: string; text: string };
-  exception: string;
-  basis: string;
-}
+type AppliedException = NonNullable<ChannelReplyBooking["exception"]>;
 
 // 交给 Lead 一个请求时的事实（requestLead）。nextStep：换掉按授权表结论写的下一步（没提醒过用户的卡，工单 #739）。
 // intakeFailed：收件判断没做成（工单 #743）。
@@ -1693,7 +1688,13 @@ export class ChannelHub {
       if (!adapter) continue;
       // 没发成、等着再发的自动回复：排上以后你在这个对话里亲手回过，不再发。卡上的草稿留着。
       if (sent.by === "auto" && this.ownReplySince(card.source, card.objectKey, { at: Date.parse(sent.at) }) !== null) {
-        updateChannelCard(this.db, card.id, { sent: null }, { at: this.now() });
+        const decided = sent.booking?.decision;
+        this.db.transaction(() => {
+          updateChannelCard(this.db, card.id, { sent: null }, { at: this.now() });
+          // 没有发：写了回复的草稿还在卡上，固定的拒绝不用了。
+          if (decided) this.bookDecision(card.id, decided.requests, decided.decision === "answer" ? "answer" : "no_reply", "system", OWN_REPLY_HELD);
+        })();
+        this.refreshLaneOf(card);
         this.log(`[channels] ${adapter.id}: the user replied in the conversation of card #${card.id}; the pending auto-reply was dropped`);
         changed.push(card.id);
         continue;
@@ -1701,6 +1702,7 @@ export class ChannelHub {
       await this.sendReply(adapter, card, sent.by === "auto" ? "auto_reply" : "user_reply", {
         revokeWindowMs: sent.by === "auto" ? this.revokeWindowFor(adapter, sent.key) : 0, resume: true,
       });
+      this.closePendingRequest(getChannelCard(this.db, card.id)!, sent.booking?.resolution?.by ?? "system");
       changed.push(card.id);
     }
     return changed;
@@ -1720,12 +1722,13 @@ export class ChannelHub {
    * 发一条回复（用户点的，或者闸门放行的自动回复）。先在卡上占住（sent.status = pending，按版本），
    * 再用幂等键调用适配器。resume：daemon 重启或者上一次失败以后接着发，卡上已经占住了。
    * outgoing 是要发的文字（披露署名已经加好）；不给时发卡上的草稿原文。
+   * booking：真的发出去以后才记的账（工单 #923），存在卡上，由 applyReply 记；调用方不要在这里返回以后自己记。
    * holdSince：自动回复排上的位置（ownReplySince）。等状态消息发完以后、占住卡以前，用户本人在这个对话里亲手说过话时不发，返回 null。
    */
   private async sendReply(
     adapter: ChannelAdapter, card: ChannelCard, purpose: "user_reply" | "auto_reply",
     options: {
-      revokeWindowMs: number; resume?: boolean; outgoing?: OutgoingReply; resolution?: { by: string; action: string };
+      revokeWindowMs: number; resume?: boolean; outgoing?: OutgoingReply; booking?: ChannelReplyBooking;
       holdSince?: { seq: number } | { at: number };
       // 发到这里，不用卡的 replyTarget（工单 #611：往 `:main` 发的消息落在主时间线，不进卡所在的 thread）。
       // 和卡的 replyTarget 不一样时，也不改写卡上的「正在处理」（它在别处）。
@@ -1767,6 +1770,7 @@ export class ChannelHub {
         ...(target ? { target } : {}),
         fromDraft: outgoing.fromDraft, status: "pending", remoteRef: {}, at: this.now().toISOString(),
         failures: 0, nextAttemptAt: null, error: null,
+        ...(options.booking ? { booking: options.booking } : {}),
       };
       const next = updateChannelCard(this.db, card.id, { sent }, { expectedVersion: card.version, at: this.now() });
       if (!next) return null;
@@ -1793,7 +1797,7 @@ export class ChannelHub {
         if (current?.sent?.key === sent.key) updateChannelCard(this.db, claimed.id, { sent: { ...current.sent, replaces: null } }, { at: this.now() });
         outcome = await perform(null);
       }
-      this.applyReply(adapter, claimed.id, purpose, outcome, options.revokeWindowMs, options.resolution);
+      this.applyReply(adapter, claimed.id, purpose, outcome, options.revokeWindowMs, options.resume ?? false);
       return outcome;
     } finally {
       this.sending.delete(claimed.id);
@@ -1802,26 +1806,29 @@ export class ChannelHub {
 
   private applyReply(
     adapter: ChannelAdapter, cardId: number, purpose: "user_reply" | "auto_reply",
-    outcome: ChannelOutboundOutcome, revokeWindowMs: number, resolution?: { by: string; action: string },
+    outcome: ChannelOutboundOutcome, revokeWindowMs: number, resumed: boolean,
   ): void {
     const db = this.db;
     const now = this.now();
     const at = now.toISOString();
+    const claimed = getChannelCard(db, cardId);
+    if (!claimed?.sent) return;
+    if (outcome.status === "failed") {
+      this.applyFailedReply(adapter, claimed, claimed.sent, outcome.error);
+      return;
+    }
+    const question = claimed.sent.booking?.question;
     db.transaction(() => {
       const card = getChannelCard(db, cardId);
       if (!card?.sent) return;
-      if (outcome.status === "failed") {
-        const failures = card.sent.failures + 1;
-        const giveUp = failures >= this.maxAttempts;
-        updateChannelCard(db, card.id, {
-          sent: {
-            ...card.sent, failures, error: outcome.error, status: giveUp ? "failed" : "pending",
-            nextAttemptAt: giveUp ? null : new Date(now.getTime() + this.retryBaseMs * 2 ** Math.min(failures - 1, 10)).toISOString(),
-          },
-        }, { at: now });
-        return;
-      }
-      const sent: ChannelCardSent = { ...card.sent, status: "sent", remoteRef: outcome.remoteRef ?? {}, error: null, nextAttemptAt: null };
+      const { booking, ...settled } = card.sent;
+      const sent: ChannelCardSent = { ...settled, status: "sent", remoteRef: outcome.remoteRef ?? {}, error: null, nextAttemptAt: null };
+      if (sent.failures > 0) this.recordDelivery(card, sent, "sent");
+      // 跟着回复一起记的账：到这里才是真的发出去了（工单 #923）。
+      if (booking?.exception) this.recordException(card, booking.exception);
+      if (booking?.decision) this.bookDecision(card.id, booking.decision.requests, booking.decision.decision, "lead", booking.decision.reason);
+      if (booking?.label) this.labelReply(card, booking.label.label, now, booking.label.draftAt);
+      const resolution = booking?.resolution;
       if (purpose === "user_reply") {
         // review 发到 PR 以后的那句回复（工单 06）：卡的结局是「发到 PR 并回复」。
         // resolution：Lead 代你在这个对话里发的消息（sendMessage）带着谁、哪个动作。
@@ -1873,6 +1880,67 @@ export class ChannelHub {
       this.disposeCardEvents(card, "auto_handled", { standingOrder: order, cardId: card.id, autoReplySeq: event.seq });
       this.laneMessage(card, "assistant", sent.text, at, outcome.messageId);
     })();
+    // 替工单问的话重试（或者 daemon 重启以后）才发出去：现在才登记等待。第一次就发出去的由发消息的操作登记。
+    if (resumed && question) {
+      try {
+        recordQuestionSent(db, {
+          question: { ticketId: question.ticketId, ...(question.decisionId !== undefined ? { decisionId: question.decisionId } : {}) },
+          conversation: question.conversation, objectKey: claimed.objectKey, text: question.text, actor: question.actor, now,
+        });
+      } catch (error) {
+        this.log(`[channels] ${adapter.id}: could not record the question of ticket #${question.ticketId}: ${errorText(error)}`);
+      }
+    }
+  }
+
+  // 这一次没有发出去（工单 #923）：没试满时记成待发送，卡开着；试满了记失败，卡回到等用户处理，推送给用户。
+  // 「回复了对方」的账（booking）一条也不记。
+  private applyFailedReply(adapter: ChannelAdapter, card: ChannelCard, before: ChannelCardSent, error: string | null): void {
+    const now = this.now();
+    const failures = before.failures + 1;
+    const giveUp = failures >= this.maxAttempts;
+    const { booking, ...rest } = before;
+    const sent: ChannelCardSent = {
+      ...rest, failures, error, status: giveUp ? "failed" : "pending",
+      nextAttemptAt: giveUp ? null : new Date(now.getTime() + this.retryBaseMs * 2 ** Math.min(failures - 1, 10)).toISOString(),
+      ...(booking && !giveUp ? { booking } : {}),
+    };
+    const note = channelHubMessages(getLocale(this.db)).unsent.failed(card.sender.name, failures);
+    this.db.transaction(() => {
+      updateChannelCard(this.db, card.id, { sent }, { at: now });
+      if (giveUp || failures === 1) this.recordDelivery(card, sent, giveUp ? "failed" : "pending");
+      if (giveUp && booking?.decision) this.bookDecision(card.id, booking.decision.requests, "push", "system", note);
+    })();
+    this.refreshLaneOf(card);
+    // 发的时候卡已经在别处结束了（例如你在来源里回过）：不用再处理，不推送。
+    if (giveUp && (CHANNEL_CARD_OPEN_STATES as readonly ChannelCardState[]).includes(card.state)) {
+      this.pushCard(adapter, getChannelCard(this.db, card.id)!, "new", note);
+    }
+  }
+
+  // 账本：一条第一次没发出去的回复现在怎样了（工单 #923）。调用方负责事务。
+  private recordDelivery(card: ChannelCard, sent: ChannelCardSent, status: ChannelReplyDeliveryStatus): void {
+    const who = sent.by === "auto" ? "代你发的回复" : "你的回复";
+    const words: Record<ChannelReplyDeliveryStatus, string> = {
+      pending: "第一次没有发出去，待发送：对方还没收到，系统会用同一个幂等键再试",
+      sent: `失败 ${sent.failures} 次以后发出去了`,
+      failed: `试了 ${sent.failures} 次都没有发出去，不再试：对方没有收到，卡等你处理`,
+    };
+    appendEvent(this.db, {
+      source: "system", kind: CHANNEL_EVENT_KINDS.replyDelivery, entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`,
+      level: "record", occurredAt: this.now().toISOString(),
+      payload: {
+        channel: card.source, cardId: card.id, key: sent.key, by: sent.by, status, failures: sent.failures, error: sent.error,
+        summary: `通道卡 #${card.id}：${who}${words[status]}`,
+      },
+    });
+  }
+
+  // 把一条回复排上时还没决定的请求记成这个决定。等重试时并进了新消息的请求、别处定过的不再记。
+  private bookDecision(cardId: number, requests: readonly number[], decision: ChannelLeadDecision, by: "lead" | "system", reason: string): void {
+    for (const request of this.leadRequests({ cardId })) {
+      if (requests.includes(request.seq)) this.recordLeadDecision(request, decision, by, reason);
+    }
   }
 
   // ── 交给 Lead（落地计划 B）────────────────────────────────────────────────────────
@@ -2507,14 +2575,14 @@ export class ChannelHub {
   /**
    * 外部通道的出站扩展（统一消息事件 spec D9，工单 05）：Lead 不在用户这一轮里写的回复。Lead 自己判断（用户 2026-10-29），
    * 不过信心检验：草稿记到卡上（drafter 是 lead），带 auto-reply 署名代你发，留撤回窗口，卡结束；这张卡上还没决定的请求都记成 answer。
-   * 卡正在发别的回复时抛 conflict。reasons：没发出去时写原因（系统会用同一个幂等键再试）。
-   * basis：按例外发的，写进请求的决定里（工单 #922）。
+   * 卡正在发别的回复时抛 conflict。queued：这一次没有发出去，系统会用同一个幂等键再试，reasons 写原因。「代你发了」、例外的依据
+   * 都等真的发出去才记（工单 #923）。exception：按例外发的，依据也写进请求的决定里（工单 #922）。
    * since：这条回复排上的位置（ownReplySince）。用户本人在这以后在这个对话里亲手回过时不发：回复只放到卡上，held 是 true。
    */
   private async leadReply(
     adapter: ChannelAdapter, card: ChannelCard, text: string, since: { seq: number } | { at: number }, target?: Record<string, string>,
-    basis?: string,
-  ): Promise<{ card: ChannelCard; reasons: string[]; held: boolean }> {
+    exception: AppliedException | null = null, question?: ChannelReplyBooking["question"],
+  ): Promise<{ card: ChannelCard; reasons: string[]; held: boolean; queued: boolean }> {
     // 派了活还没交回：子 agent 的结果交回以后由出站检验定代你回还是交给你，「正在处理」已经告诉了对方。现在回会让卡提前结束。
     const task = this.awaitingTask(card.id);
     if (task) throw new ChannelActionError("conflict", `${awaitingTaskNote(card.id, task)}，现在不用回复对方`);
@@ -2528,26 +2596,34 @@ export class ChannelHub {
         key: `answer:card:${latest.id}:seq:${draft.forSeq}`, by: "auto", fromDraft: true,
         ...autoReplyDisclosure(this.assistantFor(adapter), this.ownerNameFor(adapter), draft.text),
       },
+      booking: {
+        decision: {
+          decision: "answer", requests: this.leadRequests({ cardId: latest.id }).map((request) => request.seq),
+          reason: `Lead 的回复代你发了${exception ? `（按例外「${exception.exception}」，核对依据：${exception.basis}）` : ""}`,
+        },
+        ...(exception ? { exception } : {}), ...(question ? { question } : {}),
+      },
     });
     if (!outcome && this.ownReplySince(adapter.id, latest.objectKey, since) !== null) return this.keepLeadReply(latest, text);
     if (!outcome) throw new ChannelActionError("conflict", `卡 #${card.id} 正在发别的回复，等它发完再回`);
     const failed = outcome.status === "failed" ? `这一次没有发出去，系统会用同一个幂等键再试（${outcome.error ?? "未知原因"}）` : null;
-    this.decidePending(latest.id, "answer", `Lead 的回复代你发了${basis ? `（${basis}）` : ""}${failed ? `；${failed}` : ""}`);
     this.refreshLaneOf(latest);
+    // 发的时候才到的请求：卡结束了，不用再决定。
+    this.closePendingRequest(getChannelCard(this.db, latest.id)!, "system");
     this.cardsChanged([latest.id]);
     await this.settleStatusNotices(latest.id);
-    return { card: getChannelCard(this.db, latest.id)!, reasons: failed ? [failed] : [], held: false };
+    return { card: getChannelCard(this.db, latest.id)!, reasons: failed ? [failed] : [], held: false, queued: failed !== null };
   }
 
   /** 用户本人亲手回过以后 Lead 的回复：放到卡上当草稿，不发，不推送（用户就在这个对话里）。这张卡上还没决定的请求记成 answer。 */
-  private keepLeadReply(card: ChannelCard, text: string): { card: ChannelCard; reasons: string[]; held: boolean } {
+  private keepLeadReply(card: ChannelCard, text: string): { card: ChannelCard; reasons: string[]; held: boolean; queued: boolean } {
     this.updateDraftByLead(card.id, text);
     this.decidePending(card.id, "answer", `Lead 写了回复；${OWN_REPLY_HELD}，放在卡上`);
     const after = getChannelCard(this.db, card.id)!;
     this.refreshLaneOf(after);
     this.cardsChanged([after.id]);
     this.log(`[channels] ${card.source}: the user replied in the conversation of card #${card.id}; Lead's reply kept as a draft`);
-    return { card: after, reasons: [`${OWN_REPLY_HELD}，放在了卡 #${card.id} 上`], held: true };
+    return { card: after, reasons: [`${OWN_REPLY_HELD}，放在了卡 #${card.id} 上`], held: true, queued: false };
   }
 
   /**
@@ -2661,12 +2737,15 @@ export class ChannelHub {
    * refusal：Lead 用固定的话拒绝（回复到来源的固定拒绝，refuseForLead），不走上面这些。
    * exceptionBasis：Lead 按交接说明这一句的例外核对过条件，写的依据（工单 #922）。例外能用时回复直接发，依据记进账本
    * （channel.exception.applied）；不能用时照旧放到卡上。代码不核对条件本身。
+   * 第一次没发出去、系统会再试时：Lead 自己的回复 outcome 是 queued，替用户发的抛 outbound_failed。卡开着，「已回复」、例外的依据、
+   * 对外提问的登记（question）都等重试发出去才记（工单 #923）。
    */
   async sendMessage(
     conversationId: string,
     input: {
       text: string; words: "user" | "assistant"; by: string; forUser: boolean; seenBefore?: number | null; cardId?: number; event?: number;
       refusal?: boolean; targetChecked?: boolean; exceptionBasis?: string;
+      question?: { ticketId: number; decisionId?: number; actor: "user" | "lead" };
     },
   ): Promise<ChannelSentMessage> {
     if (input.exceptionBasis !== undefined && !input.exceptionBasis.trim()) {
@@ -2745,6 +2824,7 @@ export class ChannelHub {
     const sent = { conversation: conversationId, label: place.label, objectKey: place.objectKey, text: message.text, outcome: "sent" as const };
     const waiting = answering ? getOpenChannelCard(this.db, place.objectKey) : undefined;
     let card: ChannelSentMessage["card"] = unrelatedNote;
+    const question = input.question ? { ...input.question, conversation: conversationId, text: input.text } : undefined;
     if (waiting && !this.seenBy(waiting, input.seenBefore)) {
       card = { id: waiting.id, state: waiting.state, note: `卡 #${waiting.id} 在你这一轮开始之后又来了新消息，没有结束；先告诉用户` };
     } else if (waiting && !input.forUser) {
@@ -2753,8 +2833,7 @@ export class ChannelHub {
         throw new ChannelActionError("conflict", `卡 #${waiting.id} 正在发别的回复，等它发完再回`);
       }
       const replied = await this.leadReply(
-        adapter, waiting, text, since ?? { seq: waiting.lastSeq }, target,
-        exception ? `按例外「${exception.exception}」，核对依据：${exception.basis}` : undefined,
+        adapter, waiting, text, since ?? { seq: waiting.lastSeq }, target, exception, question,
       );
       if (replied.held) {
         return {
@@ -2762,11 +2841,11 @@ export class ChannelHub {
           card: { id: replied.card.id, state: replied.card.state, note: `${replied.reasons[0]}。${OWN_REPLY_NEXT}` },
         };
       }
-      if (exception) this.recordException(waiting, exception);
-      this.log(`[channels] ${adapter.id}: Lead's own reply on card #${waiting.id}: auto_sent`);
+      const outcome = replied.queued ? "queued" as const : "auto_sent" as const;
+      this.log(`[channels] ${adapter.id}: Lead's own reply on card #${waiting.id}: ${outcome}`);
       const landed = this.landedOfCard(adapter, replied.card);
       return {
-        ...sent, text: replied.card.sent?.text ?? message.text, outcome: "auto_sent", ...(landed ? { landed } : {}),
+        ...sent, text: replied.card.sent?.text ?? message.text, outcome, ...(landed ? { landed } : {}),
         ...(replied.reasons.length ? { reasons: replied.reasons } : {}), card: { id: replied.card.id, state: replied.card.state },
       };
     } else if (waiting) {
@@ -2774,17 +2853,18 @@ export class ChannelHub {
       const outcome = await this.sendReply(adapter, waiting, "user_reply", {
         revokeWindowMs: 0, ...(target ? { target } : {}),
         outgoing: { key, text: message.text, ...(message.parts ? { parts: message.parts } : {}), fromDraft: false, by: "user" },
-        resolution: { by: input.by, action: "send_message" },
+        booking: {
+          resolution: { by: input.by, action: "send_message" },
+          // 校准的标签：卡上的草稿原样发的算照发，别的算改写。
+          label: { label: waiting.draft && waiting.draft.text.trim() === text ? "sent_as_is" : "rewritten", draftAt: waiting.draft?.at ?? null },
+          ...(question ? { question } : {}),
+        },
       });
       if (outcome) {
         if (outcome.status === "failed") {
           this.cardsChanged([waiting.id]);
           throw new ChannelActionError("outbound_failed", `没有发出去，系统会用同一个幂等键再试：${outcome.error ?? "未知原因"}`);
         }
-        // 校准的标签：卡上的草稿原样发的算照发，别的算改写。
-        recordActionInTransaction(this.db, () => this.labelReply(
-          waiting, waiting.draft && waiting.draft.text.trim() === text ? "sent_as_is" : "rewritten", this.now(), waiting.draft?.at ?? null,
-        ));
         this.refreshLaneOf(waiting);
         this.cardsChanged([waiting.id]);
         await this.settleStatusNotices(waiting.id);
@@ -2863,18 +2943,23 @@ export class ChannelHub {
     const ownReply = () => this.ownReplySince(adapter.id, card.objectKey, since) !== null;
     if (ownReply()) throw new ChannelActionError("conflict", `${OWN_REPLY_HELD}。${OWN_REPLY_NEXT}`);
     if (this.sending.has(card.id) || card.sent?.status === "pending") throw new ChannelActionError("conflict", `卡 #${card.id} 正在发别的回复`);
-    const outcome = await this.sendRefusal(adapter, card, forSeq, since);
+    // 「拒绝了」等真的发出去才记（工单 #923）。
+    const outcome = await this.sendRefusal(adapter, card, forSeq, since, {
+      decision: {
+        decision: "refuse", reason: "Lead 用固定的话拒绝了涉密的请求", requests: this.leadRequests({ cardId: card.id }).map((request) => request.seq),
+      },
+    });
     if (!outcome && ownReply()) throw new ChannelActionError("conflict", `${OWN_REPLY_HELD}。${OWN_REPLY_NEXT}`);
     if (!outcome) throw new ChannelActionError("conflict", `卡 #${card.id} 正在发别的回复`);
     const failed = outcome.status === "failed" ? `这一次没有发出去，系统会用同一个幂等键再试（${outcome.error ?? "未知原因"}）` : null;
-    this.decidePending(card.id, "refuse", `Lead 用固定的话拒绝了涉密的请求${failed ? `；${failed}` : ""}`);
     this.refreshLaneOf(card);
+    this.closePendingRequest(getChannelCard(this.db, card.id)!, "system");
     this.cardsChanged([card.id]);
     await this.settleStatusNotices(card.id);
     const after = getChannelCard(this.db, card.id)!;
     return {
       conversation: conversationId, label: place.label, objectKey: place.objectKey, text: after.sent?.text ?? AUTHORITY_REFUSAL_TEXT,
-      outcome: "auto_sent", reasons: ["固定的拒绝，不过信心检验", ...(failed ? [failed] : [])], card: { id: after.id, state: after.state },
+      outcome: failed ? "queued" : "auto_sent", reasons: ["固定的拒绝，不过信心检验", ...(failed ? [failed] : [])], card: { id: after.id, state: after.state },
     };
   }
 
@@ -3470,7 +3555,7 @@ export class ChannelHub {
     };
   }
 
-  // 账本：Lead 按哪条例外直接回复了对方、核对依据是什么（工单 #922）。
+  // 账本：Lead 按哪条例外直接回复了对方、核对依据是什么（工单 #922）。只在回复真的发出去以后记（工单 #923）。
   private recordException(card: ChannelCard, applied: AppliedException): void {
     this.db.transaction(() => appendEvent(this.db, {
       source: "system", kind: CHANNEL_EVENT_KINDS.exceptionApplied, entityKey: card.objectKey, correlationId: `channel:${card.objectKey}`,
@@ -3731,7 +3816,7 @@ export class ChannelHub {
     const adapter = this.options.registry.get(request.channel);
     const card = getChannelCard(this.db, request.cardId);
     // 稍后提醒的到点再推；你在来源里回过一句的不再推（和卡的推送规则一样）。
-    if (!adapter || card?.state !== "open") return;
+    if (!adapter || card?.state !== "open" || card.sent?.status === "pending") return;
     this.pushedWhileDown.add(key);
     if (card.delivery === "push_card") this.pushCard(adapter, card, "new");
   }
@@ -4230,6 +4315,7 @@ export class ChannelHub {
       if (!text) throw new ChannelActionError("invalid_action", action === "send_draft" ? `卡 #${cardId} 上没有草稿` : "「改一下再发」要带要发的文字");
       const replied = await this.leadReply(adapter, card, text, { seq: card.draft?.forSeq ?? card.lastSeq });
       if (replied.held) throw new ChannelActionError("conflict", `${replied.reasons[0]}。${OWN_REPLY_NEXT}`);
+      if (replied.queued) throw new ChannelActionError("outbound_failed", replied.reasons[0]!);
       return replied.card;
     }
     const now = this.now();
@@ -4251,13 +4337,14 @@ export class ChannelHub {
     };
     // 发一条回复（用草稿、改一下再发）。label 是你对这份打了分的草稿做了什么（校准的标签，落地计划 D2）。
     const reply = async (outgoing: OutgoingReply, verb: string, label: ChannelReplyLabel) => {
-      const outcome = await this.sendReply(adapter, card, "user_reply", { revokeWindowMs: 0, outgoing });
+      const outcome = await this.sendReply(adapter, card, "user_reply", {
+        revokeWindowMs: 0, outgoing, booking: { label: { label, draftAt: card.draft?.at ?? null } },
+      });
       if (!outcome) throw new ChannelActionError("conflict", `卡 #${cardId} 正在发送，或者刚刚变了`);
       recordActionInTransaction(this.db, () => {
         recordAction(outcome.status === "failed"
           ? `点了「${verb}」${card.sender.name}，这一次没有发出去，系统会再试`
           : `${verb}了${card.sender.name}`);
-        if (outcome.status !== "failed") this.labelReply(card, label, now, card.draft?.at ?? null);
       });
       if (outcome.status === "failed") {
         this.cardsChanged([card.id]);
@@ -4517,8 +4604,12 @@ export class ChannelHub {
         ?? (request.stage === "reply" ? decidedRow(legacyReplyDecidedRef(request.forSeq)) : undefined));
       const decision = outcome && (CHANNEL_LEAD_DECISIONS as readonly unknown[]).includes(outcome.decision)
         ? outcome.decision as ChannelLeadDecision : null;
+      // 回复写好了，还在等重试（工单 #923）：不写成排队等 Lead，也不写成回复了。
+      const waiting = !outcome && card.sent?.status === "pending" && card.sent.failures > 0 && card.sent.booking?.decision;
       // 定过、但决定不认识的（工单 06 以前系统兜底的 fallback_*，旧记录不迁移）：不显示，免得卡上写成还在排队。
-      lead = outcome && !decision ? null : {
+      lead = outcome && !decision ? null : waiting ? {
+        stage: request.stage, decision: "answer", by: "system", note: channelHubMessages(getLocale(this.db)).unsent.waiting,
+      } : {
         stage: request.stage, decision, by: decision ? (outcome?.by === "lead" ? "lead" : "system") : null,
         note: decision && typeof outcome?.reason === "string" ? outcome.reason : null,
       };
@@ -4750,7 +4841,7 @@ export class ChannelHub {
       const received = event ? dbTime(event.occurredAt) : NaN;
       if (!event || !(received <= cutoff) || received < oldest) continue;
       const card = getChannelCard(this.db, request.cardId);
-      if (card?.state !== "open" || this.awaitingTask(card.id)) continue;
+      if (card?.state !== "open" || card.sent?.status === "pending" || this.awaitingTask(card.id)) continue;
       const emoji = this.acknowledgedEmoji(card);
       const minutes = Math.round((now.getTime() - received) / 60_000);
       const intent = maybe ? "收件判断没做成，可能要干活" : `收件判断是要干活（${request.intent ? CHANNEL_INTENT_LABELS[request.intent] : "要干活"}）`;
@@ -4798,6 +4889,8 @@ export class ChannelHub {
       const since = notice.since.getTime();
       if (since < now.getTime() - CHANNEL_UNNOTICED_LOOKBACK_MS) continue;
       if (workingMsBetween(since, now.getTime(), this.workHours) < this.unnoticedAfterMs) continue;
+      // 回复正在发、等重试：发出去卡就结束，发不出去会推送（工单 #923）。
+      if (card.sent?.status === "pending") continue;
       if (this.packing.has(card.lastSeq) || this.leadRequests({ cardId: card.id }).length || this.awaitingTask(card.id)) continue;
       const event = getEvent(this.db, card.lastSeq);
       if (!event) continue;
@@ -5522,9 +5615,10 @@ export class ChannelHub {
   // 用固定的话拒绝：带「auto-reply for 你」的署名，留撤回窗口（没有接 Lead 时的授权表、Lead 的固定拒绝都用它）。
   private sendRefusal(
     adapter: ChannelAdapter, card: ChannelCard, seq: number, holdSince: { seq: number } | { at: number } = { seq },
+    booking?: ChannelReplyBooking,
   ): Promise<ChannelOutboundOutcome | null> {
     return this.sendReply(adapter, card, "auto_reply", {
-      revokeWindowMs: AUTHORITY_REVOKE_WINDOW_MS, holdSince,
+      revokeWindowMs: AUTHORITY_REVOKE_WINDOW_MS, holdSince, ...(booking ? { booking } : {}),
       outgoing: {
         key: `refuse:card:${card.id}:seq:${seq}`, by: "auto", fromDraft: false,
         ...autoReplyDisclosure(this.assistantFor(adapter), this.ownerNameFor(adapter), AUTHORITY_REFUSAL_TEXT),
@@ -6566,15 +6660,18 @@ export function cardStateLabel(card: ChannelCard, facts: CardStateFacts = {}): s
         ? `没提醒过用户（没推送，Lead 也没在主会话里说过），${notice.since} 起在等${notice.waitedMs === undefined ? "" : `，已经等了 ${waitedText(notice.waitedMs)}`}`
         : null;
       const waiting = unnoticed ? `放在${where}里，${unnoticed}${draft}` : `在${where}里等处理${draft}`;
+      // 回复没发出去（工单 #923）：对方还没收到，不能当成回复过了。
+      if (card.sent?.status === "pending" && card.sent.failures > 0) return `回复还没发出去（失败 ${card.sent.failures} 次），系统会再试，对方还没收到${dispatched}`;
+      const unsent = card.sent?.status === "failed" ? `；给对方的回复试了 ${card.sent.failures} 次都没有发出去` : "";
       if (facts.awaiting) {
         return `已派活（${facts.awaiting.itemId ? `工单 #${facts.awaiting.itemId}` : `Run #${facts.awaiting.runId}`}），等结果交回再结束`;
       }
       if (facts.acknowledged) {
-        return `Lead 只回了表情 :${facts.acknowledged}:（已知会），还没派活，也没回复对方，${waiting}`;
+        return `Lead 只回了表情 :${facts.acknowledged}:（已知会），还没派活，也没回复对方，${waiting}${unsent}`;
       }
-      if (unnoticed) return `${waiting}${dispatched}`;
+      if (unnoticed) return `${waiting}${unsent}${dispatched}`;
       const told = notice?.notified ? (notice.via === "push" ? "（推送过）" : "（Lead 在主会话里说过）") : "";
-      return `在${where}里等用户处理${draft}${told}${dispatched}`;
+      return `在${where}里等用户处理${draft}${told}${unsent}${dispatched}`;
     }
     case "snoozed":
       return `用户选了稍后（${card.snoozedUntil ? clock(card.snoozedUntil) : ""} 再提醒）`;

@@ -33,6 +33,8 @@ export const CHANNEL_EVENT_KINDS = {
   delegationDecided: "channel.delegation.decided",
   replyAutoSent: "channel.reply.auto_sent",
   replyRetracted: "channel.reply.retracted",
+  // 一条第一次没发出去的回复后来怎样了（工单 #923）：等重试、重试发出去了、试满次数放弃了。第一次就发出去的没有。
+  replyDelivery: "channel.reply.delivery",
   cardAction: "channel.card.action",
   // 提醒过用户（工单 #739）：推送成功了，或者 Lead 在主会话里告诉了用户（told_user）。分身的 told_user 不算。
   userNotified: "channel.card.user_notified",
@@ -96,6 +98,10 @@ export type ChannelLeadDecision = typeof CHANNEL_LEAD_DECISIONS[number];
 /** 授权表的结论（engine 的 channels/authority.ts）。tell：对方在接着回答你最近说的话，告诉你，不派活（spec D3）。 */
 export const CHANNEL_AUTHORITY_ACTIONS = ["skip", "react", "refuse", "remind", "closing_reply", "work", "ask", "tell"] as const;
 export type ChannelAuthorityActionKind = typeof CHANNEL_AUTHORITY_ACTIONS[number];
+
+/** 一条第一次没发出去的回复的状态（工单 #923）：pending 等重试；sent 重试发出去了；failed 试满次数，不再试，交给你。 */
+export const CHANNEL_REPLY_DELIVERY_STATUSES = ["pending", "sent", "failed"] as const;
+export type ChannelReplyDeliveryStatus = typeof CHANNEL_REPLY_DELIVERY_STATUSES[number];
 
 /** 打了分的草稿是谁写的（落地计划 D2）：子 agent 工单的结果、Lead 写的回复、收尾时起草的一句。 */
 export const CHANNEL_REPLY_DRAFT_KINDS = ["task", "lead_answer", "closing"] as const;
@@ -243,6 +249,23 @@ export const CHANNEL_KERNEL_EVENT_KINDS: readonly EventKindDefinition[] = [
       summary: Type.String(),
     }),
     description: "用户在撤回窗口里撤回了一条自动回复。",
+  },
+  {
+    kind: CHANNEL_EVENT_KINDS.replyDelivery,
+    sources: ["system"],
+    payload: Type.Object({
+      channel: Type.String({ minLength: 1 }),
+      cardId: Type.Integer({ minimum: 1 }),
+      // 出站动作的幂等键（同 channel.outbound.* 的 key）。
+      key: Type.String({ minLength: 1 }),
+      by: Type.Union([Type.Literal("user"), Type.Literal("auto")]),
+      status: Literals(CHANNEL_REPLY_DELIVERY_STATUSES),
+      // 失败过几次，和最近一次的原因。
+      failures: Type.Integer({ minimum: 1 }),
+      error: Nullable(Type.String()),
+      summary: Type.String(),
+    }),
+    description: "一条回复第一次没有发出去：等重试（对方还没收到）、重试发出去了，或者试满次数放弃了，卡回到等用户处理。",
   },
   {
     kind: CHANNEL_EVENT_KINDS.cardAction,

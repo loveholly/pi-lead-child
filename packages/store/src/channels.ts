@@ -8,7 +8,7 @@ import {
   CHANNEL_AUTO_REPLY_DEFAULT, CHANNEL_CARD_OPEN_STATES, CHANNEL_CONFIDENCE_DEFAULTS, CHANNEL_INTENT_PERMISSION_RANK, CHANNEL_INTENTS,
   isDelegationCategory, isSenderTrust, redactSecretText, validStandingOrderRuleParams,
   type ChannelAuthorityTable, type ChannelCardState, type ChannelConfidenceParams, type ChannelPolicyParams, type ChannelDeliveryMode, type ChannelIntent, type ChannelIntentAuthority,
-  type DelegationCategory, type SenderTrust, type StandingOrder,
+  type ChannelReplyLabel, type DelegationCategory, type SenderTrust, type StandingOrder,
   type StandingOrderCondition, type StandingOrderRef,
 } from "@pi-lead-child/protocol";
 import type { Db } from "./db.js";
@@ -255,6 +255,25 @@ export interface ChannelCardSent {
   failures: number;
   nextAttemptAt: string | null;
   error: string | null;
+  // 真的发出去以后才记的账（工单 #923）。发出去了、放弃了以后去掉。旧数据没有这一项。
+  booking?: ChannelReplyBooking;
+}
+
+/**
+ * 一条回复真的发出去以后要记的账（工单 #923）：和回复一起存在卡上，第一次没发出去、重试才发出去，或者 daemon 重启以后，记的都一样。
+ * 没发出去时一条也不记。
+ */
+export interface ChannelReplyBooking {
+  // 卡的结局写谁、哪个动作（用户的回复）。没有时按发的内容算。
+  resolution?: { by: string; action: string };
+  // Lead 对这张卡的请求（消息事件的编号）的决定：answer 回复了，refuse 用固定的话拒绝了。
+  decision?: { decision: "answer" | "refuse"; reason: string; requests: number[] };
+  // 按交接说明的哪条例外发的、核对依据（工单 #922）。
+  exception?: { messageEvent: number; forSeq: number; situation: { id: string; text: string }; exception: string; basis: string };
+  // 用户对卡上那份草稿做了什么（校准的标签）。
+  label?: { label: ChannelReplyLabel; draftAt: string | null };
+  // 替一张工单问的（对外提问）。第一次就发出去的由发消息的操作登记，重试才发出去的由 hub 登记。
+  question?: { ticketId: number; decisionId?: number; conversation: string; text: string; actor: "user" | "lead" };
 }
 
 export interface ChannelCardResolution {

@@ -639,6 +639,7 @@ const CHANNEL_CONVERSATION_ACTIONS = {
       + "对象不明确（例如同名的人）时先问用户。这个对话里有等用户的卡时，系统先核对这条消息是不是在回那张卡（只有一张卡也核对）：明确判定在回它，卡跟着结束（已回复，不在用户这一轮里时留撤回窗口）；是一条无关的新消息、或者判断不了，照常当新消息发，卡不结束。`:main` 发在主时间线，不进卡的 thread；要回在对方那条消息下面，cardId 填这张卡。结果里的 landed 是实际落在的对话和消息编号：接着上一条说的话，发到上一条的 landed.conversation。"
       + "发不发、发什么由你判断，系统不检验内容。回的是等用户的卡、交接说明的上限不是放手时，回复放到卡上等用户点发送；"
       + "按例外核对过条件的，event 填消息事件，exceptionBasis 写核对依据，例外适用时直接发。"
+      + "结果里 outcome 是 queued 时，这一次没有发出去，对方还没收到：系统会自己再试，不要重发，也不要说已经回复了；一直发不出去时系统把卡推给用户。"
       + "这条消息做的是另一个对话里那张卡上的事（例如对方让你转告别人）时，cardId 填那张卡：卡结束，在对方的消息上回 ✅。"
       + "对方在要涉密信息时，refusal=true 用固定的话拒绝（text 只能是那句固定的话；授权表允许时才发，外部客户、外部共享的对话不发）。"
       + "同一个对话（主对话和各个 thread）里有好几张没结束的卡时，系统发之前核对这段话回的是不是这个对话里的那条消息；"
@@ -666,9 +667,10 @@ const CHANNEL_CONVERSATION_ACTIONS = {
         ...(input.refusal ? { refusal: true } : {}),
         ...(input.targetChecked ? { targetChecked: true } : {}),
         ...(input.exceptionBasis !== undefined ? { exceptionBasis: input.exceptionBasis } : {}),
+        ...(input.question ? { question: { ...input.question, actor: run.by.actor === "user" ? "user" : "lead" } } : {}),
       });
-      // 变成草稿交给用户的没有发出去：不登记。
-      if (!input.question || sent.outcome === "drafted") return sent;
+      // 没有发出去的不登记：变成草稿交给用户的；等重试的，发出去以后由 hub 登记（工单 #923）。
+      if (!input.question || sent.outcome === "drafted" || sent.outcome === "queued") return sent;
       const question = recordQuestionSent(run.db, {
         question: input.question, conversation: run.target.id, objectKey: sent.objectKey, text: input.text,
         actor: run.by.actor === "user" ? "user" : "lead", now: run.env.now,
@@ -692,7 +694,7 @@ const CHANNEL_CONVERSATION_ACTIONS = {
     },
     detail: (run, result) => ({
       conversation: run.target.id, objectKey: (result as ChannelSentMessage).objectKey,
-      words: (run.input as { words: string }).words, card: (result as ChannelSentMessage).card,
+      words: (run.input as { words: string }).words, card: (result as ChannelSentMessage).card, outcome: (result as ChannelSentMessage).outcome,
     }),
   },
   react: {
