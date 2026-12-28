@@ -142,6 +142,13 @@ describe("the pi extension", () => {
       content: [{ type: "text", text: "{\"output\":\"AM_API_KEY=am-live-0123456789abcdef\"}" }],
     });
     expect(out.content[0].text).not.toContain("am-live-0123456789abcdef");
+    // 本机的文本文件能挂成附件（工单 #933）：读回来时和 read 一样脱敏，附件编号留着。
+    const attached = result({
+      toolName: "read_ticket_attachment", input: { ticket_id: 1, attachment_id: "att_AbCdEf0123456789" },
+      content: [{ type: "text", text: "{\"attachment_id\": \"att_AbCdEf0123456789\"}\n\nSOME_API_KEY=zz-other-0123456789abcdef" }],
+    });
+    expect(attached.content[0].text).not.toContain("zz-other-0123456789abcdef");
+    expect(attached.content[0].text).toContain("att_AbCdEf0123456789");
     // 别的工具只盖已知的值。
     expect(result({ toolName: "get_ticket", input: {}, content: [{ type: "text", text: "nothing secret" }] })).toBeUndefined();
     expect(result({ toolName: "get_ticket", input: {}, content: [{ type: "text", text: "key am-live-0123456789abcdef" }] })

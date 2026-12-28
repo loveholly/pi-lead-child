@@ -13,6 +13,7 @@ import {
   SCHEMA,
   inboxTableSql,
   oauthClientsTableSql,
+  ticketAttachmentsTableSql,
   itemsTableSql,
   RUN_FAILURE_COLUMNS,
   RUN_EFFORT_COLUMNS,
@@ -362,6 +363,7 @@ const AGENDA_ENTRIES_MIGRATION_VERSION = 66;
 const OAUTH_CLIENT_SCOPE_MIGRATION_VERSION = 67;
 const SHADOW_CONVERSATIONS_MIGRATION_VERSION = 68;
 const STANDING_APPROVALS_MIGRATION_VERSION = 69;
+const LOCAL_ATTACHMENTS_MIGRATION_VERSION = 70;
 
 // v23 的列补齐必须发生在 exec(SCHEMA) 前：当前 DDL/索引会读取这些列，而 SQLite 的
 // CREATE TABLE IF NOT EXISTS 不会给既有表补列。跨字段的 reminder/workflow 约束由 SCHEMA
@@ -823,6 +825,28 @@ function migrateStandingApprovals(db: Db): void {
     .run(STANDING_APPROVALS_MIGRATION_VERSION, "standing-approvals-v1");
 }
 
+// v70: ticket_attachments.origin_kind also accepts 'local', a file on the daemon's computer (ticket #933). SQLite cannot change
+// a CHECK in place, so an old table is rebuilt: every row and column is copied as it is. A new database already has the new
+// CHECK from SCHEMA; this only records the version. No item lifecycle field is touched.
+function migrateLocalAttachments(db: Db): void {
+  if (db.prepare("SELECT 1 FROM schema_migrations WHERE version=?").get(LOCAL_ATTACHMENTS_MIGRATION_VERSION)) return;
+  db.transaction(() => {
+    const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='ticket_attachments'").get() as { sql: string };
+    if (!sql.includes("'local'")) {
+      const columns = `id, item_id, name, kind, mime_type, byte_size, sha256, storage_path, source_ref, origin_kind, origin_source,
+        origin_conversation, origin_message, origin_sender, added_by, created_at`;
+      db.exec(ticketAttachmentsTableSql("ticket_attachments_v70"));
+      // rowid is the tie-breaker of the list order, so the copy keeps it.
+      db.exec(`INSERT INTO ticket_attachments_v70 (rowid, ${columns}) SELECT rowid, ${columns} FROM ticket_attachments`);
+      db.exec("DROP TABLE ticket_attachments");
+      db.exec("ALTER TABLE ticket_attachments_v70 RENAME TO ticket_attachments");
+      db.exec("CREATE INDEX IF NOT EXISTS ticket_attachments_item ON ticket_attachments(item_id, created_at)");
+    }
+    db.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)")
+      .run(LOCAL_ATTACHMENTS_MIGRATION_VERSION, "local-attachments-v1");
+  })();
+}
+
 // v38：派发请求和 Run 加一列 effort。只加列，不重建表，已有的列和行原样保留。
 // v39：工单加一列显示用的短标题。只加列，不重建 items：别的列和行原样保留。
 // 它不是执行列，不进 C2 的 CHECK（提醒也可以有短标题）。
@@ -987,6 +1011,7 @@ export function migrateDb(db: Db): void {
   migrateOAuthClientScope(db);
   migrateShadowConversations(db);
   migrateStandingApprovals(db);
+  migrateLocalAttachments(db);
 }
 
 const ITEM_MODEL_MIGRATION_VERSION = 14;
@@ -998,7 +1023,7 @@ const RELATION_EXECUTION_GATE_MIGRATION_VERSION = 19;
 const OUTCOME_SNAPSHOT_MIGRATION_VERSION = 20;
 const TICKET_AGENT_EXECUTION_CONTINUATION_MIGRATION_VERSION = 21;
 const OUTCOME_RECOVERY_SCOPE_MIGRATION_VERSION = 22;
-export const LATEST_SCHEMA_VERSION = STANDING_APPROVALS_MIGRATION_VERSION;
+export const LATEST_SCHEMA_VERSION = LOCAL_ATTACHMENTS_MIGRATION_VERSION;
 
 // 旧 status → 新 status。backlog 映射到 ready 而不是 draft：旧 backlog 是可以被直接派发的，
 // 映射到 draft 会让存量工单突然需要用户逐个确认，等于用迁移改变了既有行为。
@@ -2209,4 +2234,5 @@ export const SCHEMA_MIGRATION_VERSIONS: readonly number[] = [
   OAUTH_CLIENT_SCOPE_MIGRATION_VERSION,
   SHADOW_CONVERSATIONS_MIGRATION_VERSION,
   STANDING_APPROVALS_MIGRATION_VERSION,
+  LOCAL_ATTACHMENTS_MIGRATION_VERSION,
 ];

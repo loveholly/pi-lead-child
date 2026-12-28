@@ -59,7 +59,7 @@ import {
   TICKET_RELATION_INPUT_TYPES,
   type TicketRelationInputType,
 } from "@pi-lead-child/store";
-import { listAgentTicketAttachments, readAgentTicketAttachment } from "./ticket-attachments.js";
+import { addAgentTicketAttachments, listAgentTicketAttachments, readAgentTicketAttachment } from "./ticket-attachments.js";
 import { attachReviewEvidence, reviewEvidenceToolResult } from "./review-evidence.js";
 export { AGENT_TOOL_CONTENT, agentToolContent, agentToolContentOf, type AgentToolContentBlock } from "./tool-content.js";
 import type {
@@ -460,6 +460,18 @@ export const AGENT_TOOL_DEFINITIONS: AgentToolDefinition[] = [
       attachment_id: { type: "string", description: "The attachment id (att_...), from list_ticket_attachments or the prompt." },
       ticket_id: { type: "integer", description: "The ticket that has the attachment. Omit for the current ticket." },
     }, ["attachment_id"]),
+  },
+  // 本机文件（工单 #933）：执行者把自己产出的截图挂上，用户在工单详情里直接看到。只给执行者用，核查员用 attach_review_evidence。
+  {
+    name: "add_ticket_attachments",
+    description: "Executor only. Attach files you produced on this computer (screenshots, text files) to this ticket, so the user "
+      + "sees them in the ticket detail: images as thumbnails, text files as links. When your result has screenshots that the user "
+      + "needs to accept the work, attach them here; a path in a comment or in the outcome does not show the image. "
+      + "Give absolute paths, inside or outside the workspace. Only PNG, JPEG, GIF, WebP and UTF-8 text files, at most 10 MB each, "
+      + "at most 10 per call. Credential files and directories are refused. If one file is refused, none is attached.",
+    inputSchema: objectSchema({
+      paths: { type: "array", minItems: 1, maxItems: 10, items: { type: "string" }, description: "Absolute paths of the files." },
+    }, ["paths"]),
   },
   // 核查证据（工单 #503）：核查员把工作区里的截图挂到工单详情的「核查证据」里，标明对应哪几条验收标准。只给核查员用。
   {
@@ -1750,11 +1762,22 @@ export function createAgentToolHandlers(context: {
           if (!dataDir) throw new Error("attachment storage is unavailable in this run");
           const run = getRun(db, runId);
           if (!run || run.item_id !== itemId || run.role !== "reviewer") {
-            throw new Error("only the reviewer attaches review evidence; an executor puts screenshots in its outcome deliverables");
+            throw new Error("only the reviewer attaches review evidence; an executor attaches screenshots with add_ticket_attachments");
           }
           if (!["starting", "running"].includes(run.state)) throw new Error(`review #${runId} has ended; it cannot attach evidence any more`);
           const result = await attachReviewEvidence(db, dataDir, { runId, files: args.files, addedBy: "reviewer", now: now() });
           return reviewEvidenceToolResult(result);
+        }
+        case "add_ticket_attachments": {
+          assertKeys(args, ["paths"]);
+          const dataDir = context.dataDir ?? process.env.PLC_DATA_DIR;
+          if (!dataDir) throw new Error("attachment storage is unavailable in this run");
+          const run = getRun(db, runId);
+          if (!run || run.item_id !== itemId || run.role === "reviewer") {
+            throw new Error("only the executor attaches files to the ticket; a reviewer uses attach_review_evidence");
+          }
+          if (!["starting", "running"].includes(run.state)) throw new Error(`run #${runId} has ended; it cannot attach files any more`);
+          return addAgentTicketAttachments(db, dataDir, itemId, args.paths);
         }
         case "list_ticket_attachments": {
           assertKeys(args, []);

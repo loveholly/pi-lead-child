@@ -98,6 +98,18 @@ describe('ticket attachments in the ticket detail', () => {
     await waitFor(() => expect(within(viewer).getByText('第一步：打开退货页')).toBeTruthy());
   });
 
+  // 工单 #933：执行者把本机的截图挂上，用户在工单详情里直接看到。
+  it('shows a thumbnail for a local file and says who attached it', async () => {
+    const local: TicketAttachment = { ...shot, name: 'after.png', sourceRef: 'file:abc', origin: { kind: 'local', source: 'executor' } };
+    const thread = renderThread(summary({ stage: 'review', status: 'review' }), { attachments: [local], onLoadAttachment: load });
+    await waitFor(() => expect(within(thread).getByTestId('ticket-attachment-0').querySelector('img')?.getAttribute('src'))
+      .toBe(`data:image/png;base64,${PNG}`));
+    await act(async () => { fireEvent.click(within(thread).getByTestId('ticket-attachment-0-open')); });
+    const viewer = await screen.findByTestId('ticket-attachment-viewer');
+    expect(within(viewer).getByText('File on the computer, attached by the executor')).toBeTruthy();
+    expect(within(viewer).queryByText(/Other people wrote this\./)).toBeNull();
+  });
+
   // 任务说明不再折叠（主题 11.21，2026-11-15）：附件条一直在任务说明下面，不再写进折叠行的摘要。
   it('shows the attachments under the task, and draws nothing without attachments', () => {
     const review = renderThread(summary({ stage: 'review', status: 'review' }), { attachments: [shot, note], onLoadAttachment: load });

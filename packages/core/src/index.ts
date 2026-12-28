@@ -8,6 +8,7 @@ export * from "./tokens.js";
 export * from "./types.js";
 export * from "./util.js";
 export * from "./wire-vocabulary.js";
+export * from "./credential-paths.js";
 export * from "./sandbox-policy.js";
 export * from "./platform.js";
 export * from "./run-temp.js";

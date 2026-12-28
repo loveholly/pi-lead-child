@@ -1,4 +1,5 @@
-// 工单附件（工单 #231，2026-11-04）：Lead 把外部消息里的图片（先做 Slack）和用户在对话里发的图片挂到工单上。
+// 工单附件（工单 #231，2026-11-04）：Lead 把外部消息里的图片（先做 Slack）、用户在对话里发的图片
+// 和本机文件（工单 #933，例如执行者的截图；读文件的规则在 engine 的 local-attachments.ts）挂到工单上。
 //
 // 入口两个，做的是同一件事（prepareTicketAttachments + storeTicketAttachments）：
 //   - create_task 的 attachments：建单时一起挂上，执行者第一次开跑前附件就在；
@@ -12,12 +13,12 @@ import { Type } from "typebox";
 import { defineTool, resizeImage, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
   CHAT_IMAGE_ID_PATTERN, formatAttachmentBytes, TICKET_ATTACHMENT_MAX_BYTES, TICKET_ATTACHMENT_MAX_PER_CALL,
-  type TicketAttachment, type TicketAttachmentOrigin,
+  type TicketAttachment,
 } from "@pi-lead-child/protocol";
 import {
-  addTicketAttachment, checkTicketAttachment, getChatImage, getItem, itemUpdatedEvent, publishGatewayEvents, readTicketAttachment,
-  type Db,
-} from "@pi-lead-child/store";
+  isLocalAttachmentPath, LOCAL_ATTACHMENT_PATH_MAX, readLocalAttachment, storePreparedAttachments, type PreparedAttachment,
+} from "@pi-lead-child/engine";
+import { checkTicketAttachment, getChatImage, getItem, readTicketAttachment, type Db } from "@pi-lead-child/store";
 
 import { untrustedBlock, type LeadChannelCards } from "./channel-tools.js";
 
@@ -27,33 +28,25 @@ export interface AttachmentToolDeps {
   channelCards?: LeadChannelCards;
 }
 
-/** 取到、核对过，还没写盘的一个附件。 */
-export interface PreparedAttachment {
-  sourceRef: string;
-  name: string;
-  mimeType: string;
-  data: Uint8Array;
-  origin: TicketAttachmentOrigin;
-}
-
 // 文本附件最多给 Lead 多少个字（和 read_channel_file 一样）。
 const TEXT_MAX = 20_000;
 const EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 
 // create_task 和 attach_to_ticket 共用的参数说明。
-export const ATTACHMENT_REFS_DESCRIPTION = "要挂到工单上的文件，一个编号一项，最多 " + TICKET_ATTACHMENT_MAX_PER_CALL + " 个："
+export const ATTACHMENT_REFS_DESCRIPTION = "要挂到工单上的文件，一个文件一项，最多 " + TICKET_ATTACHMENT_MAX_PER_CALL + " 个："
   + "外部消息里的文件写文件编号（消息正文里的文件标记写的，例如 slack:F0123）；用户在对话里发的图片写图片编号"
-  + "（用户消息的 image_ids 里的，img_ 开头）。只收图片和文本文件，单个最大 " + formatAttachmentBytes(TICKET_ATTACHMENT_MAX_BYTES)
+  + "（用户消息的 image_ids 里的，img_ 开头）；本机文件写绝对路径（例如执行者存的截图），凭证文件不收。"
+  + "只收图片和文本文件，单个最大 " + formatAttachmentBytes(TICKET_ATTACHMENT_MAX_BYTES)
   + "。执行者和核查员能读到，图片直接给它们的模型看；App 的工单详情里显示缩略图。";
 
 export const attachmentRefsSchema = (description = ATTACHMENT_REFS_DESCRIPTION) => Type.Array(
-  Type.String({ minLength: 3, maxLength: 120 }),
+  Type.String({ minLength: 3, maxLength: LOCAL_ATTACHMENT_PATH_MAX }),
   { minItems: 1, maxItems: TICKET_ATTACHMENT_MAX_PER_CALL, description },
 );
 
 /**
  * 按编号取到要挂的文件并核对。外部来源的文件从来源里现取（只读，不告诉对方），再在账本里找是哪条消息带来的；
- * 对话里的图片从库里取。任何一个不行就抛错，写清楚是哪个编号、为什么。
+ * 对话里的图片从库里取，本机文件按绝对路径读。任何一个不行就抛错，写清楚是哪个编号、为什么。
  */
 export async function prepareTicketAttachments(deps: AttachmentToolDeps, refs: readonly string[]): Promise<PreparedAttachment[]> {
   const unique = [...new Set(refs.map((ref) => ref.trim()).filter(Boolean))];
@@ -69,9 +62,13 @@ export async function prepareTicketAttachments(deps: AttachmentToolDeps, refs: r
       });
       continue;
     }
+    if (isLocalAttachmentPath(ref)) {
+      prepared.push(await readLocalAttachment(ref, { dataDir: deps.dataDir, by: "lead" }));
+      continue;
+    }
     const bar = ref.indexOf(":");
     if (bar <= 0) {
-      throw new Error(`认不出 ${ref.slice(0, 120)}：外部消息里的文件写文件编号（例如 slack:F0123），对话里的图片写 img_ 开头的编号`);
+      throw new Error(`认不出 ${ref.slice(0, 120)}：外部消息里的文件写文件编号（例如 slack:F0123），对话里的图片写 img_ 开头的编号，本机文件写绝对路径`);
     }
     const readFile = deps.channelCards?.readFile;
     if (!readFile) throw new Error(`取不了 ${ref}：没有接外部通道`);
@@ -98,15 +95,7 @@ export async function prepareTicketAttachments(deps: AttachmentToolDeps, refs: r
 export async function storeTicketAttachments(
   deps: AttachmentToolDeps, itemId: number, prepared: readonly PreparedAttachment[],
 ): Promise<{ attachment: TicketAttachment; added: boolean }[]> {
-  const results: { attachment: TicketAttachment; added: boolean }[] = [];
-  for (const file of prepared) {
-    results.push(await addTicketAttachment(deps.db, deps.dataDir, { itemId, ...file, addedBy: "lead" }));
-  }
-  if (results.some((result) => result.added)) {
-    deps.db.prepare("UPDATE items SET updated_at = datetime('now') WHERE id = ?").run(itemId);
-    publishGatewayEvents(deps.db, [itemUpdatedEvent(itemId)]);
-  }
-  return results;
+  return storePreparedAttachments(deps.db, deps.dataDir, itemId, prepared, "lead");
 }
 
 /** 给 Lead 看的一行：挂了什么、从哪里来。不带内容。 */
@@ -116,6 +105,8 @@ export function attachmentSummary(attachment: TicketAttachment) {
     attachment_id: attachment.id, name: attachment.name, kind: attachment.kind, size: formatAttachmentBytes(attachment.size),
     from: origin.kind === "user"
       ? "用户在对话里发的"
+      : origin.kind === "local"
+      ? `本机文件（${origin.source === "executor" ? "执行者" : "你"}挂的）`
       : `外部（${origin.source}${origin.conversation ? `，${origin.conversation}` : ""}${origin.sender ? `，${origin.sender} 发的` : ""}）`,
   };
 }
@@ -131,6 +122,7 @@ export function createAttachmentTools(deps: AttachmentToolDeps): ToolDefinition<
       label: "Attach To Ticket",
       description: "把截图、图片或文本文件挂到一张已有的工单上（建新单时直接用 create_task 的 attachments）。"
         + "用户要把别人发来的截图、或者他在对话里发的图带给执行者时用，不要只在工单里写文件编号。"
+        + "执行者产出的截图存在本机、用户要在工单里看到时也用它，写绝对路径，不要只把路径写进批注。"
         + "同一个文件在同一张工单上只挂一次。正在跑的执行者要再调 list_ticket_attachments 才看得到新挂的，需要时告诉它。",
       parameters: Type.Object({
         ticket_id: Type.Integer({ minimum: 1 }),

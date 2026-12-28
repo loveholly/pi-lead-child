@@ -44,6 +44,26 @@ async function token(base: string, scopes: string[]) {
 }
 
 describe("ticket attachments over HTTP", () => {
+  // 工单 #933：旧客户端严格校验附件的来源，不认识 local。不带 include=local 时不列出，别的附件照常。
+  it("lists a local file only for a client that asks for it", async () => {
+    const itemId = createItem(db, { title: "t", brief: "b", createdBy: "lead" });
+    const base = { itemId, mimeType: "image/png", data: PNG, addedBy: "lead" as const };
+    await addTicketAttachment(db, dir, { ...base, name: "chat.png", sourceRef: "img_a", origin: { kind: "user", source: "chat" } });
+    await addTicketAttachment(db, dir, { ...base, name: "after.png", sourceRef: "file:abc", origin: { kind: "local", source: "executor" } });
+    const server = await start();
+    try {
+      const auth = { authorization: `Bearer ${await token(server.base, ["tickets:view"])}` };
+      const list = async (query: string) => (await fetch(`${server.base}/v1/tickets/${itemId}/attachments${query}`, { headers: auth })).json();
+      const names = (body: any) => body.items.map((item: any) => item.name);
+      expect(names(await list(""))).toEqual(["chat.png"]);
+      const all = await list("?include=local");
+      expect(names(all)).toEqual(["chat.png", "after.png"]);
+      expect(Value.Check(TicketAttachmentListSchema, all)).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("lists a ticket's attachments with their origin and returns one attachment's content", async () => {
     const itemId = createItem(db, { title: "Ethan 的反馈", brief: "b", createdBy: "lead" });
     const { attachment } = await addTicketAttachment(db, dir, {
