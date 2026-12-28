@@ -3,11 +3,12 @@
 // 文件由 daemon 在沙箱外读，所以这里自己守住沙箱的边界，再加上凭证的清单：
 //   · 只收绝对路径，或者 ~/ 开头的路径；要是一个普通文件。
 //   · 沙箱里不能读的（core 的 SandboxPolicy.denyRead）和凭证（core 的 credential-paths.ts）不读。
-//     符号链接按它指向的地方再判断一次。
+//     符号链接按它指向的地方再判断一次。真正算数的判断在打开文件以后，对着打开的这个文件做，内容也只从它读：
+//     先核对、后打开时，中间把上级目录换成符号链接就能读到别处（工单 #933 返工）。
 //   · 只收图片和文本，单个最大 10 MB：大小在读内容以前看，类型按内容核对（store 的 checkTicketAttachment）。
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { open, readlink, realpath, stat, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -61,6 +62,31 @@ function unreadableReason(written: string, home: string, denyRead: readonly stri
   return denied ? "沙箱里不能读它，里面有凭证或密钥" : null;
 }
 
+// macOS 的 O_NOFOLLOW_ANY（sys/fcntl.h，Node 没有导出）：路径里任何一节是符号链接时，内核拒绝打开。
+// 不能和 O_NOFOLLOW 一起用（EINVAL）。
+const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
+
+/** 打开一个已经解析过的路径。O_NONBLOCK：打开命名管道时不等对方。 */
+function openResolved(real: string): Promise<FileHandle> {
+  const nofollow = process.platform === "darwin" ? DARWIN_O_NOFOLLOW_ANY : constants.O_NOFOLLOW;
+  return open(real, constants.O_RDONLY | constants.O_NONBLOCK | nofollow);
+}
+
+/**
+ * 打开的这个文件的真实路径。确定不了时为 null（例如路径在打开前后变了）。
+ * Linux 问内核这个描述符是哪个文件。macOS 上 Node 问不到，但 O_NOFOLLOW_ANY 保证打开的就是 real 这个路径。
+ * 最后再看这个路径上的是不是同一个文件（设备号和 inode）。
+ */
+async function openedPath(handle: FileHandle, real: string): Promise<string | null> {
+  try {
+    const path = process.platform === "linux" ? await readlink(`/proc/self/fd/${handle.fd}`) : await realpath(real);
+    const [opened, named] = await Promise.all([handle.stat({ bigint: true }), stat(path, { bigint: true })]);
+    return opened.dev === named.dev && opened.ino === named.ino ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 读一个本机文件，核对它能不能当附件。不能时抛错，写清楚是哪个路径、为什么。不写盘、不记库。 */
 export async function readLocalAttachment(
   requested: string, options: { dataDir: string; by: "lead" | "executor"; home?: string },
@@ -73,39 +99,42 @@ export async function readLocalAttachment(
   }
   const path = resolve(trimmed.startsWith("~/") ? join(home, trimmed.slice(2)) : trimmed);
   const { denyRead } = sandboxPolicy({ role: "executor", writable: [], dataDir: options.dataDir, home });
-  const assertReadable = (candidate: string, base: string) => {
-    const reason = unreadableReason(candidate, base, denyRead);
+  const realHome = await realpath(home).catch(() => home);
+  const assertReadable = (candidate: string) => {
+    const reason = unreadableReason(candidate, home, denyRead) ?? unreadableReason(candidate, realHome, denyRead);
     if (reason) throw new Error(`不能挂 ${shown}：${reason}`);
   };
   // 先按写的路径判断：凭证目录里有没有这个文件，也不告诉调用方。
-  assertReadable(path, home);
+  assertReadable(path);
   let real: string;
   try {
     real = await realpath(path);
   } catch {
     throw new Error(`没有 ${shown} 这个文件`);
   }
-  assertReadable(real, home);
-  assertReadable(real, await realpath(home).catch(() => home));
+  // 这一次只为早点给出原因，凭证文件连打开都不打开。放行靠下面打开以后的那一次。
+  assertReadable(real);
 
-  // 不跟随最后一节的符号链接；O_NONBLOCK：打开命名管道时不等对方。
-  let handle: Awaited<ReturnType<typeof open>>;
+  let handle: FileHandle;
   try {
-    handle = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    handle = await openResolved(real);
   } catch (error) {
     throw new Error(`打不开 ${shown}（${(error as NodeJS.ErrnoException).code ?? "未知错误"}）`);
   }
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) throw new Error(`${shown} 不是一个普通文件`);
-    if (stat.size > TICKET_ATTACHMENT_MAX_BYTES) {
-      throw new Error(`${shown} 有 ${formatAttachmentBytes(stat.size)}，超过了单个附件的上限 ${formatAttachmentBytes(TICKET_ATTACHMENT_MAX_BYTES)}`);
+    const opened = await openedPath(handle, real);
+    if (opened === null) throw new Error(`${shown} 的路径在读取时变了，没有读它：等它不再变动，再挂一次`);
+    assertReadable(opened);
+    const facts = await handle.stat();
+    if (!facts.isFile()) throw new Error(`${shown} 不是一个普通文件`);
+    if (facts.size > TICKET_ATTACHMENT_MAX_BYTES) {
+      throw new Error(`${shown} 有 ${formatAttachmentBytes(facts.size)}，超过了单个附件的上限 ${formatAttachmentBytes(TICKET_ATTACHMENT_MAX_BYTES)}`);
     }
     const data = await handle.readFile();
     const name = basename(path);
     const checked = checkTicketAttachment({ name, mimeType: TYPES[extname(name).toLowerCase()] ?? "text/plain", data });
     // 同一个路径、同样的内容只挂一次；重新截的图（路径一样、内容变了）再挂一个。
-    const hash = createHash("sha256").update(real).update("\0").update(data).digest("hex");
+    const hash = createHash("sha256").update(opened).update("\0").update(data).digest("hex");
     return { sourceRef: `file:${hash}`, name, mimeType: checked.mimeType, data, origin: { kind: "local", source: options.by } };
   } finally {
     await handle.close();

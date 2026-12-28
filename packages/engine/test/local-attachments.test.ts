@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { TICKET_ATTACHMENT_MAX_BYTES } from "@pi-lead-child/protocol";
@@ -88,6 +89,45 @@ describe("reading a local file as an attachment", () => {
     await expect(read(file(join(dataDir, "config.json"), "{}"))).rejects.toThrow("沙箱里不能读它");
     await expect(read(file(join(dataDir, "CONFIG.JSON"), "{}"))).rejects.toThrow("沙箱里不能读它");
   });
+});
+
+// 工单 #933 返工：以前先核对真实路径、再打开文件。两步之间把上级目录换成指向凭证目录的符号链接，就读出了里面的文件。
+describe("a parent directory that changes during the read", () => {
+  it("never returns a file from a credential directory", async () => {
+    const dir = join(evidence, "dir");
+    file(join(dir, "config.json"), "clean");
+    file(join(dataDir, "config.json"), "SECRET");
+    symlinkSync(dataDir, `${dir}.link`);
+    expect(Buffer.from((await read(join(dir, "config.json"))).data).toString()).toBe("clean");
+    // 另一个线程不停地把真目录 dir 换成指向数据目录的符号链接，再换回来。要换真目录：realpath 的结果里没有符号链接，
+    // 只有解析以后才变成符号链接的那一节，打开时才会被跟过去。
+    const swapper = new Worker(`
+      const { renameSync } = require("node:fs");
+      const { workerData: dir, parentPort } = require("node:worker_threads");
+      const pause = () => { const until = performance.now() + 0.05; while (performance.now() < until); };
+      parentPort.postMessage("ready");
+      for (;;) {
+        renameSync(dir, dir + ".real"); renameSync(dir + ".link", dir); pause();
+        renameSync(dir, dir + ".link"); renameSync(dir + ".real", dir); pause();
+      }
+    `, { eval: true, workerData: dir });
+    const seen = { clean: 0, secret: 0, refused: 0 };
+    try {
+      await new Promise((ready, failed) => { swapper.once("message", ready); swapper.once("error", failed); });
+      const until = Date.now() + 4_000;
+      await Promise.all(Array.from({ length: 8 }, async () => {
+        while (Date.now() < until) {
+          const text = await read(join(dir, "config.json")).then((found) => Buffer.from(found.data).toString(), () => null);
+          seen[text === null ? "refused" : text === "clean" ? "clean" : "secret"] += 1;
+        }
+      }));
+    } finally {
+      await swapper.terminate();
+    }
+    expect(seen.secret, JSON.stringify(seen)).toBe(0);
+    // 碰到过换成符号链接的时候，这个测试才算数。
+    expect(seen.refused).toBeGreaterThan(0);
+  }, 20_000);
 });
 
 describe("add_ticket_attachments (the executor's tool)", () => {
