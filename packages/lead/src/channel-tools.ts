@@ -52,7 +52,8 @@ export interface LeadChannelCards {
   recordCoding?(eventSeq: number, created: { itemId: number }): void;
   // 改选交接说明里的一句（repick_situation，自动代你处理方案 B，用户 2026-10-30 定 D1）：上限按新的一句重算。
   repick?(eventSeq: number, input: { situation: string; reason: string }): {
-    cardId: number; situation: { id: string; text: string }; final: string; by: string; limit: string | null; abilities: string[]; next: string;
+    cardId: number; situation: { id: string; text: string }; final: string; by: string; limit: string | null; abilities: string[];
+    exception?: string | null; next: string;
   };
   // 告诉用户（notify_user 带消息事件）：卡上放 Lead 的草稿，推送这张卡。
   notify?(eventSeq: number, input: { note: string; body?: string; draft: string }): unknown;

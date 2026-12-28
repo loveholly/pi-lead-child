@@ -637,7 +637,8 @@ const CHANNEL_CONVERSATION_ACTIONS = {
       + "words=user：text 是用户逐字给出的原话，"
       + "原样发，不加署名；words=assistant：text 是你组织的话，在用户这一轮里开头带「confirmed by 用户」的署名，别的轮次带「auto-reply」的署名。"
       + "对象不明确（例如同名的人）时先问用户。这个对话里有等用户的卡时，系统先核对这条消息是不是在回那张卡（只有一张卡也核对）：明确判定在回它，卡跟着结束（已回复，不在用户这一轮里时留撤回窗口）；是一条无关的新消息、或者判断不了，照常当新消息发，卡不结束。`:main` 发在主时间线，不进卡的 thread；要回在对方那条消息下面，cardId 填这张卡。结果里的 landed 是实际落在的对话和消息编号：接着上一条说的话，发到上一条的 landed.conversation。"
-      + "发不发、发什么由你判断：系统不再检验，也不会把你的话变成草稿。"
+      + "发不发、发什么由你判断，系统不检验内容。回的是等用户的卡、交接说明的上限不是放手时，回复放到卡上等用户点发送；"
+      + "按例外核对过条件的，event 填消息事件，exceptionBasis 写核对依据，例外适用时直接发。"
       + "这条消息做的是另一个对话里那张卡上的事（例如对方让你转告别人）时，cardId 填那张卡：卡结束，在对方的消息上回 ✅。"
       + "对方在要涉密信息时，refusal=true 用固定的话拒绝（text 只能是那句固定的话；授权表允许时才发，外部客户、外部共享的对话不发）。"
       + "同一个对话（主对话和各个 thread）里有好几张没结束的卡时，系统发之前核对这段话回的是不是这个对话里的那条消息；"
@@ -664,6 +665,7 @@ const CHANNEL_CONVERSATION_ACTIONS = {
         ...(input.event !== undefined ? { event: input.event } : {}),
         ...(input.refusal ? { refusal: true } : {}),
         ...(input.targetChecked ? { targetChecked: true } : {}),
+        ...(input.exceptionBasis !== undefined ? { exceptionBasis: input.exceptionBasis } : {}),
       });
       // 变成草稿交给用户的没有发出去：不登记。
       if (!input.question || sent.outcome === "drafted") return sent;

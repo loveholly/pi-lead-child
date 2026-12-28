@@ -81,6 +81,18 @@ describe("an external message event as Lead's input", () => {
       },
     }));
     expect(approve).toContain("这一句的例外：同事请我 approve PR，CI 过了、评论都解决了，可以「直接处理，做完回他」。按例外做以前先核对条件。");
+    // 工单 #922：写明核对过以后怎样直接回复。
+    expect(approve).toContain("用 reply_to_source 回复并在 exception_checked 写核对依据");
+    // 总开关、上限、底线压低时写明例外不能用，不提这个参数。
+    const lowered = block(message({
+      ceiling: {
+        authority: "ask", bound: null, situation: { id: "work_approve", text: "有人请我审批 Jira 工单、PR 或发版工单" },
+        mode: "review", final: "hand", by: "switch", limit: null, abilities: [],
+        exception: { text: "同事请我 approve PR，CI 过了、评论都解决了", mode: "auto" },
+      },
+    }));
+    expect(lowered).toContain("例外不能用");
+    expect(lowered).not.toContain("exception_checked");
     // 旧事件没有交接说明的几项：照旧写授权表的结论。
     expect(block(message())).toContain("权限上限（代码按授权表算，你只能收窄）：授权表的结论 work");
   });

@@ -135,6 +135,8 @@ describe("Lead's general tools (unified-message-events 05)", () => {
     // 不是固定拒绝时要写回复。
     await expect(textOf("reply_to_source", { event, conversation: "slack:D0IVY:main" })).rejects.toThrow(/text/u);
     expect(CHANNEL_SKILL).toMatch(/refusal=true/u);
+    // 工单 #922：按例外核对过条件怎样直接回复。
+    expect(CHANNEL_SKILL).toContain("exception_checked 写核对依据");
     for (const text of [LEAD_SYSTEM_PROMPT, CHANNEL_SKILL]) {
       expect(text).not.toMatch(/不要回，用 notify_user 告诉用户/u);
       expect(text).not.toMatch(/过了期限|系统按授权表兜底/u);

@@ -54,6 +54,8 @@ export const CHANNEL_EVENT_KINDS = {
   botAnswerSettled: "channel.bot_answer.settled",
   // Lead 改选交接说明里的一句（自动代你处理方案 B，用户 2026-10-30 定 D1）：原来选的、改选的、理由和重算的上限。
   situationRepicked: "channel.situation.repicked",
+  // Lead 按交接说明里一句的例外直接回复了对方（工单 #922）：按哪一句的哪条例外、Lead 写的核对依据。
+  exceptionApplied: "channel.exception.applied",
   // 交给 Lead（落地计划 B）：要干活、要打扰你的消息，和信心模型交回的「问你、交给你」，先交给 Lead 决定（B1、B4）；
   // Lead 的决定（B2）；派出去的子 agent 工单结束（⑦ 的结论）。交给 Lead 的请求就是消息事件（message.received）和交回 Lead 的
   // 子 agent 结果（channel.task.finished，handedBack）：统一消息事件工单 05 删了 channel.lead.requested，工单 06 删了它的类型
@@ -452,11 +454,30 @@ export const CHANNEL_KERNEL_EVENT_KINDS: readonly EventKindDefinition[] = [
       by: Type.String(),
       limit: Nullable(Type.String()),
       abilities: Type.Array(Type.String()),
+      // 改选的一句的例外（已经按对方的上限压过）。没有例外时是 null，旧事件没有这一项。
+      exception: Type.Optional(Nullable(Type.Object({ text: Type.String(), mode: Type.String() }))),
       // 底线 4：对方在要求改规则、记忆或偏好。旧事件没有这一项。
       ruleChange: Type.Optional(Type.Boolean()),
       summary: Type.String(),
     }),
     description: "Lead 认为收件判断选错了交接说明里的句子，改选了一句并写了理由。上限按新的一句重算，对方的上限和底线照样生效。",
+  },
+  {
+    kind: CHANNEL_EVENT_KINDS.exceptionApplied,
+    sources: ["system"],
+    payload: Type.Object({
+      channel: Type.String({ minLength: 1 }),
+      cardId: Id,
+      // 那条消息的事件，和交给 Lead 的消息事件。
+      forSeq: Id,
+      messageEvent: Id,
+      situation: Type.Object({ id: Type.String({ minLength: 1 }), text: Type.String() }),
+      // 例外的原话，和 Lead 写的核对依据。
+      exception: Type.String(),
+      basis: Type.String({ minLength: 1 }),
+      summary: Type.String(),
+    }),
+    description: "Lead 核对了交接说明里一句的例外，按例外直接回复了对方，没有放到卡上等你点发送。写明按哪条例外和核对依据。",
   },
   {
     kind: CHANNEL_EVENT_KINDS.leadDecided,

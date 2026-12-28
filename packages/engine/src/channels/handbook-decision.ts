@@ -75,6 +75,19 @@ export function cappedMode(mode: HandbookMode, cap: HandbookMode | null): Handbo
   return RANK[mode] > RANK[cap] ? cap : mode;
 }
 
+/**
+ * 这一句的例外现在能不能用（工单 #707、#922）：例外的做法是「放手」，而且没有被对方的上限、底线或总开关压低。能用时是例外的原话，
+ * 不能用时是 null。ceiling 是记下来的权限上限（消息事件的 ceiling，或者 channel.situation.repicked 的 payload）。
+ * 只看例外适不适用；例外里的条件（CI、评论……，用户写的任意文字）由 Lead 或者评审 agent 核对，代码不查。
+ * 派评审时放开 APPROVE（lead 的 handbook-guard.ts）和 Lead 按例外直接回复（hub 的 sendMessage）共用它。
+ */
+export function usableHandbookException(ceiling: { exception?: unknown; by?: unknown }): string | null {
+  const exception = ceiling.exception && typeof ceiling.exception === "object" ? ceiling.exception as { text?: unknown; mode?: unknown } : null;
+  if (exception?.mode !== "auto") return null;
+  if (ceiling.by === "cap" || ceiling.by === "floor" || ceiling.by === "switch") return null;
+  return typeof exception.text === "string" ? exception.text : "";
+}
+
 const probability = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 const floorText = (id: HandbookFloorId) => HANDBOOK_FLOORS.find((floor) => floor.id === id)!.text;
 
