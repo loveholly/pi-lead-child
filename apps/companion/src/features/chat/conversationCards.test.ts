@@ -17,6 +17,7 @@ import {
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
+vi.mock('../settings/SavedGateway', () => ({ RemoteNotesLauncher: () => null }));
 vi.mock('./MessageComposer', () => ({ MessageComposer: () => null }));
 vi.mock('./MessagePartView', () => ({ MessagePartView: () => null }));
 vi.mock('../../components/LeadIdentity', () => ({ LeadIdentity: () => null }));
