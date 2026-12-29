@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   ALL_SCOPES,
+  validGatewaySelection, type GatewayCapability,
   bindingOriginOf,
   bytesToHex,
   createPairingKeyPair,
@@ -91,9 +92,43 @@ export function createPairing(
   return { pairingId: Number(r.lastInsertRowid), code, socketSecret, expiresAt };
 }
 
+type Offer = Pick<PendingPairing, 'scopes' | 'kind'>;
+
+export function pairingCapabilities(offer: Offer): GatewayCapability[] {
+  const scopes = bindingScopes(offer);
+  const available: GatewayCapability[] = [];
+  const session = scopes.includes('chat') && scopes.includes('tickets:view');
+  if (session) available.push('session');
+  // A full Companion invitation may be narrowed to the notes subset. A
+  // restricted ticket viewer or CLI invitation cannot acquire note access.
+  const owner = session && scopes.includes('tickets:create') && offer.kind !== 'cli';
+  if (owner || scopes.includes('memory:read')) available.push('memory:read');
+  if (owner || scopes.includes('memory:append')) available.push('memory:append');
+  return available;
+}
+
+export function previewPairingCode(db: Db, code: string): GatewayCapability[] {
+  const offer = db.prepare("SELECT kind, scopes, expires_at FROM pairings WHERE code_hash = ? AND status = 'pending'")
+    .get(sha256(code)) as (Offer & { expires_at: string }) | undefined;
+  if (!offer || Date.parse(offer.expires_at) <= Date.now()) throw new Error('invalid pairing code');
+  return pairingCapabilities(offer);
+}
+
+function selectPairingScopes<T extends Offer>(offer: T, selection: unknown): T {
+  if (selection === undefined) return offer;
+  const available = pairingCapabilities(offer);
+  if (!validGatewaySelection(selection, available)) throw new Error('invalid pairing capabilities');
+  const invited: Scope[] = JSON.parse(offer.scopes);
+  const scopes: Scope[] = selection.includes('session')
+    ? DEFAULT_SCOPES.filter(scope => invited.includes(scope)) : [];
+  for (const capability of selection) if (capability !== 'session') scopes.push(capability);
+  return { ...offer, scopes: JSON.stringify(scopes) };
+}
+
 export function redeemPairing(
   db: Db,
   code: string,
+  selection?: unknown,
 ): { binding: Binding; accessToken: string } {
   return db.transaction(() => {
     const p = db.prepare(
@@ -105,7 +140,7 @@ export function redeemPairing(
       throw new Error("pairing code expired");
     }
     // 配对码兑换不知道对端是谁，按不是手机算。
-    return redeemPendingPairing(db, p, pairedBindingOrigin(pairingOriginOf(p.origin), { via: "code", peerIsThisMachine: true }));
+    return redeemPendingPairing(db, selectPairingScopes(p as PendingPairing, selection), pairedBindingOrigin(pairingOriginOf(p.origin), { via: "code", peerIsThisMachine: true }));
   })();
 }
 
@@ -186,12 +221,12 @@ export function cancelPendingPairing(db: Db, id: number): boolean {
 export function redeemPairingById(
   db: Db,
   pairingId: number,
-  redeem: { peerIsThisMachine?: boolean } = {},
+  redeem: { peerIsThisMachine?: boolean; capabilities?: unknown } = {},
 ): { binding: Binding; accessToken: string } {
   return db.transaction(() => {
     const pending = getPendingPairingById(db, pairingId);
     if (!pending) throw new Error("invalid or already redeemed pairing code");
-    return redeemPendingPairing(db, pending, pairedBindingOrigin(pending.origin, {
+    return redeemPendingPairing(db, selectPairingScopes(pending, redeem.capabilities), pairedBindingOrigin(pending.origin, {
       via: "socket", peerIsThisMachine: redeem.peerIsThisMachine ?? true,
     }));
   })();
