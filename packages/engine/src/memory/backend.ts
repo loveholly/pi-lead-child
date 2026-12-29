@@ -34,6 +34,16 @@ export interface MemoryHit {
   score: number | null;
 }
 
+// Why a recall was not reranked. off: no reranker is configured. timeout: the reranker used up its time budget.
+// error: it failed or could not be used. The hits are then in the order of the retrieval itself.
+export type RerankSkipReason = "off" | "timeout" | "error";
+
+export interface MemoryRecall {
+  hits: MemoryHit[];
+  // null: not known, or there was nothing to rank.
+  rerank: { applied: true } | { applied: false; reason: RerankSkipReason } | null;
+}
+
 // 后端里一个异步任务的状态。gone：任务过了保留期、查不到了（Hindsight 只清理结束了的任务）。
 export type MemoryOperationState = "pending" | "completed" | "failed" | "gone";
 
@@ -81,7 +91,7 @@ export interface MemoryBackend {
   operation(operationId: string, signal?: AbortSignal): Promise<MemoryOperationStatus>;
   // 让一个失败的任务再跑一次。
   retryOperation(operationId: string, signal?: AbortSignal): Promise<void>;
-  recall(query: string, opts: { limit: number; kind?: NoteKind; signal?: AbortSignal }): Promise<MemoryHit[]>;
+  recall(query: string, opts: { limit: number; kind?: NoteKind; signal?: AbortSignal }): Promise<MemoryRecall>;
   // 删掉这些文档，以及由它们推出的事实和观察。
   forget(sourceKeys: string[], signal?: AbortSignal): Promise<void>;
   // 让一条事实失效（restore 时恢复）。返回这条事实（文档编号、原文、来源标签）。guard 在改之前拿到它，抛错时什么也不改。
