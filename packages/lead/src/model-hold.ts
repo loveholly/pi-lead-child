@@ -10,7 +10,7 @@
 //   · 空闲车道不开要调模型的活（整理笔记、写摘要）；
 //   · 决策模型的 LLM 后端（走 Lead 的 provider）不调模型，调用方拿到 MODEL_HOLD_ERROR，按没有 LLM 后端处理。
 // 用户本人的消息照常开一轮（一条消息一次请求）。那一轮答上了就解除，排着的事接着交给 Lead；还是账号级的失败就继续暂停。
-// 没有定时探测：暂停期间没有任何定时器去调模型。
+// 账号级暂停没有定时探测。带明确恢复时间的 429 用下面的熔断计时，到点放一次调用。
 //
 // 暂停跨重启保留（2026-11-16，snapshot / restore，daemon 存在库里）。以前只在内存里：每次重启，熔断要再失败 3 次才打开，
 // 账号级的暂停也要再失败一次。2026-11-15 daemon 崩溃重启了约 400 次，那样就是上千次注定失败的调用。
@@ -28,7 +28,7 @@
 //     模型答上了不解除它：模型是好的，是系统自己调得太多。
 // 账号级的暂停最强：它不按时间解除，也不被另外两种盖掉。还有别的模型可以换时（failed 的 alternative，model-failover.ts 换了模型）
 // 不进账号级的暂停：出问题的模型由 model-failover 停用，系统换到备用的模型接着做事。所有模型都不行了才整体暂停。
-import { classifyLeadModelError, isLeadAccountFailure, redactSecretText } from "@pi-lead-child/protocol";
+import { classifyLeadModelError, isLeadAccountFailure, redactSecretText, timedQuotaDelayMs } from "@pi-lead-child/protocol";
 import { schedulerLine } from "./scheduler/core.js";
 
 /** 暂停期间决策模型的 LLM 后端给调用方的错误。 */
@@ -273,6 +273,22 @@ export class ModelHold implements ModelHoldPort {
 
   #failed(source: ModelHoldSource, error: string, options: { alternative?: boolean }): boolean {
     const text = this.#brief(error);
+    // Preserve the provider's deadline through the existing persisted breaker, including when
+    // a failed summary is reported again inside an overflow. A fallback can still run now.
+    const now = this.#now();
+    const delay = options.alternative ? null : timedQuotaDelayMs(error, now);
+    if (delay !== null) {
+      if (this.#state?.kind === "account" || this.#state?.kind === "budget") return true;
+      // Repeated short waits still back off, but never probe ahead of the provider's clock.
+      if (this.#probing) this.#reopens += 1;
+      const floor = Math.min(this.#limits.maxWaitMs, Math.min(this.#limits.firstWaitMs, 60_000) * 2 ** this.#reopens);
+      const retryAt = now + Math.max(delay, floor);
+      if (this.held && (this.#state?.retryAt ?? 0) >= retryAt) return true;
+      this.#failures += 1;
+      this.#lastError = error;
+      this.#open(source, error, text, this.#state ? "reopened" : "opened", retryAt);
+      return true;
+    }
     if (isLeadAccountFailure(error) && !options.alternative) {
       if (this.#state?.kind === "account") return true;
       this.#clearTimer();
@@ -350,11 +366,11 @@ export class ModelHold implements ModelHoldPort {
     this.#notify(false);
   }
 
-  #open(source: ModelHoldSource, error: string, text: string, action: "opened" | "reopened"): void {
+  #open(source: ModelHoldSource, error: string, text: string, action: "opened" | "reopened", retryAt?: number): void {
     this.#clearTimer();
     const wasHeld = this.held;
-    const wait = Math.min(this.#limits.maxWaitMs, this.#limits.firstWaitMs * 2 ** this.#reopens);
     const now = this.#now();
+    const wait = retryAt === undefined ? Math.min(this.#limits.maxWaitMs, this.#limits.firstWaitMs * 2 ** this.#reopens) : retryAt - now;
     this.#probing = false;
     this.#sawDown = false;
     this.#state = { kind: "breaker", since: this.#state?.kind === "breaker" ? this.#state.since : now, source, error: text, retryAt: now + wait };

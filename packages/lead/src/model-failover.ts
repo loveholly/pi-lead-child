@@ -21,8 +21,10 @@
 // 并告诉用户（server.ts 的 syncLeadModel 写一条要告诉用户的 lead.model_switched）。
 // 自动切换不改 config.json：switch_lead_model 改的是用户排好的顺序，还要重启 daemon；限流是一时的，
 // 改了顺序就回不到用户的第一个模型了。
-import { classifyLeadModelError, isLeadAccountDisabled } from "@pi-lead-child/protocol";
+import { classifyLeadModelError, isLeadAccountDisabled, leadModelRetryAfterMs } from "@pi-lead-child/protocol";
 import { localIso } from "@pi-lead-child/core";
+
+export { leadModelRetryAfterMs };
 
 export type LeadModelFailureCause = "rate_limit" | "context_overflow" | "quota" | "auth" | "unavailable" | "model";
 
@@ -166,37 +168,6 @@ const CAUSE_LABELS: Record<LeadModelFailureCause, string> = {
   model: "的模型配置有误（模型不存在或不支持）",
 };
 
-const UNIT = "(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)";
-const RETRY_AFTER: Array<{ pattern: RegExp; unit?: string }> = [
-  // pi-ai 在服务端要的等待超过上限时这样报错（utils/provider-retry.ts）。
-  { pattern: /server requested (\d+(?:\.\d+)?)s retry delay/i, unit: "s" },
-  // OpenAI 的「Please try again in 20s」，Codex 的「Try again in ~5 min」。
-  { pattern: new RegExp(`try again in ~?\\s*(\\d+(?:\\.\\d+)?)\\s*${UNIT}\\b`, "i") },
-  { pattern: /resets?[_ ]in[_ ]seconds["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i, unit: "s" },
-  { pattern: new RegExp(`resets? (?:in|after) (\\d+(?:\\.\\d+)?)\\s*${UNIT}\\b`, "i") },
-  { pattern: new RegExp(`retry[-_ ]after["']?\\s*[:=]?\\s*(\\d+(?:\\.\\d+)?)\\s*${UNIT}?`, "i"), unit: "s" },
-];
-
-function unitMs(unit: string): number {
-  const value = unit.toLowerCase();
-  if (value === "ms" || value.startsWith("milli")) return 1;
-  if (value.startsWith("h")) return 3_600_000;
-  if (value.startsWith("m")) return 60_000;
-  return 1_000;
-}
-
-// 服务端在错误里给的恢复时间（毫秒）。没给时返回 null。
-export function leadModelRetryAfterMs(raw: string): number | null {
-  for (const { pattern, unit } of RETRY_AFTER) {
-    const match = pattern.exec(raw);
-    if (!match) continue;
-    const amount = Number(match[1]);
-    if (!Number.isFinite(amount) || amount < 0) continue;
-    return Math.round(amount * unitMs(match[2] ?? unit ?? "s"));
-  }
-  return null;
-}
-
 function brief(raw: string): string {
   const flat = raw.replace(/\s+/g, " ").trim();
   return flat.length > 160 ? `${flat.slice(0, 160)}…` : flat;
@@ -273,7 +244,7 @@ export function createLeadModelFailover(options: {
   // 属于一类模型时（同一个账号的额度），这一类都跳过；不属于时只跳过这一个。返回这个模型可以再用的时间。
   const blockForQuota = (spec: string, raw: string, now: number): number => {
     const family = quotaResets.find((reset) => reset.match && spec.toLowerCase().includes(reset.match.toLowerCase()));
-    const serverWait = leadModelRetryAfterMs(raw);
+    const serverWait = leadModelRetryAfterMs(raw, now);
     const weekly = serverWait === null && family && isLeadWeeklyQuota(raw) ? nextWeeklyReset(now, family) : null;
     const until = serverWait !== null ? now + serverWait : weekly ?? now + restoreAfterMs;
     const members = family ? models.filter((model) => model.toLowerCase().includes(family.match.toLowerCase())) : [spec];
@@ -349,7 +320,7 @@ export function createLeadModelFailover(options: {
       // 第一个模型失败时记下什么时候再试它（每次都重新记，不留上一次的）：服务端给的恢复时间；
       // 额度用尽时是重置时间；都没有时等 restoreAfterMs。
       if (desired === 0) {
-        const serverWait = leadModelRetryAfterMs(rawError);
+        const serverWait = leadModelRetryAfterMs(rawError, now);
         restoreAt = quotaUntil ?? (serverWait !== null ? now + serverWait : now + restoreWait());
       }
       const reason = cause === "quota" && quotaUntil !== null

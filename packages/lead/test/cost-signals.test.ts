@@ -36,6 +36,15 @@ describe("the numbers Lead reads", () => {
   });
 });
 
+it("keeps the last usable context count after a failed or aborted request", () => {
+  const messages = [
+    { role: "assistant", usage: { totalTokens: 1100 } },
+    { role: "assistant", stopReason: "error", usage: { input: 0 } },
+    { role: "assistant", stopReason: "aborted", usage: { input: 0 } },
+  ];
+  expect(leadContextUsage({ model: { contextWindow: 1000 }, agent: { state: { messages } } }, 200)?.tokens).toBe(1100);
+});
+
 describe("a large tool result", () => {
   function handler(threshold = 8_000) {
     let registered: ((event: any, ctx: any) => unknown) | null = null;

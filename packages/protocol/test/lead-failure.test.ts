@@ -18,6 +18,14 @@ const UPSTREAM_401 = '503: {"message":"auth_unavailable: no auth available (prov
   + '\\"message\\": \\"invalid x-api-key\\"}}","type":"server_error"}';
 
 describe("classifyLeadModelError", () => {
+  it("distinguishes a temporary quota from a failed login and keeps overflow as the outer cause", () => {
+    const limit = "429 insufficient_quota: not asked again before 11:45 UTC+0";
+    expect(classifyLeadModelError(limit)).toBe("busy");
+    expect(leadModelRetryInTurn(limit, 1)).toBe(false);
+    expect(classifyLeadModelError("Context overflow: " + limit)).toBe("context");
+    expect(classifyLeadModelError("401 invalid api key " + limit)).toBe("auth");
+  });
+
   it("treats the proxy's 503 auth_unavailable around an upstream 401 as an auth failure", () => {
     expect(classifyLeadModelError(UPSTREAM_401)).toBe("auth");
     expect(leadModelFailureNeedsUser(classifyLeadModelError(UPSTREAM_401))).toBe(true);

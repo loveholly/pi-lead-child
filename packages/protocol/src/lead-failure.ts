@@ -1,8 +1,11 @@
 // Lead 调用模型失败时，原始错误是 provider 返回的一整段文字（例如 `503: {"message":"auth_unavailable: …"}`）。
 // 给人看的是一句白话；原文只放在「技术详情」里。顶栏的健康状态和会话里的失败卡片用同一套分类。
+import { leadModelRetryAfterMs } from "./lead-retry-delay.ts";
 import type { Locale } from "./i18n.ts";
 import { leadFailureMessages } from "./lead-failure.messages.ts";
 import { DEFAULT_LEAD_NAME } from "./lead-profile.ts";
+
+export { leadModelRetryAfterMs };
 
 export type LeadModelFailureKind =
   // 这台机器的网络断了：DNS 解析不了、网络不可达、离线、连接被拒或被重置（2026-10-15 19:11 起和
@@ -47,8 +50,9 @@ export function isLeadTransportFailure(raw: string): boolean {
 // 系统应该自己再试（发布评审）。带着上游的 401、403 时，靠后面的上游错误认出来。
 const AUTH = /\b40[13]\b|unauthori[sz]ed|forbidden|invalid[ _-]?(?:x-)?api[ _-]?key|authentication(?: failed|_error)|认证失败/i;
 // 账号被停用、欠费、额度用完（2026-11-15：provider 回「service has been disabled in this account for violation of Terms of
-// Service」）。也算 auth：再试也一样，要有人检查账号。provider 回 429 insufficient_quota 时状态码像限流，所以排在限流前面。
-const ACCOUNT = /terms of service|violat\w* (?:of )?(?:our |the )?(?:terms|usage polic|acceptable use)|(?:has been|account(?: is| was)?) (?:disabled|suspended|deactivated)|insufficient[ _-]?quota|exceeded your (?:current )?quota|\bbilling\b/i;
+// Service」）。也算 auth：再试也一样，要有人检查账号。429 insufficient_quota 只有明确给出恢复时间时才按临时限额处理。
+const ACCOUNT_BLOCK = /terms of service|violat\w* (?:of )?(?:our |the )?(?:terms|usage polic|acceptable use)|(?:has been|account(?: is| was)?) (?:disabled|suspended|deactivated)|\bbilling\b/i;
+const QUOTA = /insufficient[ _-]?quota|exceeded your (?:current )?quota/i;
 // 只写「quota exceeded」的：带 429 时多半是每分钟的限额（一会儿就好），按限流算；不带 429 时才算账号的额度用完。
 const ACCOUNT_QUOTA = /quota exceeded/i;
 // 到模型服务的路被拦了：Anthropic 按请求的来源（地区）拒绝，回 403 forbidden "Request not allowed"。代理的
@@ -65,10 +69,19 @@ export function isLeadRouteBlock(raw: string): boolean {
 const CONTEXT = /context overflow|上下文满了/i;
 const CONFIG = /\b404\b|model[ _-]?not[ _-]?found|unknown[ _-]?model|invalid[ _-]?model|no such model|model .*not supported/i;
 
+// A 429 can use an account-quota code even when the provider supplies a reset time.
+// A hard account block or an ambiguous quota still requires user intervention.
+export function timedQuotaDelayMs(raw: string, now = Date.now()): number | null {
+  if (!/\b429\b/.test(raw) || AUTH.test(raw) || ACCOUNT_BLOCK.test(raw) || /out of credits|credit balance is too low/i.test(raw)) return null;
+  if (!QUOTA.test(raw) && !/usage limit|quota exceeded|rate_limit_error/i.test(raw)) return null;
+  const delay = leadModelRetryAfterMs(raw, now);
+  return delay !== null && delay <= 2_147_483_647 ? delay : null;
+}
+
 export function classifyLeadModelError(raw: string): LeadModelFailureKind {
   // 上下文满了排在最前面：原文里带着压缩时遇到的 503、超时一类的字样，也不能当成连不上（再试也一样）。
   if (CONTEXT.test(raw)) return "context";
-  if (ACCOUNT.test(raw)) return "auth";
+  if (isLeadAccountDisabled(raw)) return "auth";
   if (BUSY.test(raw)) return "busy";
   // 路被拦了排在认证前面：原文里带着 403 和 forbidden。daemon 探测过、路是通的（加了 UPSTREAM_PREFIX），就是模型服务的问题。
   if (ROUTE_BLOCK.test(raw)) return raw.startsWith(UPSTREAM_PREFIX) ? "unavailable" : "network";
@@ -125,7 +138,7 @@ export function leadModelRetryInTurn(raw: string, attempt: number): boolean {
  * 停用到用户处理，不按恢复时间换回去。
  */
 export function isLeadAccountDisabled(raw: string): boolean {
-  return ACCOUNT.test(raw);
+  return ACCOUNT_BLOCK.test(raw) || (QUOTA.test(raw) && timedQuotaDelayMs(raw) === null);
 }
 
 // 系统自己再试也好不了的失败：要有人检查登录或配置。顶栏不承诺自动重试。

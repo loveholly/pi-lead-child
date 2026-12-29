@@ -45,6 +45,35 @@ function machine() {
 }
 
 describe("the model hold across a daemon restart", () => {
+  it("retries a timed quota after restart even when the turn wraps the summary error as overflow", async () => {
+    const world = machine();
+    const first = world.boot();
+    const detail = "Summarization failed: 429 insufficient_quota (not asked again before 02:15 UTC+0)";
+    expect(first.made.failed("compaction", detail)).toBe(true);
+    first.made.failed("turn", "Context overflow: " + detail);
+    const reset = 2 * HOUR + 15 * MINUTE;
+    expect(first.made.nextAttemptAt()).toBe(reset);
+    await world.advance(HOUR);
+    const second = world.boot();
+    expect(second.restored).toBe(true);
+    await world.advance(reset - HOUR - 1);
+    expect(second.made.held).toBe(true);
+    await world.advance(1);
+    expect(second.changes).toEqual([true, false]);
+    second.made.failed("compaction", "429 insufficient_quota, retry-after: 120");
+    expect(second.made.nextAttemptAt()).toBe(reset + 2 * MINUTE);
+  });
+
+  it("never schedules a disabled account, an ambiguous quota or a model with an available fallback", () => {
+    for (const error of [DISABLED + " retry-after: 30", "429 insufficient_quota, check billing, retry-after: 20",
+      "429 insufficient_quota", "429 insufficient_quota not asked again before 28:37 UTC+0"]) {
+      const { made } = machine().boot();
+      expect(made.failed("compaction", error)).toBe(true);
+      expect(made.nextAttemptAt()).toBeNull();
+    }
+    expect(machine().boot().made.failed("turn", "429 insufficient_quota, retry-after: 180", { alternative: true })).toBe(false);
+  });
+
   it("keeps an open breaker: no automatic call until the wait ends, then one, and the wait still doubles", async () => {
     const world = machine();
     const first = world.boot();

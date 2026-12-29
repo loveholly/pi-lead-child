@@ -62,10 +62,10 @@ export function leadContextUsage(session: unknown, reserveTokens: number | null)
   const messages = value?.agent?.state?.messages;
   if (typeof window !== "number" || window <= 0 || !Array.isArray(messages)) return null;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index] as { role?: unknown; usage?: Record<string, unknown> } | undefined;
-    if (message?.role !== "assistant" || !message.usage) continue;
+    const message = messages[index] as { role?: unknown; stopReason?: unknown; usage?: Record<string, unknown> } | undefined;
+    if (message?.role !== "assistant" || !message.usage || message.stopReason === "error" || message.stopReason === "aborted") continue;
     const count = (key: string) => (typeof message.usage![key] === "number" ? message.usage![key] as number : 0);
-    const tokens = count("input") + count("output") + count("cacheRead") + count("cacheWrite");
+    const tokens = count("totalTokens") || count("input") + count("output") + count("cacheRead") + count("cacheWrite");
     return { tokens, window, compactAt: reserveTokens === null ? null : window - reserveTokens };
   }
   return null;

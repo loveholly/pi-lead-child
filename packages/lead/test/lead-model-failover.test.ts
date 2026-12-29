@@ -36,6 +36,13 @@ describe("which Lead failures switch the model", () => {
     expect(isLeadContextOverflow("ThrottlingException: Too many tokens, please wait before trying again. rate limit")).toBe(false);
   });
 
+  it("uses an explicit quota clock across midnight in the provider's time zone", () => {
+    const now = Date.UTC(2026, 0, 4, 21, 40);
+    const failover = createLeadModelFailover({ models: ["p/a", "p/b"] });
+    const error = "429 insufficient_quota: not asked again before 01:10 UTC+2";
+    expect(failover.turnFailed(error, now)).toMatchObject({ kind: "switch", restoreAt: now + 90 * 60_000 });
+  });
+
   it("reads the recovery time the service gave", () => {
     expect(leadModelRetryAfterMs(`Server requested 140s retry delay (max: 60s). ${RATE_LIMIT}`)).toBe(140_000);
     expect(leadModelRetryAfterMs("You have hit your ChatGPT usage limit (plus plan). Try again in ~5 min.")).toBe(300_000);

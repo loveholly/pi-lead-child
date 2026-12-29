@@ -42,11 +42,12 @@ const DISABLED = "403 This service has been disabled in this account for violati
 const has = (call: FakeCall, text: string) => call.inputs.some((input) => input.includes(text));
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function boot(script: (call: FakeCall) => FakeReply | Promise<FakeReply>) {
+async function boot(script: (call: FakeCall) => FakeReply | Promise<FakeReply>, compact?: () => void) {
   const logs: string[] = [];
   const lead = fakePiLead(script, {
     smartModel: scriptedSmartModel({ answers: { ask_kind: "other" } }),
-    contextUsage: { window: 1_000, tokens: 750 },
+    contextUsage: { window: 1_000, tokens: compact ? 1100 : 750 },
+    compact,
   });
   daemon = await startDaemon({
     dataDir: dir, dbPath, log: (line: string) => { logs.push(line); }, notifyDesktop: () => {}, triageShadow: false,
@@ -181,6 +182,28 @@ describe("the breaker after consecutive failures", () => {
 // database (store's lead-call-guards.ts) and a new process goes on from there.
 describe("the hold and the budget across a daemon restart", () => {
   const REFUSED = "Connection error.: connect ECONNREFUSED 127.0.0.1:8317";
+
+  it("resumes a queued overflow after the summary provider resets, including across restart", async () => {
+    vi.stubEnv("PLC_LEAD_IDLE_GRACE_MS", "60000");
+    vi.stubEnv("PLC_MODEL_BREAKER_WAIT_MS", "500");
+    blocker("pending build");
+    const first = await boot(() => ({ say: "unexpected" }), () => {
+      throw new Error("Summarization failed: 429 insufficient_quota, retry-after: 3");
+    });
+    await vi.waitFor(() => expect(first.logs.some(line => line.includes("model.hold action="))).toBe(true), { timeout: 5000 });
+    const health = (await first.http("/v1/overview?include=lead")).body.lead;
+    expect(health.nextAttemptAt).toBeTruthy();
+    expect(first.lead.calls).toHaveLength(0);
+    await daemon!.close();
+    daemon = null;
+    const compact = vi.fn();
+    const second = await boot(() => ({ say: "complete" }), compact);
+    expect(second.logs.some(line => line.includes("action=restored kind=breaker"))).toBe(true);
+    expect(compact).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(second.lead.calls.some(call => has(call, "pending build"))).toBe(true), { timeout: 10000 });
+    expect(compact).toHaveBeenCalled();
+    expect((await second.http("/v1/overview?include=lead")).body.lead.state).toBe("online");
+  }, 20000);
 
   it("keeps the breaker open after a restart: no automatic call, and the user is not told again", async () => {
     vi.stubEnv("PLC_MODEL_BREAKER_WAIT_MS", "60000");
