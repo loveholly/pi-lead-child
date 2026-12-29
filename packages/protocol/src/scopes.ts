@@ -5,6 +5,8 @@ import { Type, type Static } from "typebox";
 // scope 名是线上契约，不随内部改名走。
 export const ScopeSchema = Type.Union([
   Type.Literal("chat"),
+  Type.Literal("memory:read"),
+  Type.Literal("memory:append"),
   Type.Literal("tickets:view"),
   Type.Literal("tickets:create"),
   Type.Literal("approvals:respond"),
@@ -15,7 +17,7 @@ export const ScopeSchema = Type.Union([
 export type Scope = Static<typeof ScopeSchema>;
 
 export const ALL_SCOPES: Scope[] = [
-  "chat", "tickets:view", "tickets:create", "approvals:respond", "notices", "admin",
+  "chat", "tickets:view", "tickets:create", "approvals:respond", "notices", "admin", "memory:read", "memory:append",
 ];
 
 export const BindingDtoSchema = Type.Object({

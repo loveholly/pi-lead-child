@@ -28,6 +28,7 @@ import { assistantMessageHasContent } from './assistantContent';
 import { leadSenderLabel, systemNoticeLabel } from './senderLabel';
 import { splitMaintenanceNotice } from './maintenanceNotice';
 import { LeadIdentity } from '../../components/LeadIdentity';
+import { RemoteNotesLauncher } from '../settings/SavedGateway';
 import { HomeDrawer } from '../home/HomeDrawer';
 import { HomeTopBar } from '../home/HomeTopBar';
 import { useLeadAvatarSource } from '../../components/useLeadAvatarSource';
@@ -554,7 +555,7 @@ export function LeadConversation({ compact = false, railOpen = true, onOpenRail,
         picker={{ onTurnModel: setTurnModel }}
         composerRef={composerRef}
         // interrupt 级的事（工单 06，spec D10）：输入框上方的横幅，用户点「知道了」之前一直在。
-        above={<InterruptBanner />}
+        above={<><InterruptBanner /><RemoteNotesLauncher /></>}
         composer={{
           quotes: canQuote,
           ...(topicsSupported ? { onSideTopic: openSideTopic } : {}),

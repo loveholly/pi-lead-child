@@ -17,3 +17,5 @@ const webStorage: KeyValueStorage = {
 };
 
 export const platformCredentialStore = createJsonCredentialStore(webStorage);
+export const gatewayStore = createJsonCredentialStore(webStorage, 'plc.gateway.v1');
+export const previousSessionStore = createJsonCredentialStore(webStorage, 'plc.previous-session.v1');

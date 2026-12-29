@@ -3,4 +3,5 @@
 export * from './controlPlaneClient.ts';
 export * from './chatOutbox.ts';
 export * from './credentialStore.ts';
+export * from './remoteNotes.ts';
 export * from './loopbackAutoPair.ts';
