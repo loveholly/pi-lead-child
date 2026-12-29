@@ -181,7 +181,7 @@ export function createWatchRunner(db: Db, opts: WatchRunnerOptions): WatchRunner
     const cap = watchAgentDailyTokens(opts.env);
     const used = agentWatchTokensSince(db, new Date(at.getTime() - 24 * 60 * 60 * 1000));
     if (used >= cap) {
-      fail(`最近 24 小时子代理检查一共用了 ${used} token，到了上限 ${cap}（PLC_WATCH_AGENT_DAILY_TOKENS），这一次没有开子 agent。`);
+      fail(`最近 24 小时子代理检查一共用了 ${used} token（不算缓存读取），到了上限 ${cap}（PLC_WATCH_AGENT_DAILY_TOKENS），这一次没有开子 agent。`);
       return;
     }
     if (!opts.startAgentCheck) {

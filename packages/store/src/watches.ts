@@ -92,7 +92,7 @@ export const WATCH_LIMITS = {
   maxConsecutiveErrors: 3,
   // 同时在等的检查最多几个（PLC_WATCH_MAX_ACTIVE）。
   maxActive: 20,
-  // 子代理检查最近 24 小时合计的 token 上限（PLC_WATCH_AGENT_DAILY_TOKENS）。
+  // 子代理检查最近 24 小时合计的 token 上限（PLC_WATCH_AGENT_DAILY_TOKENS），不算缓存读取。
   agentDailyTokens: 2_000_000,
 } as const;
 
@@ -383,10 +383,10 @@ export function runningWatchChecks(db: Db): Array<{ watch: Watch; check: WatchCh
   return checks.map((check) => ({ watch: getWatch(db, check.watch_id)!, check }));
 }
 
-/** 子代理检查最近花了多少 token：since 以后开的轻工单的 total_tokens 合计。 */
+/** 子代理检查最近花了多少 token：since 以后开的轻工单的 total_tokens 减缓存读取。缓存读取占大头，算进去一次检查就超限（#1334）。 */
 export function agentWatchTokensSince(db: Db, since: Date): number {
   const row = db.prepare(
-    `SELECT COALESCE(SUM(items.total_tokens), 0) AS n FROM watch_checks JOIN items ON items.id = watch_checks.item_id
+    `SELECT COALESCE(SUM(items.total_tokens - items.cache_read_tokens), 0) AS n FROM watch_checks JOIN items ON items.id = watch_checks.item_id
      WHERE watch_checks.started_at >= ?`,
   ).get(since.toISOString()) as { n: number };
   return row.n;

@@ -231,4 +231,17 @@ describe("running checks", () => {
     expect(agentWatchTokensSince(db, at(60))).toBe(0);
     db.close();
   });
+
+  // 回归：缓存读取也算进每日额度，一次检查（617 万里约 96% 是缓存读取）就超过 200 万，之后的检查都不开子代理。
+  it("leaves cache reads out of the daily sum and keeps the ticket total", () => {
+    const db = fresh();
+    const id = deviceLogin(db, { check: { kind: "agent", brief: "看 PR 有没有人回复" } });
+    const checkId = startWatchCheck(db, id, at(0))!;
+    const itemId = createItem(db, { title: "后台检查", brief: "b", createdBy: "lead" });
+    attachWatchCheckItem(db, checkId, itemId);
+    db.prepare("UPDATE items SET total_tokens = 1000000, cache_read_tokens = 960000 WHERE id = ?").run(itemId);
+    expect(agentWatchTokensSince(db, at(-60))).toBe(40000);
+    expect(getItem(db, itemId)!.total_tokens).toBe(1000000);
+    db.close();
+  });
 });
