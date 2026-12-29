@@ -7,7 +7,7 @@ import { appendBody, createItem, getItem, transition } from "@pi-lead-child/stor
 import { addActivity } from "@pi-lead-child/store";
 import { addInbox } from "@pi-lead-child/store";
 import { getApproval } from "@pi-lead-child/store";
-import { createDispatcher } from "../coordinator/dispatch.js";
+import { createDispatcher, dispatchMerge } from "../coordinator/dispatch.js";
 import { assertRunAllowed } from "@pi-lead-child/store";
 import { getRun, getWorkspace } from "@pi-lead-child/store";
 import { fetchOrigin } from "../coordinator/workspace-remote.js";
@@ -1243,9 +1243,11 @@ export function createAgentToolHandlers(context: {
             model: run.model ?? undefined,
             resumeFromRunId: runId,
             instruction,
+            targetInherited: true,
             trigger: "ticket-agent-continuation",
             idempotencyKey: `ticket-agent-activation:${runId}`,
           });
+          const merged = dispatchMerge(db, requestId);
           addActivity(db, {
             itemId,
             runId,
@@ -1267,6 +1269,11 @@ export function createAgentToolHandlers(context: {
             ticket_id: itemId,
             mode,
             dispatch_request_id: requestId,
+            // 排着的执行已经并进这一条：只会跑一轮，不用再请人取消前面的。
+            ...(merged ? {
+              merged_dispatch_request_ids: merged.requestIds,
+              next_step: "The executions that were already queued are merged into this one, with their instructions. One run does all of them.",
+            } : {}),
             resume_from_run_id: runId,
             authority_ref: `activity:${authority.id}`,
           };

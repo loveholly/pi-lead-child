@@ -6,6 +6,9 @@ export const decisionLabelMessages = defineMessages({
     titles: {
       // 派发与返工
       dispatch_requested: 'Dispatch request is queued',
+      dispatch_requests_merged: 'Merged the queued work into one run',
+      dispatch_requests_cancelled_by_stop: 'The ticket stopped, so the queued work is cancelled',
+      agent_followup_undeliverable: 'A queued instruction was not sent',
       rework_dispatch_requested: 'Rework is requested and waits for dispatch',
       rework_request_replayed: 'The rework request already exists',
       auto_redispatch: 'Automatic dispatch again',
@@ -110,6 +113,9 @@ export const decisionLabelMessages = defineMessages({
     titles: {
       // 派发与返工
       dispatch_requested: '派发请求已入队',
+      dispatch_requests_merged: '排队的执行合并成了一轮',
+      dispatch_requests_cancelled_by_stop: '工单停下了，排队的执行已作废',
+      agent_followup_undeliverable: '排着的指令没有发出',
       rework_dispatch_requested: '返工已请求，等待派发',
       rework_request_replayed: '返工请求已存在',
       auto_redispatch: '自动重新派发',

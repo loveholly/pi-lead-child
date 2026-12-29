@@ -16,6 +16,7 @@ export * from "./coordinator/change-reviewer.js";
 export * from "./coordinator/interventions.js";
 export * from "./coordinator/outbound-questions.js";
 export * from "./coordinator/parked-requests.js";
+export * from "./coordinator/queued-follow-ups.js";
 export * from "./coordinator/learning.js";
 export * from "./coordinator/review-authority.js";
 export { compareReviewFingerprints, type ReviewFingerprintComparison } from "./coordinator/workspace-integrity.js";

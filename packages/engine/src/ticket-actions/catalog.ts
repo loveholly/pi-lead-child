@@ -32,7 +32,7 @@ import { REVIEW_FAILURE_ACTIONS } from "./review-failure.js";
 import { RUN_PROFILE_ACTIONS } from "./run-profile.js";
 import { behalfCursor, behalfFields } from "./attribution.js";
 import {
-  activeUserReworkDispatchRequest, cancelItem, completeItem, confirmItem, pauseItemRun, requestReview, restoreItem, resumeItemRun,
+  activeUserReworkDispatchRequest, cancelItem, completeItem, confirmItem, hasQueuedExecution, pauseItemRun, requestReview, restoreItem, resumeItemRun,
   reworkItem, runResumeBlocker, startItem, stopItem, stopItemRun, unconfirmItem,
 } from "./lifecycle.js";
 import { previewItemRestore, type ItemRestoreResult } from "./restore.js";
@@ -341,18 +341,21 @@ export const TICKET_ACTIONS: TicketActionCatalog = {
     id: "stop", label: "停下工单", area: "ticket", scope: "tickets:create",
     // 用户 2026-10-22：Lead 自己判断需要时（Run 卡死、白白消耗 token）也能停下整张工单，事后必须告诉用户。
     permission: "lead_allowed", external: false, irreversible: false, ownerAction: "ticket.stop",
-    hint: "停下整张工单：停掉还没结束的 Run，工单回到待开始（ready），和用户在工单详情里点「停下」一样。"
+    hint: "停下整张工单：停掉还没结束的 Run，作废排着还没开始的派发和追问，工单回到待开始（ready），之后要重新开始才会跑。"
+      + "和用户在工单详情里点「停下」一样。结果里的 droppedFollowUps 是没发出去的追问原文，还要的话重新开始以后再发。"
       + "你自己判断需要时（例如 Run 卡死、白白消耗 token）也可以停；停了以后必须告诉用户停了哪张、为什么。"
-      + "只停一个 Run、工单留在执行中用 stop_run；先停一下以后接着跑用 pause_run。必须写原因。",
+      + "只停一个 Run、工单留在执行中用 stop_run（排着的派发会接着跑）；先停一下以后接着跑用 pause_run。必须写原因。",
     defaultReason: "stopped by user",
-    available: (item) => (item.kind === "task" && (item.stage === "active" || item.stage === "blocked")
+    // 待开始、但排着执行的工单也能停：不然只能等它跑起来再停（工单 #937）。
+    available: (item, env) => (item.kind === "task" && (item.stage === "active" || item.stage === "blocked"
+      || (item.stage === "ready" && hasQueuedExecution(env.db, item.id)))
       ? AVAILABLE
       : unavailable(`${noun(item)}现在是「${stageWord(item.stage)}」，没有在执行，不用停下。`)),
     run: async ({ db, item, by, reason, turnId }) => {
       // 用户在自己这一轮里让 Lead 停的，记下那一轮：收件箱的「Lead 停下了工单」只算 Lead 自己判断停下的（store 的 leadOwnStops）。
       const requestedInTurn = leadUserTurnOf(db, by, turnId, "stop", "tickets:create");
       return {
-        stoppedRuns: await stopItem(db, item.id, reason, by, requestedInTurn ? { requestedInTurn } : {}),
+        ...await stopItem(db, item.id, reason, by, requestedInTurn ? { requestedInTurn } : {}),
         stage: getItem(db, item.id)!.stage,
       };
     },

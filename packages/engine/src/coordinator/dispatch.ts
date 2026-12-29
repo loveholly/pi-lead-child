@@ -50,6 +50,9 @@ export interface DispatchRequestInput {
   instruction?: string;
   planOwnerItemId?: number;
   planRevision?: number;
+  // runtime、model 和 effort 只是沿用发起它的那个 Run 的，不是谁为这次执行选的。合并排着的执行时，保留排着的那条的目标
+  // （用户或 Lead 可能刚给它换过）。
+  targetInherited?: boolean;
   trigger: string;
   idempotencyKey: string;
 }
@@ -191,6 +194,32 @@ export function expireReviewRequestsForRework(db: Db, itemId: number): number {
   return rows.filter((row) => expireReviewRequest(db, row, "工单已退回返工，之前的成果不再需要核查")).length;
 }
 
+// 一条执行续接合并了排着的执行时记的决定（工单 #937）。instructions 是合并进来的每一条指令的原文，再合并时从这里取。
+export const DISPATCH_MERGED = "dispatch_requests_merged";
+
+interface DispatchMerge { requestIds: number[]; instructions: string[] }
+
+/** 这条派发请求合并了哪些排着的请求、带着哪几条指令。没有合并过时返回 null。 */
+export function dispatchMerge(db: Db, requestId: number): DispatchMerge | null {
+  const row = db.prepare(
+    `SELECT a.payload FROM activities a JOIN dispatch_requests r ON r.item_id=a.item_id
+     WHERE r.id=? AND a.kind='decision' AND json_extract(a.payload, '$.decision')=?
+       AND json_extract(a.payload, '$.dispatchRequestId')=r.id
+     ORDER BY a.id DESC LIMIT 1`,
+  ).get(requestId, DISPATCH_MERGED) as { payload: string } | undefined;
+  if (!row) return null;
+  const payload = JSON.parse(row.payload) as { mergedDispatchRequestIds: number[]; instructions: string[] };
+  return { requestIds: payload.mergedDispatchRequestIds, instructions: payload.instructions };
+}
+
+function mergedInstruction(instructions: string[]): string | null {
+  if (instructions.length <= 1) return instructions[0] ?? null;
+  return [
+    `这次执行合并了 ${instructions.length} 条排着的指令，按先后排列。都要做；重复的只做一次，互相冲突时以后面的为准。`,
+    ...instructions.map((text, index) => `### 指令 ${index + 1}\n${text}`),
+  ].join("\n\n");
+}
+
 export function createDispatcher(
   db: Db,
   options?: {
@@ -243,7 +272,66 @@ export function createDispatcher(
     return row?.run_id ?? null;
   };
 
-  const request = (input: DispatchRequestInput): number => {
+  // 同一张工单已经排着执行时，新的执行续接取代它们，带上它们的指令（工单 #937）：以前每次续接都另排一条，
+  // 几乎一样的执行一轮接一轮地跑。只合并 pending 的：认领了的已经在开始，新的指令要等下一轮。
+  // 自动重试和恢复（retryOfRunId）不来合并别人：工单又跑过执行以后，它们自己会作废（supersededRetry）。
+  const queuedExecutions = (input: DispatchRequestInput): DispatchRequestRow[] =>
+    input.role === "executor" && input.purpose === "execution"
+      && input.resumeFromRunId !== undefined && input.retryOfRunId === undefined
+      ? db.prepare(
+          `SELECT * FROM dispatch_requests
+           WHERE item_id=? AND role='executor' AND purpose='execution' AND state='pending' ORDER BY id`,
+        ).all(input.itemId) as DispatchRequestRow[]
+      : [];
+
+  const mergeInput = (input: DispatchRequestInput, queued: DispatchRequestRow[]): DispatchRequestInput & { instructions: string[] } => {
+    const instructions = [...new Set([
+      ...queued.flatMap((row) => dispatchMerge(db, row.id)?.instructions ?? (row.instruction ? [row.instruction] : [])),
+      ...(input.instruction?.trim() ? [input.instruction.trim()] : []),
+    ])];
+    // 挂起的那条派不出去，它的目标不保留。
+    const target = input.targetInherited
+      ? queued.filter((row) => row.runtime !== null && row.suspended_reason === null).at(-1)
+      : undefined;
+    // 计划里的依赖照样要等：合并不绕过它。
+    const planned = queued.find((row) => row.plan_owner_item_id !== null && row.plan_revision !== null);
+    return {
+      ...input,
+      ...(target ? { runtime: target.runtime!, model: target.model ?? undefined, effort: target.effort ?? undefined } : {}),
+      ...(planned && input.planOwnerItemId === undefined
+        ? { planOwnerItemId: planned.plan_owner_item_id!, planRevision: planned.plan_revision! } : {}),
+      instruction: mergedInstruction(instructions) ?? undefined,
+      instructions,
+    };
+  };
+
+  const request = (input: DispatchRequestInput): number => db.transaction((): number => {
+    const existing = db.prepare("SELECT id FROM dispatch_requests WHERE idempotency_key=?")
+      .get(input.idempotencyKey) as { id: number } | undefined;
+    const queued = existing ? [] : queuedExecutions(input);
+    if (!queued.length) return insertRequest(input);
+    const { instructions, ...merged } = mergeInput(input, queued);
+    const requestId = insertRequest(merged);
+    const cancel = db.prepare(
+      "UPDATE dispatch_requests SET state='cancelled', updated_at=datetime('now') WHERE id=? AND state='pending'",
+    );
+    for (const row of queued) cancel.run(row.id);
+    addActivity(db, {
+      itemId: input.itemId,
+      actor: "system",
+      kind: "decision",
+      payload: {
+        decision: DISPATCH_MERGED,
+        dispatchRequestId: requestId,
+        mergedDispatchRequestIds: queued.map((row) => row.id),
+        trigger: input.trigger,
+        instructions,
+      },
+    });
+    return requestId;
+  })();
+
+  const insertRequest = (input: DispatchRequestInput): number => {
     const item = getItem(db, input.itemId);
     if (!item) throw new Error(`item #${input.itemId} not found`);
     // 通道派的子 agent（purpose=lookup）只由派单器开（apps/daemon 的 agent-tasks.ts）：只读形态、工具只经连接中心。
