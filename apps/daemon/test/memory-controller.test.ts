@@ -10,7 +10,7 @@ import { loadPlcConfig, writePlcConfig } from "@pi-lead-child/core";
 import { Vault } from "@pi-lead-child/connections";
 import { HindsightBackend, updateDesignPreferences, type MemoryBackend, type NotesMemory } from "@pi-lead-child/engine";
 import { listInbox, openDb, type Db } from "@pi-lead-child/store";
-import { readServiceFile, type HindsightSecrets } from "@pi-lead-child/supervisor";
+import { HINDSIGHT_RERANK_TIMEOUT_MS, readServiceFile, type HindsightSecrets } from "@pi-lead-child/supervisor";
 import { MemorySwitchSchema } from "@pi-lead-child/protocol";
 import { SealedSecrets } from "../src/sealed-secrets.js";
 import { Value } from "typebox/value";
@@ -333,6 +333,7 @@ describe("MemoryController: the external decision-model reranker needs the user'
     await runningLocal(t);
     // embedding 先用起来，reranker 先不用。
     expect(readServiceFile(t.dataDir)?.reranker).toEqual({ provider: "none" });
+    expect(t.notes.backends.at(-1)).toMatchObject({ rerankTimeoutMs: null });
     const memory = t.controller.get();
     expect(memory.reranker).toMatchObject({ mode: "decision", effective: "none", external: { host: "api.typesafe.ai", maxCandidates: 50 } });
     const pending = memory.pendingSwitch!;
@@ -348,6 +349,9 @@ describe("MemoryController: the external decision-model reranker needs the user'
     expect(confirmed.reranker.effective).toBe("decision");
     expect(readServiceFile(t.dataDir)?.reranker).toMatchObject({ provider: "typesafe", maxCandidates: 50 });
     expect(t.sealed().decisionApiKey).toBe("ts-key");
+    // The service and the recall client use the same time budget (#938).
+    expect(readServiceFile(t.dataDir)?.rerankTimeoutMs).toBe(HINDSIGHT_RERANK_TIMEOUT_MS);
+    expect(t.notes.backends.at(-1)).toMatchObject({ rerankTimeoutMs: HINDSIGHT_RERANK_TIMEOUT_MS });
   });
 
   it("lists both parts when the embedding switch and the external reranker wait for the same confirmation", async () => {

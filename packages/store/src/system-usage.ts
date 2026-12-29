@@ -78,6 +78,9 @@ export interface MemoryRecallInput {
   hits: number;
   // 主后端不可用、这次改用了 SQLite 全文检索时的原因（.scratch/hindsight-primary-memory/spec.md D6）。
   fallback?: "down" | "error" | "timeout" | "not_ready" | null;
+  // Whether the hits were reranked, and why not. null: not known, or the backend did not answer.
+  reranked?: boolean | null;
+  rerankSkipped?: "off" | "timeout" | "error" | null;
 }
 
 /** 记一次记忆召回（memory.recalled）。返回事件的 seq。 */
@@ -92,6 +95,8 @@ export function recordMemoryRecall(db: Db, call: MemoryRecallInput): number {
     hits: call.ok && Number.isInteger(call.hits) && call.hits > 0 ? call.hits : 0,
     fallback: Boolean(call.fallback),
     reason: call.fallback ?? null,
+    reranked: call.reranked ?? null,
+    rerankSkipped: call.rerankSkipped ?? null,
   }, call.ok ? null : { code: "memory_recall_failed", scope: "memory", message: error! });
 }
 

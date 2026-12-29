@@ -58,8 +58,8 @@ import {
 import type { SecretVault } from "@pi-lead-child/connections";
 import { addInbox, getLocale, type Db } from "@pi-lead-child/store";
 import {
-  describeEmbedding, describeReranker, embeddingFingerprint, ensureHindsightService, findUvx, hindsightDir, ModelDownloads,
-  readServiceFile, uninstallHindsightService,
+  describeEmbedding, describeReranker, embeddingFingerprint, ensureHindsightService, findUvx, HINDSIGHT_RERANK_TIMEOUT_MS,
+  hindsightDir, ModelDownloads, readServiceFile, uninstallHindsightService,
   type EnsureHindsightOptions, type HindsightEmbedding, type HindsightEndpoint, type HindsightLlmTarget, type HindsightReranker,
   type HindsightSecrets, type ModelDownloadState, type ModelKind,
 } from "@pi-lead-child/supervisor";
@@ -666,6 +666,7 @@ export class MemoryController implements MemoryService {
     // 有摘要模型时 Hindsight 整理观察（ensure 的 observations），召回时也要观察。
     const backend = new HindsightBackend({
       baseUrl: endpoint.url, apiKey: secrets.apiKey, index: endpoint.index, observations: targets.default !== null,
+      rerankTimeoutMs: next.reranker.provider === "none" ? null : HINDSIGHT_RERANK_TIMEOUT_MS,
       ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
     });
     this.options.memory.setBackend(backend);

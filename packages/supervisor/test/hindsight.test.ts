@@ -314,6 +314,21 @@ describe("hindsightEnvironment: what hindsight-main gives hindsight-api", () => 
     });
   });
 
+  // #938: hindsight-api waits 60 s for a remote reranker (300 s for a local one), retries 3 times, and then fails the
+  // whole recall. The reranker gets its own short budget, and rrf answers when it is slow or fails.
+  it("gives any reranker its own time budget and lets rrf answer when it is slow or fails", () => {
+    const typesafe = { provider: "typesafe" as const, baseUrl: "https://decide.local", model: "decision-1", maxCandidates: 20 };
+    const secrets = { ...SECRETS, decisionApiKey: "dec-key" };
+    const fallback = { HINDSIGHT_API_RERANKER_MAX_RETRIES: "0", HINDSIGHT_API_RERANKER_1_PROVIDER: "rrf" };
+    expect(hindsightEnvironment({ service: { ...service, reranker: typesafe }, secrets, env: {} }).env)
+      .toMatchObject({ ...fallback, HINDSIGHT_API_RERANKER_PROVIDER: "typesafe", HINDSIGHT_API_RERANKER_TYPESAFE_TIMEOUT: "2" });
+    const local = { provider: "local" as const, model: "BAAI/bge-reranker-v2-m3", revision: "r1", path: "/models/reranker" };
+    expect(hindsightEnvironment({ service: { ...service, reranker: local, rerankTimeoutMs: 1_500 }, secrets, env: {} }).env)
+      .toMatchObject({ ...fallback, HINDSIGHT_API_RERANKER_PROVIDER: "local", HINDSIGHT_API_RERANKER_LOCAL_TIMEOUT: "1.5" });
+    // Without a reranker, rrf is the only member.
+    expect(hindsightEnvironment({ service, secrets, env: {} }).env.HINDSIGHT_API_RERANKER_1_PROVIDER).toBeUndefined();
+  });
+
   // A decision model whose key goes in a custom header: hindsight-api only sends Bearer, so it talks to the local header
   // proxy that hindsight-main started, with the proxy's token. Without the proxy it falls back to rrf.
   it("points a custom-header reranker at the local proxy, and uses rrf when the proxy is not running", () => {

@@ -75,7 +75,7 @@ describe("HindsightBackend (official client, Hindsight 1.0.0 API)", () => {
       } });
     closers.push(stub.close);
     const backend = new HindsightBackend({ baseUrl: stub.url });
-    expect(await backend.recall("回答风格", { limit: 5 })).toEqual([
+    expect((await backend.recall("回答风格", { limit: 5 })).hits).toEqual([
       { id: "o1", type: "observation", text: "用户现在要简洁的回答（以前要详细的）", sourceKeys: ["note-1", "note-2"], occurredAt: null, external: false, score: null },
       { id: "f3", type: "world", text: "用户在杭州", sourceKeys: ["note-3"], occurredAt: "2026-10-01T00:00:00Z", external: false, score: 0.9 },
       { id: "o2", type: "observation", text: "张三说周五上线", sourceKeys: [], occurredAt: null, external: true, score: null },
@@ -86,7 +86,7 @@ describe("HindsightBackend (official client, Hindsight 1.0.0 API)", () => {
       include: { entities: null, source_facts: { max_tokens: 2048 } },
     });
     expect(stub.requests[0]!.auth).toBeUndefined();
-    expect(await backend.recall("missing bank", { limit: 5 })).toEqual([]);
+    expect(await backend.recall("missing bank", { limit: 5 })).toEqual({ hits: [], rerank: null });
   });
 
   it("filters by kind on facts only (observations live in the shared scope), and skips observations when they are off", async () => {
@@ -494,6 +494,62 @@ describe("NotesMemory: recall goes to one backend only", () => {
     memory.setBackend(new FakeHindsight("bank-new"));
     await memory.idle();
     expect(await memory.search("杭州")).toMatchObject({ backend: "sqlite", fallback: "not_ready" });
+  });
+
+  // #938: a slow reranker used up the 5 s of the whole recall, and the results that retrieval already had were lost.
+  // The answers below have the shape of hindsight-api 1.0.0 with the rrf member behind the reranker.
+  describe("with a reranker behind the real HTTP client", () => {
+    const answer = (raw: number[], seconds: number) => ({
+      results: [{ id: "f1", type: "world", text: "住址 杭州", document_id: "note-1", scores: { final: 1, reranker: null } }],
+      trace: {
+        reranked: raw.map((score, index) => ({ node_id: `f${index + 1}`, score_components: { cross_encoder_score: score } })),
+        summary: { phase_metrics: [{ phase_name: "reranking", duration_seconds: seconds }] },
+      },
+    });
+
+    async function recallWith(status: number, body: unknown, rerankTimeoutMs: number | null = 2_000) {
+      const stub = await stubHindsight((req) => {
+        if (req.url.endsWith("/memories/recall")) return { status, body };
+        if (req.url.includes("/operations/")) return { status: 200, body: { status: "completed" } };
+        return { status: 200, body: { success: true } };
+      });
+      closers.push(stub.close);
+      const database = db();
+      const memory = new NotesMemory(database, new HindsightBackend({ baseUrl: stub.url, rerankTimeoutMs }));
+      memory.save({ title: "住址", content: "杭州", tags: [] });
+      await memory.idle();
+      await memory.sync();
+      const found = await memory.search("杭州");
+      const request = stub.requests.find((req) => req.url.endsWith("/memories/recall"))!;
+      return { found, event: recallEvents(database).at(-1)!, request };
+    }
+
+    it("keeps the retrieval results when the reranker timed out, and records why they were not reranked", async () => {
+      const { found, event, request } = await recallWith(200, answer([0.5, 0.5], 2.004));
+      expect(request.body.trace).toBe(true);
+      expect(found).toMatchObject({ backend: "hindsight", fallback: null, notes: [], memories: [{ text: "住址 杭州" }] });
+      expect(event).toMatchObject({ ok: true, hits: 1, fallback: false, reason: null, reranked: false, rerankSkipped: "timeout" });
+    });
+
+    it("keeps the retrieval results when the reranker failed", async () => {
+      const { found, event } = await recallWith(200, answer([0.5, 0.5], 0.03));
+      expect(found).toMatchObject({ backend: "hindsight", fallback: null, memories: [{ text: "住址 杭州" }] });
+      expect(event).toMatchObject({ ok: true, hits: 1, fallback: false, reranked: false, rerankSkipped: "error" });
+    });
+
+    it("falls back to full-text search only when the recall itself failed", async () => {
+      const { found, event } = await recallWith(500, { detail: "Failed to generate batch embeddings" });
+      expect(found).toMatchObject({ backend: "sqlite", fallback: "error", memories: [], notes: [{ title: "住址" }] });
+      expect(event).toMatchObject({ ok: false, hits: 0, fallback: true, reason: "error", reranked: null, rerankSkipped: null });
+    });
+
+    it("tells reranked results, no reranker, and an unknown ranking apart", async () => {
+      expect((await recallWith(200, answer([1, 0.5], 1.2))).event).toMatchObject({ reranked: true, rerankSkipped: null });
+      const off = await recallWith(200, { results: [] }, null);
+      expect(off.event).toMatchObject({ ok: true, reranked: false, rerankSkipped: "off" });
+      expect(off.request.body.trace).toBeUndefined();
+      expect((await recallWith(200, { results: [] })).event).toMatchObject({ ok: true, reranked: null, rerankSkipped: null });
+    });
   });
 
   it("is plain full-text search, not a fallback, when Hindsight is not chosen", async () => {
