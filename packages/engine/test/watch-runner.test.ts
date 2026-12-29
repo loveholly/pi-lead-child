@@ -194,6 +194,29 @@ describe("agent checks", () => {
     expect(getWatch(db, id)).toMatchObject({ state: "waiting", last_status: "error" });
   });
 
+  it.each([
+    { name: "starts a sub-agent when only cache reads pass the cap", cacheRead: 99_001, calls: 1 },
+    { name: "refuses when the other tokens reach the cap", cacheRead: 99_000, calls: 0 },
+  ])("$name", async ({ cacheRead, calls: expected }) => {
+    let calls = 0;
+    const { db, runner } = setup([], {
+      env: { PLC_WATCH_AGENT_DAILY_TOKENS: "1000" },
+      startAgentCheck: () => {
+        calls += 1;
+        return createItem(db, { title: "t", brief: "b", createdBy: "lead" });
+      },
+    });
+    const earlier = agentWatch(db, "repeat");
+    const first = startWatchCheck(db, earlier, T0)!;
+    const spent = createItem(db, { title: "spent", brief: "b", createdBy: "lead" });
+    db.prepare("UPDATE watch_checks SET item_id = ? WHERE id = ?").run(spent, first);
+    db.prepare("UPDATE items SET total_tokens = 100000, cache_read_tokens = ? WHERE id = ?").run(cacheRead, spent);
+    agentWatch(db, "repeat");
+    await runner.tick();
+    expect(calls).toBe(expected);
+    expect(wakes(db).map((row) => row.payload.reason)).toEqual(expected ? [] : ["agent_failed"]);
+  });
+
   it("tells Lead when the sub-agent cannot be started", async () => {
     const { db, runner } = setup([], { startAgentCheck: () => { throw new Error("runtime pi 不健康"); } });
     const id = agentWatch(db);
