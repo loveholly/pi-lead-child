@@ -8,7 +8,7 @@ import { gatewayStore } from '@/data/platformCredentialStore';
 import { GatewayAccess } from '@/features/settings/GatewayAccess';
 import { SavedGateway } from '@/features/settings/SavedGateway';
 import { gatewayMessages } from '@/features/settings/gateway.messages';
-import { inspectGateway, activateGatewaySession, type GatewayOffer } from '@/features/settings/gatewayPairing';
+import { inspectGateway, activateGatewaySession, saveGateway, type GatewayOffer } from '@/features/settings/gatewayPairing';
 
 import { PairingScanner } from '@/components/PairingScanner';
 import { pairingMessages } from '@/components/pairing.messages';
@@ -86,7 +86,7 @@ export default function PairScreen() {
     }
     const record = await offer.grant(selection, signal);
     if (signal.aborted) return;
-    await gatewayStore.save(record);
+    await saveGateway(record);
     setInvitation(''); setCode(''); setOffer(null); setSaved(true);
     if (selection.includes('session')) await activateGatewaySession(runtime, record);
     if (!signal.aborted && (connected || selection.includes('session'))) router.back();

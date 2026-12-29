@@ -4,6 +4,23 @@ import { platformRandomBytes, platformSha256 } from '@/data/platformCrypto';
 import { gatewayStore, previousSessionStore } from '@/data/platformCredentialStore';
 import type { CompanionStateRuntime } from '@/state/runtime';
 
+const gatewayListeners = new Set<() => void>();
+
+export function subscribeToSavedGateway(listener: () => void): () => void {
+  gatewayListeners.add(listener);
+  return () => { gatewayListeners.delete(listener); };
+}
+
+export async function saveGateway(record: ControlPlaneCredentials): Promise<void> {
+  await gatewayStore.save(record);
+  for (const listener of gatewayListeners) listener();
+}
+
+export async function clearGateway(): Promise<void> {
+  await gatewayStore.clear();
+  for (const listener of gatewayListeners) listener();
+}
+
 export type GatewayOffer = {
   host: string;
   available: GatewayCapability[];

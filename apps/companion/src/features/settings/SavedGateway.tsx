@@ -2,12 +2,12 @@ import { Button, Card, Column, Text, TextField } from '@pi-lead-child/components
 import { remoteNotes, type ControlPlaneCredentials } from '@pi-lead-child/client';
 import type { RemoteNote } from '@pi-lead-child/protocol';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { gatewayStore, previousSessionStore } from '@/data/platformCredentialStore';
 import { useMessages } from '@/i18n';
 import { useCompanionRuntime } from '@/state/CompanionStateProvider';
 import { gatewayMessages } from './gateway.messages';
-import { activateGatewaySession } from './gatewayPairing';
+import { activateGatewaySession, clearGateway, subscribeToSavedGateway } from './gatewayPairing';
 
 type Preview = ReturnType<ReturnType<typeof remoteNotes>['preview']>;
 
@@ -48,7 +48,7 @@ export function SavedGateway({ showAdd = true }: { showAdd?: boolean }) {
         onPress={() => void run(() => activateGatewaySession(runtime, gateway))} />}
       <NoteActions key={`${gateway.baseUrl}-${gateway.binding.id}`} gateway={gateway} />
       <Text size="secondary" tone="secondary">{m.revoke}</Text>
-      {!active && <Button variant="outline" disabled={busy} label={m.remove} onPress={() => void run(() => gatewayStore.clear())} />}
+      {!active && <Button variant="outline" disabled={busy} label={m.remove} onPress={() => void run(clearGateway)} />}
     </>}
     {!!status && <Text tone="danger-dark" size="secondary">{status}</Text>}
   </Card>;
@@ -60,13 +60,20 @@ export function RemoteNotesLauncher() {
   const router = useRouter();
   const m = useMessages(gatewayMessages);
   const [available, setAvailable] = useState(false);
-  useFocusEffect(useCallback(() => {
-    let current = true;
-    void gatewayStore.load().then(record => {
-      if (current) setAvailable(!!record?.binding.scopes.some(scope => scope === 'memory:read' || scope === 'memory:append'));
-    }).catch(() => { if (current) setAvailable(false); });
-    return () => { current = false; };
-  }, []));
+  useEffect(() => {
+    let latestLoad = 0;
+    const refresh = () => {
+      const request = ++latestLoad;
+      void gatewayStore.load().then(record => {
+        if (request === latestLoad) {
+          setAvailable(!!record?.binding.scopes.some(scope => scope === 'memory:read' || scope === 'memory:append'));
+        }
+      }).catch(() => { if (request === latestLoad) setAvailable(false); });
+    };
+    const unsubscribe = subscribeToSavedGateway(refresh);
+    refresh();
+    return () => { latestLoad++; unsubscribe(); };
+  }, []);
   return available ? <Button testID="conversation-remote-notes" variant="outline" size="sm" label={m.notes}
     onPress={() => router.push('/remote-notes')} /> : null;
 }
