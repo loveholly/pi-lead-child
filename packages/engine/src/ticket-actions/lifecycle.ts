@@ -19,6 +19,7 @@ import {
 import { liveChildren } from "../children/manager.js";
 import { changeReviewer, suspendedReviewRuntime } from "../coordinator/change-reviewer.js";
 import { createDispatcher, expireReviewRequestsForRework } from "../coordinator/dispatch.js";
+import { FOLLOW_UP_UNDELIVERABLE, queuedFollowUps } from "../coordinator/queued-follow-ups.js";
 import { warmRunWorkspaceFacts } from "../coordinator/workspace-policy.js";
 import type { FileOpener } from "../coordinator/file-opener.js";
 import { reviewerProgress, unreviewedDelivery, verificationState } from "../coordinator/review-authority.js";
@@ -473,23 +474,93 @@ export function startItem(
   return null;
 }
 
+export interface StopItemResult {
+  stoppedRuns: number;
+  // 作废了几条排着的派发。
+  cancelledDispatches: number;
+  // 没有发出去的追问的原文：Lead 还要它们时，重新开始以后再发。
+  droppedFollowUps: string[];
+}
+
+/** 这张工单还没开始的派发：排着的，和启动被拒绝、正要退回队列的（orchestrator 的 requeueRefusedStart）。 */
+function unstartedDispatches(db: Db, itemId: number): Array<{ id: number; role: string; purpose: string; trigger: string }> {
+  return db.prepare(
+    `SELECT r.id, r.role, r.purpose, r.trigger FROM dispatch_requests r
+     WHERE r.item_id=? AND (r.state='pending' OR (r.state IN ('claimed','started') AND EXISTS (
+       SELECT 1 FROM dispatch_claims c JOIN runs run ON run.id=c.run_id
+       WHERE c.request_id=r.id AND run.state='stopped' AND run.error_code='run_start_refused')))
+     ORDER BY r.id`,
+  ).all(itemId) as Array<{ id: number; role: string; purpose: string; trigger: string }>;
+}
+
+/** 有没有排着、还没开始的执行。待开始的工单有它时也能停下。 */
+export function hasQueuedExecution(db: Db, itemId: number): boolean {
+  return unstartedDispatches(db, itemId).some((row) => row.role === "executor");
+}
+
+// 停下工单时作废还没开始的派发（工单 #937）：不作废的话，工单刚回到待开始，派发器又认领下一条，把执行拉起来。
+// 幂等键一起让出来：之后重新开始时，同一个键（例如同一个故障下的 spawn-suspended）要能再排一条，不能拿回这条作废的。
+function cancelUnstartedDispatches(db: Db, itemId: number, reason: string, by: ActionAttribution): number {
+  const rows = unstartedDispatches(db, itemId);
+  for (const row of rows) {
+    db.prepare("DELETE FROM dispatch_claims WHERE request_id=?").run(row.id);
+    db.prepare(
+      `UPDATE dispatch_requests SET state='cancelled', idempotency_key=idempotency_key || ':stopped:' || id,
+         updated_at=datetime('now') WHERE id=?`,
+    ).run(row.id);
+  }
+  if (rows.length) {
+    addActivity(db, {
+      itemId, actor: by.actor, kind: "decision", ...behalfCursor(by),
+      payload: { decision: "dispatch_requests_cancelled_by_stop", dispatchRequests: rows, reason, ...behalfFields(by) },
+    });
+  }
+  return rows.length;
+}
+
+// 排着的追问也作废：停掉的那一轮收尾时系统会把它们发出去，工单对话又能排一轮执行。
+function dropQueuedFollowUps(db: Db, itemId: number, reason: string, by: ActionAttribution): string[] {
+  const queued = queuedFollowUps(db, itemId);
+  if (!queued.length) return [];
+  const instructions = queued.map((entry) => entry.instruction);
+  addActivity(db, {
+    itemId, actor: by.actor, kind: "decision", ...behalfCursor(by),
+    payload: {
+      decision: FOLLOW_UP_UNDELIVERABLE, queued: queued.map((entry) => entry.id), cause: "ticket_stopped",
+      instructions, reason, ...behalfFields(by),
+    },
+  });
+  return instructions;
+}
+
 /**
- * 停下整张工单（active/blocked → ready）：停掉还没结束的 Run，工单回到待开始。页面的「停下」和 Lead 的 ticket_action
- * 都经过工单操作 stop 走到这里（用户 2026-10-22：Lead 也能停下整张工单，结果和页面一样回到 ready，不转 blocked）。
- * requestedInTurn：Lead 停的、但是用户在自己这一轮里让它停的，那一轮的编号（记在 stage 的变化上）。返回停掉的 Run 条数。
+ * 停下整张工单（active/blocked → ready）：停掉还没结束的 Run，作废还没开始的派发和追问，工单回到待开始，
+ * 要再开始才会跑。页面的「停下」和 Lead 的 ticket_action 都经过工单操作 stop 走到这里
+ * （用户 2026-10-22：Lead 也能停下整张工单，结果和页面一样回到 ready，不转 blocked）。
+ * 账本一笔事务写完再停进程：停进程要等，等的时候派发器还在认领。
+ * requestedInTurn：Lead 停的、但是用户在自己这一轮里让它停的，那一轮的编号（记在 stage 的变化上）。
  */
 export async function stopItem(
   db: Db, itemId: number, reason: string, by: ActionAttribution, options: { requestedInTurn?: string } = {},
-): Promise<number> {
-  const stopped = await stopItemRuns(db, itemId, reason, by);
-  const item = getItem(db, itemId);
-  if (item && (item.stage === "active" || item.stage === "blocked")) {
-    transition(db, {
-      itemId, to: "ready", ...transitionBy(by), reason,
-      ...(options.requestedInTurn ? { requestedInTurn: options.requestedInTurn } : {}),
-    });
-  }
-  return stopped;
+): Promise<StopItemResult> {
+  const { open, ...result } = db.transaction(() => {
+    const open = listRuns(db, itemId).filter((run) => !isTerminalRunState(run.state));
+    for (const run of open) markItemRunStopped(db, run.id, reason, by);
+    const cancelledDispatches = cancelUnstartedDispatches(db, itemId, reason, by);
+    const droppedFollowUps = dropQueuedFollowUps(db, itemId, reason, by);
+    const item = getItem(db, itemId);
+    if (item && (item.stage === "active" || item.stage === "blocked")) {
+      transition(db, {
+        itemId, to: "ready", ...transitionBy(by), reason,
+        ...(options.requestedInTurn ? { requestedInTurn: options.requestedInTurn } : {}),
+      });
+    } else {
+      touchItemActivity(db, itemId);
+    }
+    return { open, stoppedRuns: open.length, cancelledDispatches, droppedFollowUps };
+  }).immediate();
+  for (const run of open) await killRunProcess(itemId, run.id, reason);
+  return result;
 }
 
 /** 撤回确认（ready → draft）：待开始的工单回到草稿，要再确认才会开跑。 */
