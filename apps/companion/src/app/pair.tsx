@@ -1,9 +1,15 @@
 import { AcceptPhone } from '@/features/settings/AcceptPhone';
 import {
-  Box, Button, Card, Column, Dot, Icon, IconButton, isWeb, platformOS, Pressable, Row, Screen, Text, TextField,
+  Box, Button, Card, Column, Dot, Icon, IconButton, isWeb, platformOS, Pressable, Row, Screen, ScrollArea, Text, TextField,
 } from '@pi-lead-child/components';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { GatewayCapability } from '@pi-lead-child/protocol';
+import { gatewayStore } from '@/data/platformCredentialStore';
+import { GatewayAccess } from '@/features/settings/GatewayAccess';
+import { SavedGateway } from '@/features/settings/SavedGateway';
+import { gatewayMessages } from '@/features/settings/gateway.messages';
+import { inspectGateway, activateGatewaySession, saveGateway, type GatewayOffer } from '@/features/settings/gatewayPairing';
 
 import { PairingScanner } from '@/components/PairingScanner';
 import { pairingMessages } from '@/components/pairing.messages';
@@ -11,7 +17,6 @@ import { useMessages } from '@/i18n';
 import { resolveLoopbackAutoPairEndpoint } from '@pi-lead-child/client';
 import { useCompanionRuntime } from '@/state/CompanionStateProvider';
 import { isDevicePaired } from '@/features/settings/settingsNav';
-import { PairedDeviceStatus } from '@/features/settings/PairedDeviceStatus';
 import { useConnectionPhase, useControlPlaneError, useLeadName } from '@/state/hooks';
 
 // 还没配对时的配对页。配对以后，这台设备的状态和「移除此设备凭证」在设置的「本设备」里（/settings/device）。
@@ -23,6 +28,11 @@ export default function PairScreen() {
   const m = useMessages(pairingMessages);
   const controlPlaneError = useControlPlaneError();
   const [device,setDevice]=useState('');
+  const g = useMessages(gatewayMessages);
+  const [offer, setOffer] = useState<GatewayOffer | null>(null);
+  const [saved, setSaved] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
   const [invitation, setInvitation] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [code, setCode] = useState('');
@@ -51,35 +61,41 @@ export default function PairScreen() {
     }
   };
 
-  const submitManual = async () => {
-    if (!endpoint.trim() || !code.trim()) return;
+  const run = async (task: (signal: AbortSignal) => Promise<void>) => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
     setSubmitting(true);
     setFormError(null);
-    try {
-      await runtime.pair(endpoint, code);
-      router.back();
-    } catch (reason) {
-      setFormError(pairingErrorText(reason, m));
-    } finally {
-      setSubmitting(false);
-    }
+    try { await task(controller.signal); }
+    catch (error) { setFormError(error instanceof Error && error.message === 'pending outbox' ? g.pending : g.failed); }
+    finally { pending.current = null; setSubmitting(false); }
   };
-
-  const submitSocket = async (value = invitation) => {
+  const submitManual = () => run(async signal => {
+    if (endpoint.trim() && code.trim()) setOffer(await inspectGateway({ endpoint, code }, signal));
+  });
+  const submitSocket = (value = invitation) => run(async signal => {
     const uri = value.trim();
     if (!uri) return;
     if (!isWeb && uri.startsWith('plc-pair://device?')) { setDevice(uri); return; }
-    setSubmitting(true);
-    setFormError(null);
-    try {
-      await runtime.pairSocket(uri);
-      router.back();
-    } catch (reason) {
-      setFormError(pairingErrorText(reason, m));
-    } finally {
-      setSubmitting(false);
+    setOffer(await inspectGateway({ uri }, signal));
+  });
+  const grant = (selection: GatewayCapability[]) => run(async signal => {
+    if (!offer) return;
+    if (!selection.includes('session')) {
+      const [active, savedGateway] = await Promise.all([runtime.dependencies.credentials.load(), gatewayStore.load()]);
+      if (active && (active.accessToken === savedGateway?.accessToken || new URL(active.baseUrl).host === offer.host)) {
+        setFormError(g.localFirst);
+        return;
+      }
     }
-  };
+    const record = await offer.grant(selection, signal);
+    if (signal.aborted) return;
+    await saveGateway(record);
+    setInvitation(''); setCode(''); setOffer(null); setSaved(true);
+    if (selection.includes('session')) await activateGatewaySession(runtime, record);
+    if (!signal.aborted && (connected || selection.includes('session'))) router.back();
+  });
 
   const handleScanned = (uri: string) => {
     setScannerOpen(false);
@@ -102,7 +118,8 @@ export default function PairScreen() {
 
   return (
     <Screen bg="canvas" edges={['top', 'bottom', 'left', 'right']}>
-      <Column flex={1} justify="center" px="page-x" py="page-y">
+      <ScrollArea fillContent>
+      <Column grow={1} justify="center" px="page-x" py="page-y">
         <Card
           w="100%"
           maxW={520}
@@ -115,7 +132,7 @@ export default function PairScreen() {
           <Row justify="space-between" items="flex-start" mb="page-section">
             <Column gap="text-stack">
               <Text size="eyebrow" weight="extrabold" tone="muted" letterSpacing={1.1}>CONTROL PLANE</Text>
-              <Text size="page-title" weight="extrabold" letterSpacing={-0.5}>{m.title(leadName)}</Text>
+              <Text size="page-title" weight="extrabold" letterSpacing={-0.5}>{g.add}</Text>
             </Column>
             <IconButton
               testID="pair-close"
@@ -130,11 +147,16 @@ export default function PairScreen() {
             />
           </Row>
 
-          {connected ? (
-            <PairedDeviceStatus />
+          {offer ? (
+            <>
+              <GatewayAccess offer={offer} paired={connected} busy={submitting} onGrant={grant}
+                onCancel={() => { setOffer(null); setFormError(null); }} />
+              {formError && <ErrorText>{formError}</ErrorText>}
+            </>
           ) : (
             <>
-              {loopbackEndpoint && isWeb ? (
+              {!connected && <SavedGateway key={String(saved)} showAdd={false} />}
+              {loopbackEndpoint && isWeb && !connected ? (
                 <Card testID="pair-loopback" tone="success" rounded="xl" px="inset-x" py="inset-y" gap="card-row" mb="page-section">
                   <Row items="center" gap="icon-label">
                     <Dot color="success" size={8} />
@@ -201,7 +223,7 @@ export default function PairScreen() {
               <Box mt="page-section">
                 <Button
                   testID="pair-invitation-submit"
-                  label={submitting ? m.invitationPairing : m.invitationSubmit}
+                  label={submitting ? g.checking : g.verify}
                   size="xl"
                   fullWidth
                   disabled={invitationDisabled}
@@ -252,7 +274,7 @@ export default function PairScreen() {
                   <Box h={11} />
                   <Button
                     testID="pair-manual-submit"
-                    label={m.manualSubmit}
+                    label={submitting ? g.checking : m.manualSubmit}
                     variant="outline"
                     tone="neutral"
                     size="lg"
@@ -269,6 +291,7 @@ export default function PairScreen() {
           )}
         </Card>
       </Column>
+      </ScrollArea>
     </Screen>
   );
 }

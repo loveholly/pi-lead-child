@@ -6,7 +6,8 @@
 //   等于把 notes 重放进去。
 // - 读（D6）：召回只走一个后端。Hindsight 可用时只问它（事实和观察），不跑 SQLite 全文检索；下面几种情况改用
 //   SQLite 全文检索，并在结果里写明原因：服务没在运行（down）、这次召回报错（error）、超时（timeout）、
-//   当前记忆库里一条完成的笔记都没有（not_ready）。没有选 Hindsight 时就是 SQLite，不算兜底。
+//   当前记忆库里一条完成的笔记都没有（not_ready）。重排序慢或者出错不算：Hindsight 跳过它，直接给检索的结果。
+//   没有选 Hindsight 时就是 SQLite，不算兜底。
 // - 删（slack-takeover 工单 07）：先删 notes 里的那一行，同时把它在后端的身份（note-<id>）记进「待忘掉」的清单（kv）；
 //   每次同步先让后端忘掉清单里的，忘掉了才从清单里拿掉。Hindsight 删文档时连带删掉由它推出的事实和观察。
 // - 失效（D5）：让 Hindsight 里的一条事实失效或者恢复（操作层的 memory_fact，memory-facts.ts）。memory_invalidations 记一行
@@ -28,7 +29,7 @@ import {
 } from "@pi-lead-child/store";
 import {
   MemoryRejectedError, noteIdFromSourceKey, noteSourceKey,
-  type MemoryBackend, type MemoryFactInfo, type MemoryHitType, type MemoryItem, type MemoryStats,
+  type MemoryBackend, type MemoryFactInfo, type MemoryHitType, type MemoryItem, type MemoryRecall, type MemoryStats,
 } from "./backend.js";
 import {
   isChannelMemoryDocumentNote, isChannelMemoryNote, type ChannelMemoryDocument, type ChannelMemoryDocuments,
@@ -378,7 +379,7 @@ export class NotesMemory {
     const started = Date.now();
     const timeout = AbortSignal.timeout(this.options.recallTimeoutMs ?? RECALL_TIMEOUT_MS);
     try {
-      const hits = await backend.recall(query, { limit: opts.limit ?? RECALL_LIMIT, ...(opts.kind ? { kind: opts.kind } : {}), signal: timeout });
+      const { hits, rerank } = await backend.recall(query, { limit: opts.limit ?? RECALL_LIMIT, ...(opts.kind ? { kind: opts.kind } : {}), signal: timeout });
       const memories: RecalledMemory[] = [];
       for (const hit of hits) {
         const notes = hit.sourceKeys.flatMap((key) => {
@@ -394,7 +395,7 @@ export class NotesMemory {
         });
       }
       this.rememberRecalled(memories);
-      this.recordRecall(backend.name, started, { ok: true, error: null, hits: memories.length, fallback: null });
+      this.recordRecall(backend.name, started, { ok: true, error: null, hits: memories.length, fallback: null, rerank });
       return {
         backend: "hindsight", fallback: null, detail: null, memories, notes: [], invalidatedFacts: {},
         writes: { pending: status.pending, failed: status.failed },
@@ -430,12 +431,17 @@ export class NotesMemory {
   }
 
   // 每次选了 Hindsight 的召回写一条 memory.recalled 事件（工单 13，spec D17）：get_system_usage 从事件日志汇总。
-  // 改用 SQLite 时 ok 是 false，写明原因。只记后端、耗时、成败和条数，不记查询原文。写不进去时只记一行日志。
+  // 改用 SQLite 时 ok 是 false，写明原因。Hindsight 答了但没有重排时 ok 仍是 true，reranked 是 false，rerankSkipped 写原因。
+  // 只记后端、耗时、成败和条数，不记查询原文。写不进去时只记一行日志。
   private recordRecall(backend: string, started: number, result: {
-    ok: boolean; error: string | null; hits: number; fallback: RecallFallbackReason | null;
+    ok: boolean; error: string | null; hits: number; fallback: RecallFallbackReason | null; rerank?: MemoryRecall["rerank"];
   }): void {
+    const { rerank, ...rest } = result;
     try {
-      recordMemoryRecall(this.db, { backend, latencyMs: Date.now() - started, ...result });
+      recordMemoryRecall(this.db, {
+        backend, latencyMs: Date.now() - started, ...rest,
+        reranked: rerank?.applied ?? null, rerankSkipped: rerank && !rerank.applied ? rerank.reason : null,
+      });
     } catch (error) {
       this.options.log?.(`[memory] recall event not recorded: ${error instanceof Error ? error.message : String(error)}`);
     }

@@ -38,6 +38,7 @@ export default function RootLayout() {
             <Stack.Screen name="views" />
             <Stack.Screen name="topic/[id]" />
             <Stack.Screen name="pair" options={{ presentation: 'modal' }} />
+            <Stack.Screen name="remote-notes" options={{ presentation: 'modal' }} />
             {/* 设置：桌面上整页替换工作台，手机上是自己的栈（app/settings/_layout.tsx）。 */}
             <Stack.Screen name="settings" />
           </Stack>

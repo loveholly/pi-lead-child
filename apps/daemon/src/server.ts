@@ -7557,6 +7557,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
 
   const { value: paired, host: gatewayHost } = await listenWithFallback((port, host) => startPairedServer({
         db, log, controlPlane,
+        notesMemory: memory,
         // 用户控制面（spec §6.4/§8）。resumeRun 把"重新拉起进程"这件事接回 daemon——
         // user-actions 只管账，不认识运行时。
         userActions,

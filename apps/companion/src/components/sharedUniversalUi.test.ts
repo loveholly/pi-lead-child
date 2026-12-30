@@ -15,10 +15,23 @@ describe('shared Companion surfaces', () => {
     const scanner = source('./PairingScanner.tsx');
 
     expect.soft(pair).toContain('<TextField');
-    expect.soft(pair).toContain('runtime.pair(endpoint, code)');
-    expect.soft(pair).toContain('runtime.pairSocket(uri)');
-    // 已配对的状态和移除凭证在 PairedDeviceStatus 里，配对页和设置的「本设备」共用它。
-    expect.soft(pair).toContain('<PairedDeviceStatus />');
+    const pairing = source('../features/settings/gatewayPairing.ts');
+    const device = source('../app/settings/device.tsx');
+    expect.soft(pair).toContain('inspectGateway({ endpoint, code }, signal)');
+    expect.soft(pair).toContain('const uri = value.trim()');
+    expect.soft(pair).toContain("uri.startsWith('plc-pair://device?')");
+    expect.soft(pair).toContain('inspectGateway({ uri }, signal)');
+    expect(pair.indexOf('setDevice(uri)')).toBeGreaterThan(0);
+    expect(pair.indexOf('setDevice(uri)')).toBeLessThan(pair.indexOf('inspectGateway({ uri }, signal)'));
+    expect.soft(pair).toContain('<GatewayAccess');
+    expect.soft(pair).toContain('offer.grant(selection, signal)');
+    expect.soft(pairing).toContain('capabilities === null ? undefined : selection');
+    expect.soft(pairing).toContain('client.pair(input.endpoint, input.code, abort, requested)');
+    expect.soft(pairing).toContain('client.pairSocket(input.uri, abort, requested)');
+    const deviceSection = source('../features/settings/DeviceSection.tsx');
+    expect.soft(device).toContain('<DeviceSection');
+    expect.soft(deviceSection).toContain('<PairedDeviceStatus');
+    expect.soft(device).toContain('<SavedGateway');
     expect.soft(paired).toContain('runtime.forget()');
     expect.soft(pair).toContain('<PairingScanner');
     expect.soft(pair).toContain('router.back()');

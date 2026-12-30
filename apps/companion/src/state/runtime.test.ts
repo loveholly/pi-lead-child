@@ -404,6 +404,20 @@ function gatewayEvent(
 }
 
 describe('CompanionStateRuntime', () => {
+  it('never installs a notes-only credential in the session client', async () => {
+    const credentials = credentialStore();
+    const client = transport();
+    const runtime = createCompanionStateRuntime({ client, credentials, scheduler: scheduler() });
+    await expect(runtime.activateGateway({
+      ...credentialsRecord, baseUrl: 'https://notes.example.com',
+      binding: { ...binding, scopes: ['memory:read', 'memory:append'] },
+    })).rejects.toThrow('invalid session switch');
+    expect(credentials.save).not.toHaveBeenCalled();
+    expect(client.forget).not.toHaveBeenCalled();
+    expect(client.connect).not.toHaveBeenCalled();
+    expect(client.sendChat).not.toHaveBeenCalled();
+  });
+
   it('constructs three stores without reading credentials, timers, or transport', () => {
     const credentials = credentialStore();
     const client = transport();

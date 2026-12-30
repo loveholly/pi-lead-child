@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { NoteKind } from "@pi-lead-child/store";
 import {
   MemoryNotFoundError, MemoryRejectedError,
-  type MemoryBackend, type MemoryFactInfo, type MemoryHit, type MemoryItem, type MemoryOperationStatus, type MemoryStats,
+  type MemoryBackend, type MemoryFactInfo, type MemoryHit, type MemoryItem, type MemoryOperationStatus, type MemoryRecall, type MemoryStats,
 } from "../src/memory/backend.js";
 
 interface FakeOperation {
@@ -42,6 +42,8 @@ export class FakeHindsight implements MemoryBackend {
   // 召回出错，或者召回一直不回（直到调用方的 signal 超时）。
   recallError: string | null = null;
   recallHangs = false;
+  // 召回答了，但是重排序被跳过（或者做了）。
+  rerank: MemoryRecall["rerank"] = { applied: true };
   // 这些文档内容被拒收（400、422……）。
   rejects: (item: MemoryItem) => boolean = () => false;
   readonly operations = new Map<string, FakeOperation>();
@@ -116,7 +118,7 @@ export class FakeHindsight implements MemoryBackend {
     op.error = null;
   }
 
-  async recall(query: string, opts: { limit: number; kind?: NoteKind; signal?: AbortSignal }): Promise<MemoryHit[]> {
+  async recall(query: string, opts: { limit: number; kind?: NoteKind; signal?: AbortSignal }): Promise<MemoryRecall> {
     this.reachable(`recall ${query}`);
     if (this.recallHangs) {
       await new Promise((_resolve, reject) => {
@@ -139,7 +141,7 @@ export class FakeHindsight implements MemoryBackend {
       hits.push({ id: fact.id, type: fact.type, text: fact.text, sourceKeys, occurredAt: null, external: fact.external, score: null });
       if (hits.length >= opts.limit) break;
     }
-    return hits;
+    return { hits, rerank: this.rerank };
   }
 
   async forget(sourceKeys: string[]): Promise<void> {

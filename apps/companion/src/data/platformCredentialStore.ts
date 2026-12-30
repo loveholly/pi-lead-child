@@ -11,3 +11,5 @@ const memoryStorage: KeyValueStorage = {
 
 export const profileStorage = memoryStorage;
 export const platformCredentialStore = createJsonCredentialStore(memoryStorage);
+export const gatewayStore = createJsonCredentialStore(memoryStorage, 'plc.gateway.v1');
+export const previousSessionStore = createJsonCredentialStore(memoryStorage, 'plc.previous-session.v1');

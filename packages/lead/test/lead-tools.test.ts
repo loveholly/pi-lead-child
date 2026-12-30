@@ -1069,6 +1069,11 @@ describe("lead tools", () => {
 
     resetSandboxHealthForTests();
     const health = await tool("get_runtime_health").execute("health", {});
+    expect(JSON.parse(health.content[0].text).managedGateway).toBeUndefined();
+    writeFileSync(join(dir, "primary.import-complete"), "private-marker");
+    const managed = await tool("get_runtime_health").execute("managed", {});
+    expect(JSON.parse(managed.content[0].text).managedGateway).toMatchObject({ standardInstallerAllowed: false });
+    expect(managed.content[0].text).not.toContain("private-marker");
     const permissions = JSON.parse(health.content[0].text).hostPermissions;
     expect(permissions.checks[0]).toMatchObject({ id: "local_network", state: "denied" });
     expect(permissions.checks[0].advice).toContain("隐私与安全性 → 本地网络");

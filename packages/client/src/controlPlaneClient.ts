@@ -1,5 +1,6 @@
 import {
   OwnerActionResponseSchema,
+  GatewayCapabilitiesSchema, validGatewaySelection, type GatewayCapability,
   type OwnerActionDto,
   type OwnerActionResponse,
 } from '@pi-lead-child/protocol';
@@ -428,6 +429,17 @@ export class ChannelSecretsRejectedError extends ControlPlaneClientError {
   }
 }
 
+function checkGatewayGrant(scopes: string[], selection?: GatewayCapability[]) {
+  if (!selection) return;
+  const session = selection.includes('session');
+  if (!selection.length || (session && (!scopes.includes('chat') || !scopes.includes('tickets:view'))) ||
+      scopes.some(scope => scope === 'memory:read' || scope === 'memory:append'
+        ? !selection.includes(scope) : !session || scope === 'admin') ||
+      selection.some(item => item !== 'session' && !scopes.includes(item))) {
+    throw new ControlPlaneClientError('unexpected gateway grant', 'invalid_response');
+  }
+}
+
 interface ClientDependencies {
   // Ask the event stream for the turns of topics too (include=topics, protocol's topics.ts). Only a client that keeps
   // them apart from the main conversation sets it (Companion): they come as lead.* events with topicId in the payload.
@@ -740,17 +752,32 @@ export class ControlPlaneClient {
     this.sha256 = deps.sha256 ?? webCryptoSha256;
   }
 
-  async pair(endpoint: string, pairingCode: string, signal?: AbortSignal): Promise<ControlPlaneCredentials> {
+  async previewCode(endpoint: string, pairingCode: string, signal?: AbortSignal): Promise<GatewayCapability[] | null> {
+    const baseUrl = normalizeControlPlaneEndpoint(endpoint);
+    const response = await this.fetcher(`${baseUrl}/v1/paired/capabilities`, {
+      method: 'POST', redirect: 'error', credentials: 'omit', signal,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pairing_code: pairingCode.trim().toUpperCase() }),
+    });
+    if (response.status === 404) return null;
+    const result = await this.readJson(response) as { capabilities?: unknown };
+    if (!response.ok || !Value.Check(GatewayCapabilitiesSchema, result?.capabilities)) {
+      throw new ControlPlaneClientError('invalid gateway offer', 'invalid_response');
+    }
+    return result.capabilities;
+  }
+
+  async pair(endpoint: string, pairingCode: string, signal?: AbortSignal, selection?: GatewayCapability[]): Promise<ControlPlaneCredentials> {
     throwIfAborted(signal);
     const generation = this.credentialGeneration;
     const baseUrl = normalizeControlPlaneEndpoint(endpoint);
-    const response = await this.fetcher(`${baseUrl}/v1/paired/redeem`, {
-      method: 'POST',
+    const response = await this.fetcher(`${baseUrl}/v1/paired/${selection ? 'grant' : 'redeem'}`, {
+      method: 'POST', redirect: 'error', credentials: 'omit',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ pairing_code: pairingCode.trim().toUpperCase() }),
+      body: JSON.stringify({ pairing_code: pairingCode.trim().toUpperCase(), capabilities: selection }),
       signal,
     });
-    return this.acceptPairingResponse(baseUrl, response, generation, signal);
+    return this.acceptPairingResponse(baseUrl, response, generation, signal, selection);
   }
 
   async pairLoopback(endpoint: string, name = 'localhost-web', signal?: AbortSignal): Promise<ControlPlaneCredentials> {
@@ -766,7 +793,20 @@ export class ControlPlaneClient {
     return this.acceptPairingResponse(baseUrl, response, generation, signal);
   }
 
-  async pairSocket(invitationUri: string, signal?: AbortSignal): Promise<ControlPlaneCredentials> {
+  async previewSocket(invitationUri: string, signal?: AbortSignal): Promise<GatewayCapability[] | null> {
+    const result = await this.socketExchange(invitationUri, signal, 'preview');
+    if (result === null || Array.isArray(result)) return result;
+    throw new ControlPlaneClientError('unexpected grant', 'invalid_response');
+  }
+
+  async pairSocket(invitationUri: string, signal?: AbortSignal, selection?: GatewayCapability[]): Promise<ControlPlaneCredentials> {
+    const result = await this.socketExchange(invitationUri, signal, selection);
+    if (!result || Array.isArray(result)) throw new ControlPlaneClientError('missing grant', 'invalid_response');
+    return result;
+  }
+
+  private async socketExchange(invitationUri: string, signal: AbortSignal | undefined, selection?: GatewayCapability[] | 'preview'):
+    Promise<ControlPlaneCredentials | GatewayCapability[] | null> {
     throwIfAborted(signal);
     const credentialGeneration = this.credentialGeneration;
     const invitation = parseSocketPairingUri(invitationUri);
@@ -865,7 +905,7 @@ export class ControlPlaneClient {
                 hashPairingSecret(invitation.pairingSecret),
               );
               const payload = openPairingPayload(message.envelope, sessionKey) as {
-                type?: unknown; pairingId?: unknown; challenge?: unknown;
+                type?: unknown; pairingId?: unknown; challenge?: unknown; capabilities?: unknown;
               };
               if (
                 payload?.type !== 'pair.challenge' ||
@@ -875,6 +915,17 @@ export class ControlPlaneClient {
               ) {
                 throw new Error('pairing challenge mismatch');
               }
+              const offered = payload.capabilities;
+              if (offered !== undefined && !Value.Check(GatewayCapabilitiesSchema, offered)) throw new Error('invalid offer');
+              if (selection === 'preview') {
+                settled = true;
+                this.clearTimer(timer);
+                cleanup();
+                close();
+                resolve(offered ?? null);
+                return;
+              }
+              if (selection && (!offered || !validGatewaySelection(selection, offered))) throw new Error('offer changed');
               const nonce = await this.randomBytes(24);
               if (settled) return;
               socket.send(JSON.stringify({
@@ -884,6 +935,7 @@ export class ControlPlaneClient {
                   type: 'pair.confirm',
                   pairingId: invitation.pairingId,
                   challenge: payload.challenge,
+                  capabilities: selection,
                 }, sessionKey, nonce),
               }));
               stage = 'accepted';
@@ -903,6 +955,8 @@ export class ControlPlaneClient {
             if (decrypted.type !== 'pair.accepted' || !Value.Check(PairingRedeemResponseSchema, payload)) {
               throw new Error('invalid pairing acceptance payload');
             }
+            if (selection === 'preview') throw new Error('unexpected grant');
+            checkGatewayGrant(payload.binding.scopes, selection);
             await accept(payload as PairingRedeemResponse);
           } catch {
             fail(new ControlPlaneClientError('invalid encrypted pairing acceptance', 'invalid_proof'));
@@ -917,6 +971,7 @@ export class ControlPlaneClient {
     response: Response,
     generation: number,
     signal?: AbortSignal,
+    selection?: GatewayCapability[],
   ): Promise<ControlPlaneCredentials> {
     const payload = await this.readJson(response);
     throwIfAborted(signal);
@@ -926,6 +981,7 @@ export class ControlPlaneClient {
       throw new ControlPlaneClientError('invalid pairing response', 'invalid_response', response.status);
     }
     const paired = payload as PairingRedeemResponse;
+    checkGatewayGrant(paired.binding.scopes, selection);
     const record = {
       baseUrl,
       accessToken: paired.access_token,
@@ -1418,7 +1474,7 @@ export class ControlPlaneClient {
 
   // 工单附件（工单 #231，protocol 的 ticket-attachments.ts）：列表不带内容；旧 daemon 没有这个接口时报错（404）。
   async getTicketAttachments(ticketId: number, signal?: AbortSignal): Promise<TicketAttachment[]> {
-    const response = await this.request<TicketAttachmentList>(`/v1/tickets/${ticketId}/attachments`, TicketAttachmentListSchema, { signal });
+    const response = await this.request<TicketAttachmentList>(`/v1/tickets/${ticketId}/attachments?include=local`, TicketAttachmentListSchema, { signal });
     return response.items;
   }
 

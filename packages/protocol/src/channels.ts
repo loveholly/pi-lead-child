@@ -33,6 +33,8 @@ export const CHANNEL_EVENT_KINDS = {
   delegationDecided: "channel.delegation.decided",
   replyAutoSent: "channel.reply.auto_sent",
   replyRetracted: "channel.reply.retracted",
+  // 一条第一次没发出去的回复后来怎样了（工单 #923）：等重试、重试发出去了、试满次数放弃了。第一次就发出去的没有。
+  replyDelivery: "channel.reply.delivery",
   cardAction: "channel.card.action",
   // 提醒过用户（工单 #739）：推送成功了，或者 Lead 在主会话里告诉了用户（told_user）。分身的 told_user 不算。
   userNotified: "channel.card.user_notified",
@@ -54,6 +56,8 @@ export const CHANNEL_EVENT_KINDS = {
   botAnswerSettled: "channel.bot_answer.settled",
   // Lead 改选交接说明里的一句（自动代你处理方案 B，用户 2026-10-30 定 D1）：原来选的、改选的、理由和重算的上限。
   situationRepicked: "channel.situation.repicked",
+  // Lead 按交接说明里一句的例外直接回复了对方（工单 #922）：按哪一句的哪条例外、Lead 写的核对依据。
+  exceptionApplied: "channel.exception.applied",
   // 交给 Lead（落地计划 B）：要干活、要打扰你的消息，和信心模型交回的「问你、交给你」，先交给 Lead 决定（B1、B4）；
   // Lead 的决定（B2）；派出去的子 agent 工单结束（⑦ 的结论）。交给 Lead 的请求就是消息事件（message.received）和交回 Lead 的
   // 子 agent 结果（channel.task.finished，handedBack）：统一消息事件工单 05 删了 channel.lead.requested，工单 06 删了它的类型
@@ -94,6 +98,10 @@ export type ChannelLeadDecision = typeof CHANNEL_LEAD_DECISIONS[number];
 /** 授权表的结论（engine 的 channels/authority.ts）。tell：对方在接着回答你最近说的话，告诉你，不派活（spec D3）。 */
 export const CHANNEL_AUTHORITY_ACTIONS = ["skip", "react", "refuse", "remind", "closing_reply", "work", "ask", "tell"] as const;
 export type ChannelAuthorityActionKind = typeof CHANNEL_AUTHORITY_ACTIONS[number];
+
+/** 一条第一次没发出去的回复的状态（工单 #923）：pending 等重试；sent 重试发出去了；failed 试满次数，不再试，交给你。 */
+export const CHANNEL_REPLY_DELIVERY_STATUSES = ["pending", "sent", "failed"] as const;
+export type ChannelReplyDeliveryStatus = typeof CHANNEL_REPLY_DELIVERY_STATUSES[number];
 
 /** 打了分的草稿是谁写的（落地计划 D2）：子 agent 工单的结果、Lead 写的回复、收尾时起草的一句。 */
 export const CHANNEL_REPLY_DRAFT_KINDS = ["task", "lead_answer", "closing"] as const;
@@ -241,6 +249,23 @@ export const CHANNEL_KERNEL_EVENT_KINDS: readonly EventKindDefinition[] = [
       summary: Type.String(),
     }),
     description: "用户在撤回窗口里撤回了一条自动回复。",
+  },
+  {
+    kind: CHANNEL_EVENT_KINDS.replyDelivery,
+    sources: ["system"],
+    payload: Type.Object({
+      channel: Type.String({ minLength: 1 }),
+      cardId: Type.Integer({ minimum: 1 }),
+      // 出站动作的幂等键（同 channel.outbound.* 的 key）。
+      key: Type.String({ minLength: 1 }),
+      by: Type.Union([Type.Literal("user"), Type.Literal("auto")]),
+      status: Literals(CHANNEL_REPLY_DELIVERY_STATUSES),
+      // 失败过几次，和最近一次的原因。
+      failures: Type.Integer({ minimum: 1 }),
+      error: Nullable(Type.String()),
+      summary: Type.String(),
+    }),
+    description: "一条回复第一次没有发出去：等重试（对方还没收到）、重试发出去了，或者试满次数放弃了，卡回到等用户处理。",
   },
   {
     kind: CHANNEL_EVENT_KINDS.cardAction,
@@ -452,11 +477,30 @@ export const CHANNEL_KERNEL_EVENT_KINDS: readonly EventKindDefinition[] = [
       by: Type.String(),
       limit: Nullable(Type.String()),
       abilities: Type.Array(Type.String()),
+      // 改选的一句的例外（已经按对方的上限压过）。没有例外时是 null，旧事件没有这一项。
+      exception: Type.Optional(Nullable(Type.Object({ text: Type.String(), mode: Type.String() }))),
       // 底线 4：对方在要求改规则、记忆或偏好。旧事件没有这一项。
       ruleChange: Type.Optional(Type.Boolean()),
       summary: Type.String(),
     }),
     description: "Lead 认为收件判断选错了交接说明里的句子，改选了一句并写了理由。上限按新的一句重算，对方的上限和底线照样生效。",
+  },
+  {
+    kind: CHANNEL_EVENT_KINDS.exceptionApplied,
+    sources: ["system"],
+    payload: Type.Object({
+      channel: Type.String({ minLength: 1 }),
+      cardId: Id,
+      // 那条消息的事件，和交给 Lead 的消息事件。
+      forSeq: Id,
+      messageEvent: Id,
+      situation: Type.Object({ id: Type.String({ minLength: 1 }), text: Type.String() }),
+      // 例外的原话，和 Lead 写的核对依据。
+      exception: Type.String(),
+      basis: Type.String({ minLength: 1 }),
+      summary: Type.String(),
+    }),
+    description: "Lead 核对了交接说明里一句的例外，按例外直接回复了对方，没有放到卡上等你点发送。写明按哪条例外和核对依据。",
   },
   {
     kind: CHANNEL_EVENT_KINDS.leadDecided,

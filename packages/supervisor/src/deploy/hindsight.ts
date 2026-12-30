@@ -84,6 +84,11 @@ export interface HindsightRerankProxy {
   token: string;
 }
 
+// The time one rerank may take. Recall has 5 s in total (engine notes-memory.ts), and retrieval needs its share of that.
+// A reranker that is slower than this, or fails, is skipped: Hindsight's failover chain then answers in fusion order
+// (hindsightEnvironment). It is in service.json, so a change restarts the service with the new value.
+export const HINDSIGHT_RERANK_TIMEOUT_MS = 2_000;
+
 // hindsight-main 需要的密钥。只以密文落盘（secrets.sealed）。
 // databasePassword：内嵌 pg0 的密码。pg0 缺省的 hindsight/hindsight 人人都知道，本机任何进程都能读写全部记忆。
 // llmApiKey：Hindsight 摘要模型（缺省槽）的 Lead provider 的 key。consolidationLlmApiKey：整理观察单独选了模型时，它的 provider 的 key。
@@ -158,6 +163,8 @@ export interface HindsightServiceFile {
   databaseUrl: string;
   embedding: HindsightEmbedding;
   reranker: HindsightReranker;
+  // HINDSIGHT_RERANK_TIMEOUT_MS when the daemon wrote the file. Older files do not have it.
+  rerankTimeoutMs?: number;
   // Hindsight 的摘要模型（缺省槽：提取事实，整理观察没单独选时也用它）：Lead 的 provider、它的地址和模型 id。key 在 secrets.sealed 里。
   llm: HindsightLlmTarget | null;
   // 整理观察单独选的模型（.scratch/hindsight-primary-memory/spec.md D16）。没有或者 null 时跟缺省一样。
@@ -422,6 +429,7 @@ export async function ensureHindsightService(o: EnsureHindsightOptions): Promise
   const tuning = hindsightTuning(env, log);
   const service: HindsightServiceFile = {
     version: HINDSIGHT_VERSION, resolvedBefore: HINDSIGHT_RESOLVED_BEFORE, port, database, databaseUrl, embedding: o.embedding, reranker: o.reranker,
+    rerankTimeoutMs: HINDSIGHT_RERANK_TIMEOUT_MS,
     llm: o.llm, consolidationLlm: o.llm ? o.consolidationLlm ?? null : null, observations: Boolean(o.llm && o.observations),
     missions: o.llm ? HINDSIGHT_MISSIONS : null,
     secretsVersion: o.secretsVersion, tuning, uvx,
@@ -634,6 +642,17 @@ export function hindsightEnvironment(input: {
     }
     // 不用 reranker：Hindsight 的 rrf 只按各路检索的名次融合，不加载模型，也不往外发数据。
     env.HINDSIGHT_API_RERANKER_PROVIDER = "rrf";
+  }
+  if (env.HINDSIGHT_API_RERANKER_PROVIDER !== "rrf") {
+    // A slow or failing reranker must not fail the recall: by default hindsight-api waits 60 s (300 s for a local model),
+    // retries 3 times and then fails the whole request. Member 1 of its failover chain is rrf, which keeps the fusion
+    // order of the retrieval results. No retries: a retry would spend the time budget again.
+    const seconds = String((service.rerankTimeoutMs ?? HINDSIGHT_RERANK_TIMEOUT_MS) / 1000);
+    Object.assign(env, {
+      [env.HINDSIGHT_API_RERANKER_PROVIDER === "local" ? "HINDSIGHT_API_RERANKER_LOCAL_TIMEOUT" : "HINDSIGHT_API_RERANKER_TYPESAFE_TIMEOUT"]: seconds,
+      HINDSIGHT_API_RERANKER_MAX_RETRIES: "0",
+      HINDSIGHT_API_RERANKER_1_PROVIDER: "rrf",
+    });
   }
   notes.push(`embedding ${describeEmbedding(service.embedding)}, reranker ${describeReranker(service.reranker)}`);
   const llm = service.llm;

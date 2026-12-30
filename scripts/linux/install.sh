@@ -104,6 +104,11 @@ elif [ -n "${XDG_DATA_HOME:-}" ] && [ "${XDG_DATA_HOME#/}" != "$XDG_DATA_HOME" ]
 else
   DATA_DIR="$HOME_DIR/.local/share/$PRODUCT"
 fi
+# A managed Gateway uses the same runtime layout but a different lifecycle,
+# worker credentials and phone listener. Do not stop it or switch current.
+if [ -e "$DATA_DIR/primary.import-complete" ] || [ -e "$DATA_DIR/primary.import-pending" ]; then
+  die "This data directory belongs to a managed Gateway. Use its managed deployment procedure to preserve worker and phone access."
+fi
 INSTALL_ROOT="$DATA_DIR/runtime"
 BIN_DIR="$HOME_DIR/.local/bin"
 # The desktop app: its versions live next to the runtime's. The app menu entry and the icon go where the desktop looks

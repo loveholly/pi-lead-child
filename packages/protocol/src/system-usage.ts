@@ -71,8 +71,14 @@ export const COMPONENT_CALL_EVENT_KINDS: readonly EventKindDefinition[] = [
       reason: Type.Optional(Nullable(Type.Union([
         Type.Literal("down"), Type.Literal("error"), Type.Literal("timeout"), Type.Literal("not_ready"),
       ]))),
+      // 这次的结果有没有重排。不知道、没有候选，或者后端没有回答时是 null。旧事件没有这两个字段。
+      reranked: Type.Optional(Nullable(Type.Boolean())),
+      // 没有重排的原因：off（没有配置重排序）、timeout（超过它的时间预算）、error（出错或者用不了）。
+      rerankSkipped: Type.Optional(Nullable(Type.Union([
+        Type.Literal("off"), Type.Literal("timeout"), Type.Literal("error"),
+      ]))),
     }),
-    description: "daemon 向记忆服务召回一次笔记：后端、耗时、成败、召回条数；改用 SQLite 时写明原因。",
+    description: "daemon 向记忆服务召回一次笔记：后端、耗时、成败、召回条数；改用 SQLite 时写明原因；没有重排时写明原因。",
   },
 ];
 

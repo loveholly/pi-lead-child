@@ -57,6 +57,9 @@ import { TERMINAL_STAGES } from "@pi-lead-child/store";
 import { cancelLeadFollowUp, listInbox, recordInboxDisposition, type InboxState } from "@pi-lead-child/store";
 import { listRunEventSteps, type RunEventStep } from "@pi-lead-child/store";
 import { getNote, NOTE_KINDS, type NoteKind } from "@pi-lead-child/store";
+import {
+  FOLLOW_UP_DELIVERED, FOLLOW_UP_UNDELIVERABLE, queuedFollowUps, queueFollowUp, type QueuedFollowUp,
+} from "@pi-lead-child/engine";
 import { NotesMemory, saveNoteRecorded, updateNoteRecorded, type CoreMemoryWriteOutcome, type NoteSearchResult } from "@pi-lead-child/engine";
 import { updateRun } from "@pi-lead-child/store";
 import { agentMcpServer, buildChildPrompt, buildReviewerPrompt, sessionDir } from "@pi-lead-child/core";
@@ -461,37 +464,7 @@ function childTempFiles(
 // 排着的追问（2026-10-29）：Claude Code 的 child 是一次性的 `claude -p`，执行中没有输入通道，不能插话（steering=false）。
 // 以前 Lead 的指令在这时直接报错，Lead 只能自己记着、等它交付再说（用户：「Claude code 既不支持 steer 也不支持 followup 吗」）。
 // 现在指令先记在账本上，这一轮结束以后系统续接它的会话发过去（和这时 Lead 调 continue_ticket_agent 是同一条路）。
-const FOLLOW_UP_QUEUED = "agent_followup_queued";
-const FOLLOW_UP_DELIVERED = "agent_followup_delivered";
-// 要动手的追问投递不了（工单已经结束）：记下来，算已处理，不在之后每一轮结束时再报一次。
-const FOLLOW_UP_UNDELIVERABLE = "agent_followup_undeliverable";
-
-// needsChanges：Lead 排这条指令时传的 needs_changes（工单 #657）。投递时据此决定走返工还是只读对话。
-function queueFollowUp(db: Db, itemId: number, runId: number, instruction: string, needsChanges?: boolean): number {
-  return addActivity(db, {
-    itemId, runId, actor: "lead", kind: "decision",
-    payload: { decision: FOLLOW_UP_QUEUED, runId, instruction, ...(needsChanges === undefined ? {} : { needsChanges }) },
-  });
-}
-
-type QueuedFollowUp = { id: number; instruction: string; needsChanges: boolean };
-
-function queuedFollowUps(db: Db, itemId: number): QueuedFollowUp[] {
-  const rows = db.prepare(
-    `SELECT id, payload FROM activities WHERE item_id=? AND kind='decision'
-       AND json_extract(payload, '$.decision') IN (?, ?, ?) ORDER BY id`,
-  ).all(itemId, FOLLOW_UP_QUEUED, FOLLOW_UP_DELIVERED, FOLLOW_UP_UNDELIVERABLE) as Array<{ id: number; payload: string }>;
-  const handled = new Set<number>();
-  const queued: QueuedFollowUp[] = [];
-  for (const row of rows) {
-    const payload = JSON.parse(row.payload) as { decision: string; instruction?: string; queued?: number[]; needsChanges?: boolean };
-    if (payload.decision !== FOLLOW_UP_QUEUED) for (const id of payload.queued ?? []) handled.add(id);
-    else if (typeof payload.instruction === "string") {
-      queued.push({ id: row.id, instruction: payload.instruction, needsChanges: payload.needsChanges === true });
-    }
-  }
-  return queued.filter((entry) => !handled.has(entry.id));
-}
+// 账本的读写在 engine 的 coordinator/queued-follow-ups.ts：停下工单时也要作废它们。
 
 /**
  * 这张工单排着的追问：没有 child 在跑时，一起发给续接的会话。发不出去时记下原因，告诉 Lead。
@@ -2207,7 +2180,7 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
         attachments: Type.Optional(attachmentRefsSchema(
           "建单时一起挂上的截图、图片或文本文件（给已有的工单挂用 attach_to_ticket）。用户要把别人发来的截图或者他在对话里发的图"
           + "带给执行者时用，不要只在 brief 里写文件编号。编号的写法：外部消息里的文件写文件编号（例如 slack:F0123），"
-          + "用户在对话里发的图片写 image_ids 里的编号（img_ 开头）。只收图片和文本，单个最大 10 MB；一个取不到或不合规时整张单都不建。",
+          + "用户在对话里发的图片写 image_ids 里的编号（img_ 开头），本机文件写绝对路径。只收图片和文本，单个最大 10 MB；一个取不到或不合规时整张单都不建。",
         )),
         draft_pr: Type.Optional(Type.Boolean({
           description: "改代码的工单交付以后，系统自动开草稿 PR，返工以后自动更新它（缺省 true）。"
@@ -2942,6 +2915,12 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
           : await supervisorRequest<SupervisorStatus>({ type: "status" });
         // 结果发给模型服务商：执行器的路径等在用户目录下时写成 ~/…，不带账号名。
         return text(tildeHome(JSON.stringify({
+          ...(existsSync(join(deps.dataDir, "primary.import-complete")) ? {
+            managedGateway: {
+              standardInstallerAllowed: false,
+              upgrade: "This is a managed Gateway. Never replace its runtime with a standalone installer, even with --no-service. Use a managed build that preserves the worker and phone certificate services. Verify both endpoints after an upgrade.",
+            },
+          } : {}),
           ...status,
           childRuntimes: resolveLeadCatalog(deps),
           // 用户在设置里停用的 runtime（设置 → 执行器）。派发、核查和选型都跳过它们。

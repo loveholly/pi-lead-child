@@ -251,7 +251,8 @@ export interface ChannelSentMessage {
   // （auto-reply 署名，留撤回窗口）。reasons：说明，例如这一次没发出去、系统会再试。
   // drafted：交接说明让这条消息先给用户看（做好给你看、交给你、只告诉你，或者婉拒以外的话），Lead 的回复放到卡上等用户点发送，
   // 没有发出去（自动代你处理方案 B，用户 2026-10-30 定 D2）。
-  outcome: "sent" | "auto_sent" | "drafted";
+  // queued：Lead 自己的回复这一次没有发出去，系统会用同一个幂等键再试；对方还没收到，卡还开着（工单 #923）。
+  outcome: "sent" | "auto_sent" | "drafted" | "queued";
   reasons?: string[];
   // 消息实际落在哪里（工单 #611）：conversation 是那个对话的编号（主对话或某个 thread，可以直接再发），ref 是这条消息在来源里的编号。
   // 接着这条说的话发到 conversation，就和它在一起。没发出去（drafted、这一次失败了）或者来源说不出时没有。

@@ -402,6 +402,41 @@ export class CompanionStateRuntime {
     return failures;
   }
 
+  // Only an explicit session switch comes here. Never drain a local outbox
+  // into a newly paired gateway, even if a send raced the confirmation page.
+  private switchingGateway = false;
+
+  async activateGateway(next: ControlPlaneCredentials): Promise<void> {
+    if (this.switchingGateway || !next.binding.scopes.includes('chat')) throw new Error('invalid session switch');
+    this.switchingGateway = true;
+    try {
+      await this.loadOutbox();
+      if (this.outbox.entries().some(entry => entry.state !== 'delivered')) throw new Error('pending outbox');
+      const previous = this.credentials;
+      this.disconnect();
+      try {
+        await this.dependencies.client.forget();
+        await this.dependencies.credentials.save(next);
+      } catch (error) {
+        if (previous) await this.dependencies.credentials.save(previous);
+        await this.connect();
+        throw error;
+      }
+      this.resetForCredentialRecovery();
+      this.credentials = next;
+      this.control.setState({ endpointMismatch: null });
+      this.chatImages.clear();
+      this.chatFiles.clear();
+      this.ticketAttachmentContents.clear();
+      this.channelImages.clear();
+      this.everReady = false;
+      await this.connect();
+      if (this.control.getState().phase === 'error') throw new Error('gateway hydration failed');
+    } finally {
+      this.switchingGateway = false;
+    }
+  }
+
   async pair(endpoint: string, pairingCode: string): Promise<void> {
     const epoch = this.beginLifecycle();
     const controller = this.controller();
@@ -496,6 +531,7 @@ export class CompanionStateRuntime {
     quotes?: readonly ChatQuoteInput[], files?: readonly ChatFileInput[],
   ): Promise<{ clientMessageId: string }> {
     await this.loadOutbox();
+    if (this.switchingGateway) throw new Error('session switch in progress');
     const entry = await this.outbox.enqueue(message, ticketId, mode, images, turnModel, quotes, files);
     return { clientMessageId: entry.clientMessageId };
   }

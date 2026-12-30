@@ -530,6 +530,7 @@ export function buildChildPrompt(t: Pick<Item, "id" | "title" | "brief" | "body"
       "- 有用的 Checkpoint 要说明发生了什么、为什么重要、下一步是什么；没有确定 completed/total 基础时不要估算百分比。",
       "- 只有存在可验证分母时才提交 progress={current,total,label}；不要为了 UI 填充而编造进度。",
       "- artifacts 只能在文件真实存在后注册，使用工作目录内 relative_path；不要注册尚未生成或工作目录外的路径。",
+      "- 用户验收要看的截图（界面、改前改后的对比），用 add_ticket_attachments 挂到工单上，工作目录外的文件也可以：只写路径，用户在 App 里看不到图。",
       "- 需要 Lead 或用户选择、补充信息时调用 request_decision，并提供 checkpoint 上下文。",
       "- 敏感或不可逆动作前调用 request_approval，并提供 blocked checkpoint 上下文。",
       "- 被阻塞且整个工单应进入 blocked 时，使用 ticket_update(status='blocked', checkpoint={kind:'blocked', ..., next_step:'明确解阻路径'})。",

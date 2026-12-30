@@ -627,6 +627,31 @@ CREATE TABLE IF NOT EXISTS item_milestone_changes (
 CREATE INDEX IF NOT EXISTS item_milestone_changes_milestone ON item_milestone_changes (milestone_id, id);
 `;
 
+// 工单附件的表（说明见 SCHEMA 里的 ticket_attachments）。v70 重建老库的表时也用它。
+export function ticketAttachmentsTableSql(name = "ticket_attachments"): string {
+  return `
+CREATE TABLE IF NOT EXISTS ${name} (
+  id                   TEXT PRIMARY KEY,
+  item_id              INTEGER NOT NULL REFERENCES items(id),
+  name                 TEXT NOT NULL,
+  kind                 TEXT NOT NULL CHECK (kind IN ('image', 'text')),
+  mime_type            TEXT NOT NULL,
+  byte_size            INTEGER NOT NULL,
+  sha256               TEXT NOT NULL,
+  storage_path         TEXT NOT NULL,
+  source_ref           TEXT NOT NULL,
+  origin_kind          TEXT NOT NULL CHECK (origin_kind IN ('external', 'user', 'local')),
+  origin_source        TEXT NOT NULL,
+  origin_conversation  TEXT,
+  origin_message       TEXT,
+  origin_sender        TEXT,
+  added_by             TEXT NOT NULL,
+  created_at           TEXT NOT NULL,
+  UNIQUE (item_id, source_ref)
+);
+`;
+}
+
 // oauth_clients (v67): one issuer can hold several registered clients for one redirect URI, one per scope set.
 // MCP servers under one issuer can ask for different scopes, and a client may only ask for the scopes it registered.
 // scope is the scope string sent at registration; NULL means unknown (rows from before v67).
@@ -1813,27 +1838,10 @@ CREATE TABLE IF NOT EXISTS chat_quotes (
 );
 -- 工单附件（工单 #231，protocol 的 ticket-attachments.ts）：Lead 挂到工单上的图片和文本。文件在数据目录的 attachments/ 下，
 -- storage_path 是相对数据目录的路径，sha256 读的时候核对。来源：origin_kind 是 external（外部消息里的文件）或 user（用户在
--- App 对话里发的图片）；source_ref 是来源里的文件编号，同一张工单同一个编号只挂一次。外部来源的附件是别人给的资料。
+-- App 对话里发的图片）或 local（本机文件，v70）；source_ref 是来源里的文件编号，
+-- 同一张工单同一个编号只挂一次。外部来源的附件是别人给的资料。
 -- 由 SCHEMA 建，新库老库一样，不占迁移号（和 chat_images 一样）。
-CREATE TABLE IF NOT EXISTS ticket_attachments (
-  id                   TEXT PRIMARY KEY,
-  item_id              INTEGER NOT NULL REFERENCES items(id),
-  name                 TEXT NOT NULL,
-  kind                 TEXT NOT NULL CHECK (kind IN ('image', 'text')),
-  mime_type            TEXT NOT NULL,
-  byte_size            INTEGER NOT NULL,
-  sha256               TEXT NOT NULL,
-  storage_path         TEXT NOT NULL,
-  source_ref           TEXT NOT NULL,
-  origin_kind          TEXT NOT NULL CHECK (origin_kind IN ('external', 'user')),
-  origin_source        TEXT NOT NULL,
-  origin_conversation  TEXT,
-  origin_message       TEXT,
-  origin_sender        TEXT,
-  added_by             TEXT NOT NULL,
-  created_at           TEXT NOT NULL,
-  UNIQUE (item_id, source_ref)
-);
+${ticketAttachmentsTableSql()}
 CREATE INDEX IF NOT EXISTS ticket_attachments_item ON ticket_attachments(item_id, created_at);
 -- 核查证据（工单 #503，store 的 review-evidence.ts）：核查员在核查工作区里截的图，标明对应哪几条验收标准。
 -- 文件和工单附件存在同一个地方（attachments/item-<工单号>/）。同一次核查同一个文件内容只挂一次（run_id, sha256）。

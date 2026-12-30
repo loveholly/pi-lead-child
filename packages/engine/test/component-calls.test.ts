@@ -114,10 +114,11 @@ describe("memory recall events", () => {
 
     const events = listEvents(store, { kind: "memory.recalled" });
     expect(events.map((event) => event.payload)).toEqual([
-      { component: "memory", backend: "hindsight", latencyMs: expect.any(Number), ok: true, error: null, hits: 2, fallback: false, reason: null },
+      { component: "memory", backend: "hindsight", latencyMs: expect.any(Number), ok: true, error: null, hits: 2, fallback: false, reason: null, reranked: true, rerankSkipped: null },
       {
         component: "memory", backend: "hindsight", latencyMs: expect.any(Number), ok: false,
         error: "Hindsight 召回出错：Hindsight recall failed: HTTP 500 connection refused", hits: 0, fallback: true, reason: "error",
+        reranked: null, rerankSkipped: null,
       },
     ]);
     expect(JSON.stringify(events)).not.toContain("QUERY-MARKER");

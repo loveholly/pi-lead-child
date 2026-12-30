@@ -7,7 +7,7 @@ import { redactSecretText } from "@pi-lead-child/protocol";
 import type { NoteKind } from "@pi-lead-child/store";
 import {
   MemoryNotFoundError, MemoryRejectedError,
-  type MemoryBackend, type MemoryFactInfo, type MemoryHit, type MemoryHitType, type MemoryItem, type MemoryOperationStatus, type MemoryStats,
+  type MemoryBackend, type MemoryFactInfo, type MemoryHit, type MemoryHitType, type MemoryItem, type MemoryOperationStatus, type MemoryRecall, type MemoryStats,
 } from "./backend.js";
 
 // Hindsight 拒收内容时的状态码。401、403（key 不对）和 404 不算：那是配置的问题，不是某条笔记的问题。
@@ -24,6 +24,8 @@ export interface HindsightBackendOptions {
   index?: string;
   // 召回观察（Hindsight 打开了观察整理时）。关着时只召回事实。
   observations?: boolean;
+  // The time budget of the configured reranker (the supervisor's HINDSIGHT_RERANK_TIMEOUT_MS). null: no reranker.
+  rerankTimeoutMs?: number | null;
   timeoutMs?: number;
   fetch?: typeof fetch;
 }
@@ -54,6 +56,31 @@ interface RawResult {
   occurred_start?: unknown; mentioned_at?: unknown; scores?: { final?: unknown } | null;
 }
 
+// The part of the recall trace (request field `trace`) that says how the results were ranked.
+interface RawTrace {
+  reranked?: Array<{ score_components?: { cross_encoder_score?: unknown } | null }> | null;
+  summary?: { phase_metrics?: Array<{ phase_name?: unknown; duration_seconds?: unknown }> | null } | null;
+}
+
+// hindsight-api 1.0.0 gives every candidate exactly this raw score when the rrf member of the failover chain answered
+// (RRFPassthroughCrossEncoder). A reranker gives the best of its candidates a different score than the others, or 1.0.
+const RRF_RAW_SCORE = 0.5;
+// The upstream timer can fire a little before the measured phase reaches the budget.
+const RERANK_TIMER_SLACK_MS = 50;
+
+// Hindsight does not say in the results that it skipped the reranker, so read it from the trace.
+function rerankOutcome(trace: RawTrace | null | undefined, timeoutMs: number): MemoryRecall["rerank"] {
+  const ranked = trace?.reranked;
+  if (!Array.isArray(ranked) || !ranked.length) return null;
+  const scores = ranked.map((entry) => entry.score_components?.cross_encoder_score);
+  if (!scores.every((score) => typeof score === "number")) return null;
+  if (scores.some((score) => score !== RRF_RAW_SCORE)) return { applied: true };
+  const phases = trace?.summary?.phase_metrics;
+  const seconds = Array.isArray(phases) ? phases.find((phase) => phase.phase_name === "reranking")?.duration_seconds : null;
+  const timedOut = typeof seconds === "number" && seconds * 1000 >= timeoutMs - RERANK_TIMER_SLACK_MS;
+  return { applied: false, reason: timedOut ? "timeout" : "error" };
+}
+
 const str = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
 
 export class HindsightBackend implements MemoryBackend {
@@ -62,6 +89,7 @@ export class HindsightBackend implements MemoryBackend {
   private readonly bank: string;
   private readonly timeoutMs: number;
   private readonly observations: boolean;
+  private readonly rerankTimeoutMs: number | null;
   private readonly client: ReturnType<typeof createClient>;
 
   constructor(private readonly options: HindsightBackendOptions) {
@@ -73,6 +101,7 @@ export class HindsightBackend implements MemoryBackend {
     if (!BANK.test(this.bank)) throw new Error(`Hindsight bank id is not valid: ${this.bank}`);
     this.timeoutMs = options.timeoutMs ?? 10_000;
     this.observations = options.observations ?? true;
+    this.rerankTimeoutMs = options.rerankTimeoutMs ?? null;
     this.index = options.index;
     this.client = createClient(createConfig({
       baseUrl: url.toString().replace(/\/+$/, ""),
@@ -151,7 +180,7 @@ export class HindsightBackend implements MemoryBackend {
 
   // 有观察时：事实和观察一起召回，观察取代它整理的那些事实（prefer_observations）。按 kind 过滤时只要事实：
   // 观察的范围只有来源标签，没有 kind 标签。观察的来源笔记从 source_facts 的 document_id 找。
-  async recall(query: string, opts: { limit: number; kind?: NoteKind; signal?: AbortSignal }): Promise<MemoryHit[]> {
+  async recall(query: string, opts: { limit: number; kind?: NoteKind; signal?: AbortSignal }): Promise<MemoryRecall> {
     const withObservations = this.observations && !opts.kind;
     const result = await sdk.recallMemories({
       client: this.client,
@@ -160,15 +189,16 @@ export class HindsightBackend implements MemoryBackend {
         query: redactSecretText(query),
         budget: "mid",
         max_tokens: 4096,
+        ...(this.rerankTimeoutMs !== null ? { trace: true } : {}),
         types: withObservations ? ["world", "experience", "observation"] : ["world", "experience"],
         ...(withObservations ? { prefer_observations: true } : {}),
         include: { entities: null, ...(withObservations ? { source_facts: { max_tokens: SOURCE_FACT_TOKENS } } : {}) },
         ...(opts.kind ? { tags: [kindTag(opts.kind)], tags_match: "any_strict" as const } : {}),
       },
       signal: this.signal(opts.signal),
-    }) as SdkResult<{ results?: unknown; source_facts?: Record<string, RawResult> | null }>;
+    }) as SdkResult<{ results?: unknown; source_facts?: Record<string, RawResult> | null; trace?: RawTrace | null }>;
     // 记忆库在第一次写入时才建。还没写过时召回不到任何东西，不算错误。
-    if (result.response?.status === 404) return [];
+    if (result.response?.status === 404) return { hits: [], rerank: null };
     if (!result.response?.ok) this.fail("recall", result);
     const results = result.data?.results;
     if (!Array.isArray(results)) throw new Error("Hindsight recall returned no results array");
@@ -192,7 +222,10 @@ export class HindsightBackend implements MemoryBackend {
       });
       if (hits.length >= opts.limit) break;
     }
-    return hits;
+    const rerank = this.rerankTimeoutMs === null
+      ? { applied: false as const, reason: "off" as const }
+      : rerankOutcome(result.data?.trace, this.rerankTimeoutMs);
+    return { hits, rerank };
   }
 
   // 删文档时，Hindsight 一起删掉由它提取的事实，以及由这些事实整理出的观察（observations.mdx「When Memories Are Deleted」）。

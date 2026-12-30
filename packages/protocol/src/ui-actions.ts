@@ -281,6 +281,9 @@ export const UI_ACTION_INPUT_SCHEMAS = {
       refusal: Type.Optional(Type.Boolean()),
       // 回复落点的核对（工单 #589）拦下以后，调用方确认这段话就是回这个对话的：不再核对。
       targetChecked: Type.Optional(Type.Boolean()),
+      // Lead 已经按交接说明这一句的例外核对了条件（工单 #922）：写核对依据。例外的做法是放手、没有被压低时直接发，依据记进账本；
+      // 不适用时照旧放到卡上。要和 event 一起给。
+      exceptionBasis: Type.Optional(Type.String({ minLength: 1, maxLength: CHANNEL_CARD_NOTE_MAX })),
       // 对外提问（2026-11-12）：这条消息是替哪张工单的哪个决定请求问的。带着它时，发出去以后系统在回复会出现的对话上登记等待，
       // 在工单上记一笔；一个问题最多发 6 条、从第一次问起最长等 1 天（engine 的 coordinator/outbound-questions.ts）。
       question: Type.Optional(StrictObject({

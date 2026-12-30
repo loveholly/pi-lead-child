@@ -26,6 +26,7 @@ import {
   MilestoneCreateRequestSchema,
   MilestonePatchRequestSchema,
   PairConfirmSchema,
+  isMemoryOnly, RemoteNoteQuerySchema, RemoteNoteAppendSchema,
   PairHelloSchema,
   EVENT_REPLAY_LIMIT,
   PROTOCOL_VERSION,
@@ -129,7 +130,7 @@ import {
   getUiForm, listUiActions, memoryPreferences, submitUiForm, TicketActionError, ticketActionDefinition, uiActionDefinition, uiFormDto,
   type DelegateInput, type DelegationGrant, type TicketActionOutcome,
   type UiActionOutcome, type UiActionServices, type UiActionTarget, type WorkspaceActionResult,
-  warmRepositoryIdentity, hostPermissions, type HostPermissions,
+  warmRepositoryIdentity, hostPermissions, type HostPermissions, NotesMemory,
 } from "@pi-lead-child/engine";
 import type { UserActionService } from "./user-actions.js";
 import { isApiPath, serveWebFile } from "./web-static.js";
@@ -198,7 +199,7 @@ import {
   getPairingStatus,
   getPendingPairingById,
   redeemPairing,
-  redeemPairingById,
+  redeemPairingById, pairingCapabilities, previewPairingCode,
   type Binding,
 } from "@pi-lead-child/store";
 import type { createControlPlaneService } from "./control-plane.js";
@@ -255,6 +256,7 @@ export interface PairedBridge {
   channels?: ChannelCardService;
   // Lead 的记忆和决策模型（daemon 的 MemoryController）。缺席时 /v1/memory 和 /v1/decision-model 回 503。
   memory?: MemoryService;
+  notesMemory?: Pick<NotesMemory, 'search' | 'save'>;
   decisionModel?: DecisionModelService;
   // 执行器的开关（设置页「执行器」，daemon 的 runtime-settings.ts）。缺席时 /v1/runtimes/settings 回 503。
   runtimeSettings?: RuntimeSettingsService;
@@ -1095,6 +1097,10 @@ export async function startPairedServer(
     }
     if (!binding) throw new HttpError(401, "unauthorized", "authentication required");
     const scopes = bindingScopes(binding);
+    if (isMemoryOnly(scopes) && scope !== 'memory:read' && scope !== 'memory:append' &&
+        !(req.method === 'GET' && new URL(req.url ?? '/', 'http://localhost').pathname === '/v1/paired/me')) {
+      throw new HttpError(403, 'forbidden', 'note access only');
+    }
     if (scope && !scopes.includes(scope)) {
       // 用户的决定：child 在这台机器上自己就能拿到的凭证做不了（protocol 的 originMayDecide）。说明只指向用户，不提别的入口。
       if (scope === "approvals:respond" && !originMayDecide(bindingOriginOf(binding))) {
@@ -1132,6 +1138,9 @@ export async function startPairedServer(
     adminTokens.set(tokenHash(accessToken), now + ttlMs);
     return { accessToken, expiresAt: new Date(now + ttlMs).toISOString() };
   }
+
+  // Standalone gateways without a managed backend use the same SQLite path.
+  const notesMemory = bridge.notesMemory ?? new NotesMemory(bridge.db, null);
 
   function service(): ControlPlaneService {
     if (!bridge.controlPlane) throw new HttpError(500, "internal_error", "control-plane unavailable");
@@ -1713,14 +1722,53 @@ export async function startPairedServer(
         return;
       }
 
-      if (req.method === "POST" && url.pathname === "/v1/paired/redeem") {
+      if (req.method === 'POST' && url.pathname === '/v1/paired/capabilities') {
+        checkRedeemRate(req);
+        const body = parseJson(await readBody(req, maxBodyBytes));
+        if (typeof body.pairing_code !== 'string') throw new HttpError(400, 'invalid_request', 'pairing_code required');
+        try {
+          json(req, res, 200, { capabilities: previewPairingCode(bridge.db, body.pairing_code) });
+        } catch {
+          noteRedeemFailure(req);
+          throw new HttpError(400, 'invalid_request', 'invalid pairing code');
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && (url.pathname === '/v1/memory/notes/search' || url.pathname === '/v1/memory/notes/append')) {
+        const search = url.pathname.endsWith('/search');
+        const scope = search ? 'memory:read' : 'memory:append';
+        requireAuth(req, scope);
+        const body = parseJson(await readBody(req, Math.min(maxBodyBytes, 100_000)));
+        // Revocation while the request body was streaming must take effect too.
+        requireAuth(req, scope);
+        if (search && Value.Check(RemoteNoteQuerySchema, body)) {
+          const result = await notesMemory.search(body.query.trim(), { limit: 10 });
+          // A device can be revoked while Hindsight is answering. Never send
+          // backend diagnostics, source records, document ids or profile data.
+          requireAuth(req, scope);
+          const notes = result.backend === 'hindsight'
+            ? result.memories.filter(hit => !hit.notes.some(source => source.kind === 'profile'))
+              .slice(0, 10).map(hit => ({ title: hit.notes[0]?.title ?? '', content: hit.text }))
+            : result.notes.filter(note => note.kind !== 'profile')
+              .slice(0, 10).map(({ title, content }) => ({ title, content }));
+          json(req, res, 200, { notes });
+        } else if (!search && Value.Check(RemoteNoteAppendSchema, body)) {
+          const id = notesMemory.save({ title: body.title, content: body.content, kind: 'note', tags: [] });
+          json(req, res, 201, { id });
+        } else throw new HttpError(400, 'invalid_request', 'invalid note request');
+        return;
+      }
+
+      if (req.method === "POST" && (url.pathname === "/v1/paired/redeem" || url.pathname === '/v1/paired/grant')) {
         checkRedeemRate(req);
         const body = parseJson(await readBody(req, maxBodyBytes));
         if (typeof body.pairing_code !== "string" || !body.pairing_code) {
           throw new HttpError(400, "invalid_request", "pairing_code required");
         }
         try {
-          const { binding, accessToken } = redeemPairing(bridge.db, body.pairing_code);
+          if (url.pathname === '/v1/paired/grant' && body.capabilities === undefined) throw new Error('capabilities required');
+          const { binding, accessToken } = redeemPairing(bridge.db, body.pairing_code, body.capabilities);
           failedRedeems.delete(redeemKey(req));
           bridge.log(`[gateway] pairing redeemed: ${binding.display_name} (${binding.kind})`);
           json(req, res, 201, { binding: safeBinding(binding), access_token: accessToken });
@@ -3183,7 +3231,9 @@ export async function startPairedServer(
         requireAuth(req, "tickets:view");
         const items = service().listTicketAttachments(Number(attachmentsMatch[1]));
         if (!items) throw new HttpError(404, "not_found", "ticket not found");
-        json(req, res, 200, { items });
+        // ?include=local：带上本机文件来源的附件。旧客户端严格校验来源，不带时不列出它们，别的附件照常显示。
+        const local = url.searchParams.getAll("include").includes("local");
+        json(req, res, 200, { items: local ? items : items.filter((item) => item.origin.kind !== "local") });
         return;
       }
       const attachmentMatch = url.pathname.match(/^\/v1\/tickets\/(\d+)\/attachments\/([^/]+)$/);
@@ -3647,6 +3697,11 @@ export async function startPairedServer(
       socket.destroy();
       return;
     }
+    if (isMemoryOnly(bindingScopes(binding))) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     const v2 = url.searchParams.get("protocol") === String(PROTOCOL_VERSION);
     // after_seq=-1：不回放历史，只收连上之后的新事件（plc chat 用它）。其他取值按游标回放。
     const rawAfterSeq = url.searchParams.get("after_seq");
@@ -3718,6 +3773,7 @@ export async function startPairedServer(
             pairingId,
             challenge,
             expiresAt: pending.expiresAt,
+            capabilities: pairingCapabilities(pending),
           }, sessionKey, randomBytes(24)),
         });
         return;
@@ -3729,7 +3785,7 @@ export async function startPairedServer(
       }
       try {
         const payload = openPairingPayload((message as any).envelope, sessionKey) as {
-          type?: unknown; pairingId?: unknown; challenge?: unknown;
+          type?: unknown; pairingId?: unknown; challenge?: unknown; capabilities?: unknown;
         };
         if (
           payload?.type !== "pair.confirm" ||
@@ -3738,7 +3794,9 @@ export async function startPairedServer(
         ) {
           throw new Error("pairing proof mismatch");
         }
-        const paired = redeemPairingById(bridge.db, pairingId, { peerIsThisMachine: fromThisMachine });
+        const paired = redeemPairingById(bridge.db, pairingId, {
+          peerIsThisMachine: fromThisMachine, capabilities: payload.capabilities,
+        });
         stage = "done";
         clearTimeout(timer);
         bridge.log(`[gateway] socket pairing redeemed: ${paired.binding.display_name}`);

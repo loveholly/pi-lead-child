@@ -1,3 +1,4 @@
+import { SavedGateway } from '@/features/settings/SavedGateway';
 import { DeviceSection } from '@/features/settings/DeviceSection';
 import { settingsMessages } from '@/features/settings/settings.messages';
 import { SettingsPage } from '@/features/settings/SettingsPage';
@@ -10,6 +11,7 @@ export default function DeviceRoute() {
   return (
     <SettingsPage title={m.items.device} description={m.deviceDescription(leadName)}>
       <DeviceSection />
+      <SavedGateway />
     </SettingsPage>
   );
 }
