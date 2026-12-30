@@ -303,7 +303,7 @@ export const SYSTEM_STANDING_ORDERS: readonly SystemStandingOrderSeed[] = [
   },
   {
     id: "channel.mute",
-    seedRevision: 1,
+    seedRevision: 2,
     title: "对话熔断：同一个外部对话反复叫醒 Lead 都不用管时静音一会儿；Lead 也能自己静音一个对话",
     priority: 100,
     condition: {},
@@ -312,6 +312,7 @@ export const SYSTEM_STANDING_ORDERS: readonly SystemStandingOrderSeed[] = [
     escalateTo: null,
     reason: "用户 2026-11-25（工单 #533）：同一个对话 10 分钟里叫醒 Lead 5 次、每次都不用管，就静音 30 分钟，期间消息只记录，"
       + "开始时告诉你一次，带「取消静音」，到点自动恢复。Lead 最长能静音一个对话 120 分钟。"
+      + "2026-12-30（工单 #964）：只数机器人的消息；静音期间人 @ 你的消息和一对一私信照常处理，别人的其他消息在静音结束时汇总给 Lead。"
       + "静音让交给你和 Lead 的更少：更容易熔断、静音更久要你批准，反方向 Lead 可以直接改。",
   },
 ];

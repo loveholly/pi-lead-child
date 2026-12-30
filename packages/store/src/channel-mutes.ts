@@ -23,6 +23,9 @@ export interface ChannelMuteRecord {
   startedSeq: number;
   // 提前取消的时刻。没有取消时是 null。
   endedAt: string | null;
+  // 静音结束时要汇总哪一条事件以后的消息（工单 #964）：缺省是 startedSeq；静音还没汇总就换成新的一次时，沿用以前的。
+  // 汇总过、不用汇总（用户本人静音的）、加这个字段以前的静音是 null。
+  summaryFromSeq: number | null;
 }
 
 /** 熔断和静音的参数（常设指令 channel.mute）。读不到、参数不合格时用缺省值，依据记成第 0 版。 */
@@ -49,6 +52,7 @@ function parse(objectKey: string, raw: string): ChannelMuteRecord | null {
       objectKey, by: value.by as ChannelMuteBy, startedAt: value.startedAt, until: value.until,
       reason: typeof value.reason === "string" ? value.reason : "", startedSeq: value.startedSeq,
       endedAt: typeof value.endedAt === "string" ? value.endedAt : null,
+      summaryFromSeq: typeof value.summaryFromSeq === "number" ? value.summaryFromSeq : null,
     };
   } catch {
     return null;
@@ -85,6 +89,15 @@ export function putChannelMute(db: Db, record: ChannelMuteRecord): void {
     `INSERT INTO kv (key, value, updated_at) VALUES (?, ?, datetime('now'))
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
   ).run(keyOf(objectKey), JSON.stringify(value));
+}
+
+/** 已经结束、还没汇总的静音（工单 #964）。每一拍都查，所以按主键的范围读，不用 LIKE 扫整张 kv。 */
+export function listUnsummarizedChannelMutes(db: Db, now: Date): ChannelMuteRecord[] {
+  const rows = db.prepare("SELECT key, value FROM kv WHERE key >= ? AND key < ?")
+    .all(PREFIX, `${PREFIX.slice(0, -1)}/`) as Array<{ key: string; value: string }>;
+  return rows.map((row) => parse(row.key.slice(PREFIX.length), row.value))
+    .filter((record): record is ChannelMuteRecord => record !== null && record.summaryFromSeq !== null
+      && channelMuteEndedAt(record, now) !== null);
 }
 
 /** 现在还在静音的对话，按结束时间从早到晚。 */

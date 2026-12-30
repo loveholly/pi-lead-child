@@ -72,10 +72,10 @@ export const CHANNEL_CONVERSATION_MUTE_ACTIONS = {
     permission: "lead_allowed", changesRules: false, external: false, irreversible: false,
     where: CHANNEL_MUTE_WHERE,
     hint: "静音一个外部对话 N 分钟（input.minutes；最长多久以常设指令 channel.mute 的 maxMuteMs 为准，超了会告诉你上限）：这段时间它的消息照常记录，"
-      + "但不开卡、不叫醒你、不调快模型，到点自动恢复。用在同一个对话反复叫醒你、每次都不用管的时候（例如机器人刷进度、占位、删消息）。"
+      + "但不开卡、不叫醒你、不调快模型，到点自动恢复。人发的、@ 了用户本人或者是一对一私信的消息照常交给你；别人的其他消息在静音结束时汇总成一条给你。用在同一个对话反复叫醒你、每次都不用管的时候（例如机器人刷进度、占位、删消息）。"
       + "编号用消息事件里的 conversation.key（也是卡上的对象键）。只减少处理、不放开权限：外部消息叫醒的一轮也能用，"
       + "但那一轮只能静音叫醒它的那个对话。会在「Lead 动态」里记一笔，用户能撤销。reason 写清为什么静音，用户会看到。"
-      + "同一个对话短时间里反复叫醒你、你每次都判断不用管时，系统会按常设指令 channel.mute 自己静音它一会儿。",
+      + "同一个对话的机器人短时间里反复叫醒你、你每次都判断不用管时，系统会按常设指令 channel.mute 自己静音它一会儿。",
     defaultReason: "静音这个对话",
     available: () => AVAILABLE,
     run: (run) => muteRun(run as UiActionRun<ChannelConversationTarget, { minutes: number }>),

@@ -58,17 +58,17 @@ describe('gateway pairing permissions', () => {
       expect(recall).not.toHaveBeenCalled();
       const hit = { id: 'internal', text: 'Prefer concise prose', sourceKeys: [`note-${id}`],
         external: false, occurredAt: null, score: 1, type: 'world' as const };
-      recall.mockResolvedValueOnce([
+      recall.mockResolvedValueOnce({ rerank: null, hits: [
         hit,
         { ...hit, id: 'mixed', sourceKeys: [...hit.sourceKeys, `note-${profile}`] },
         { ...hit, id: 'summary', type: 'observation', text: 'Keep it brief', sourceKeys: [] },
-      ]);
+      ] });
       const notes = remoteNotes(reader);
       expect(await notes.search(query)).toEqual([
         { title: 'Review', content: hit.text }, { title: '', content: 'Keep it brief' },
       ]);
       expect(recall).toHaveBeenCalledWith(query, { limit: 10, signal: expect.anything() });
-      recall.mockResolvedValueOnce([]);
+      recall.mockResolvedValueOnce({ rerank: null, hits: [] });
       expect(await notes.search('Wednesday')).toEqual([]);
       recall.mockRejectedValueOnce(new Error('backend unavailable'));
       expect(await notes.search('Wednesday')).toEqual([{ title: 'Agreement', content: 'Wednesday handoff' }]);
@@ -83,7 +83,7 @@ describe('gateway pairing permissions', () => {
       await f.notesMemory.idle();
       expect(remember).toHaveBeenCalledTimes(1);
       expect(remember.mock.calls[0]?.[0]).toMatchObject({ kind: 'note', content: 'Travel\nTake the train' });
-      recall.mockImplementationOnce(async () => { revokeBinding(f.db, reader.binding.id); return [hit]; });
+      recall.mockImplementationOnce(async () => { revokeBinding(f.db, reader.binding.id); return { rerank: null, hits: [hit] }; });
       expect((await f.post(path, { query }, reader.accessToken)).status).toBe(401);
       expect((await f.post(path, { query }, reader.accessToken)).status).toBe(401);
       expect(recall).toHaveBeenCalledTimes(4);
