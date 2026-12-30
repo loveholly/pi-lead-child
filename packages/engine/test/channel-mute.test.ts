@@ -17,13 +17,13 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tempDir } from "@pi-lead-child/core/testing";
-import { CHANNEL_MUTE_ENDED_KIND, CHANNEL_MUTE_STARTED_KIND, MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
+import { CHANNEL_MUTE_ENDED_KIND, CHANNEL_MUTE_STARTED_KIND, CHANNEL_MUTE_SUMMARY_KIND, MESSAGE_EVENT_KIND } from "@pi-lead-child/protocol";
 import {
   activeChannelMute, channelMutePolicy, getEvent, getLocale, getStandingOrder, listChannelCardsForObject, listEvents, listLeadActivityEvents, openDb,
   proposeStandingOrderChange, type Db, type EventRecord,
 } from "@pi-lead-child/store";
 import {
-  BOT_ANSWER_SETTLE_MS, ChannelHub, ChannelRegistry, breakerCheck, createSlackChannelAdapter, leadActivityCardAction, runUiAction,
+  BOT_ANSWER_SETTLE_MS, ChannelHub, ChannelRegistry, breakerCheck, createSlackChannelAdapter, leadActivityCardAction, muteConversation, runUiAction,
 } from "../src/index.js";
 import { channelMuteMessages } from "../src/channels/mute.messages.js";
 import { FakeAgentTaskDispatcher, FakeSlack, scriptedSmartModel } from "../testing/index.js";
@@ -378,6 +378,199 @@ describe("Lead muting a conversation", () => {
     await expect(runUiAction(db, { now: clock,
       target: { type: "channel_conversation", id: "slack:@U0NOBODY" }, action: "mute", input: { minutes: 30 }, reason: "test", caller: { kind: "lead", turnId: null },
     })).rejects.toMatchObject({ code: "not_found" });
+  });
+});
+
+// Ticket #964 (2026-12-30): a colleague mentioned the user in a muted thread, and the message was only recorded.
+// While the breaker or Lead muted a conversation, a person who addresses the user (a mention, a one-to-one DM) still gets through.
+// Other people's messages are held and handed to Lead as one summary when the mute ends. The user's own mute holds everything.
+describe("people in a muted conversation", () => {
+  const CHANNEL = "C0PROJ";
+
+  // A thread in a channel that has a lane: Nina mentioned the user there once and Lead handled it.
+  async function threadWithLane(hub: ChannelHub) {
+    const root = slack.mention("U0NINA", "The nightly report thread");
+    await hub.receive("slack", root);
+    await hub.idle();
+    const thread = slack.messageOf(root).ts;
+    const objectKey = `slack:${CHANNEL}:${thread}`;
+    await hub.leadDisposed(wakes().at(-1)!.seq, { disposition: "handled", reason: "seen" });
+    await hub.idle();
+    expect(openCards(objectKey)).toEqual([]);
+    later(MINUTE);
+    return { thread, objectKey };
+  }
+
+  const mute = (objectKey: string, by: "breaker" | "lead" | "user", minutes = 30) =>
+    db.transaction(() => muteConversation(db, { objectKey, minutes, by, reason: "test", now: clock }))();
+
+  async function receive(hub: ChannelHub, delivery: Parameters<ChannelHub["receive"]>[1]) {
+    const item = (await hub.receive("slack", delivery)).items[0]!;
+    await hub.idle();
+    return { item, event: getEvent(db, item.seq!)! };
+  }
+
+  const summaries = () => listEvents(db, { kind: CHANNEL_MUTE_SUMMARY_KIND });
+
+  async function endMute(hub: ChannelHub, ms = 30 * MINUTE) {
+    later(ms);
+    await hub.tick();
+    await hub.idle();
+  }
+
+  it.each(["breaker", "lead"] as const)("opens a card and judges the urgency when a person mentions the user (muted by %s)", async (by) => {
+    const { hub } = setup(0.9);
+    const { thread, objectKey } = await threadWithLane(hub);
+    mute(objectKey, by);
+    const before = wakes().length;
+    const { item, event } = await receive(hub, slack.mention("U0ETHAN", "can you approve PR #42 now?", { thread }));
+    expect(item.delivery).toBe("card");
+    expect(event.payload).not.toHaveProperty("muted");
+    expect(event.payload.urgency).toMatchObject({ by: "smart_model" });
+    expect(openCards(objectKey)).toHaveLength(1);
+    expect(wakes()).toHaveLength(before + 1);
+    // The mute goes on for everything else, and the handled message is not in the summary.
+    expect(activeChannelMute(db, objectKey, clock)).toMatchObject({ by });
+    await endMute(hub);
+    expect(summaries()).toEqual([]);
+  });
+
+  it.each(["breaker", "lead"] as const)("opens a card and judges the urgency for a person's one-to-one DM (muted by %s)", async (by) => {
+    const { hub } = setup(0.9);
+    const objectKey = "slack:D0NINA:main";
+    mute(objectKey, by);
+    const { item, event } = await receive(hub, slack.dm("U0NINA", "Could you review PR #42 today?"));
+    expect(item.delivery).toMatch(/card$/);
+    expect(event.payload).not.toHaveProperty("muted");
+    expect(event.payload.urgency).toMatchObject({ by: "smart_model" });
+    expect(openCards(objectKey)).toHaveLength(1);
+    expect(wakes()).toHaveLength(1);
+  });
+
+  it("holds a bot that mentions the user", async () => {
+    const { hub } = setup(0.9);
+    const { thread, objectKey } = await threadWithLane(hub);
+    mute(objectKey, "breaker");
+    const { item, event } = await receive(hub, slack.chatter("U0RUNBOT", `<@${slack.self.id}> step 7 of 9`, CHANNEL, { thread, bot: true }));
+    expect(item).toMatchObject({ delivery: "record", cardId: null });
+    expect(event.payload).toMatchObject({ mentionsOwner: true, muted: { by: "breaker" }, urgency: { reason: "muted" } });
+    await endMute(hub);
+    expect(summaries()).toEqual([]);
+  });
+
+  it("holds everything while the user's own mute is on, and sends no summary after it", async () => {
+    const { hub, model } = setup(0.9);
+    const { thread, objectKey } = await threadWithLane(hub);
+    mute(objectKey, "user");
+    mute("slack:D0NINA:main", "user");
+    const calls = model.calls.length;
+    const before = wakes().length;
+    for (const delivery of [
+      slack.mention("U0ETHAN", "can you approve PR #42 now?", { thread }),
+      slack.dm("U0NINA", "Could you review PR #42 today?"),
+      slack.chatter("U0ETHAN", "I will look at the report", CHANNEL, { thread }),
+    ]) {
+      const { item, event } = await receive(hub, delivery);
+      expect(item).toMatchObject({ delivery: "record", cardId: null });
+      expect(event.payload.muted).toEqual({ until: new Date(clock.getTime() + 30 * MINUTE).toISOString(), by: "user" });
+      expect(event.payload.urgency).toMatchObject({ reason: "muted" });
+    }
+    await endMute(hub);
+    expect(model.calls.length).toBe(calls);
+    expect(wakes()).toHaveLength(before);
+    expect(summaries()).toEqual([]);
+  });
+
+  it("hands the held messages of people to Lead as one summary when the mute runs out", async () => {
+    const { hub } = setup(0.9);
+    const { thread, objectKey } = await threadWithLane(hub);
+    mute(objectKey, "breaker");
+    const before = wakes().length;
+    const first = slack.chatter("U0ETHAN", "The totals look wrong to me", CHANNEL, { thread });
+    expect((await receive(hub, first)).item).toMatchObject({ delivery: "record", cardId: null });
+    later(1_000);
+    await receive(hub, slack.chatter("U0RUNBOT", "step 7 of 9", CHANNEL, { thread, bot: true }));
+    later(1_000);
+    const gone = slack.chatter("U0NINA", "never mind this one", CHANNEL, { thread });
+    await receive(hub, gone);
+    await receive(hub, slack.remove(gone));
+    later(1_000);
+    await receive(hub, slack.chatter("U0NINA", "I will check the query", CHANNEL, { thread }));
+    await receive(hub, slack.edit(first, "The totals for May look wrong to me"));
+    await hub.tick();
+    expect(summaries()).toEqual([]);
+
+    await endMute(hub);
+    expect(summaries()).toHaveLength(1);
+    const [summary] = summaries();
+    expect(summary).toMatchObject({ source: "system", level: "tell", entityKey: objectKey, payload: { conversation: objectKey, total: 2 } });
+    expect((summary!.payload.messages as Array<{ sender: string; text: string }>).map(({ sender, text }) => [sender, text])).toEqual([
+      ["Ethan", "The totals for May look wrong to me"], ["Nina", "I will check the query"],
+    ]);
+    // Other people's words are only in messages: the summary line is the system's own.
+    expect(summary!.payload.summary).not.toContain("totals");
+    expect(wakes()).toHaveLength(before);
+    await endMute(hub, MINUTE);
+    expect(summaries()).toHaveLength(1);
+  });
+
+  it("sends the summary after an early unmute, and only once when a mute was replaced by a longer one", async () => {
+    const { hub } = setup(0.9);
+    const { thread, objectKey } = await threadWithLane(hub);
+    mute(objectKey, "breaker");
+    await receive(hub, slack.chatter("U0ETHAN", "first", CHANNEL, { thread }));
+    later(MINUTE);
+    mute(objectKey, "lead", 60);
+    await receive(hub, slack.chatter("U0ETHAN", "second", CHANNEL, { thread }));
+    later(MINUTE);
+    await runUiAction(db, { now: clock, target: { type: "channel_conversation", id: objectKey }, action: "unmute", caller: { kind: "user" } });
+    await endMute(hub, 1_000);
+    expect(summaries()).toHaveLength(1);
+    expect(summaries()[0]!.payload).toMatchObject({ total: 2, messages: [{ text: "first" }, { text: "second" }] });
+  });
+
+  it("sends nothing for a mute that ended before this feature", async () => {
+    const { hub } = setup(0.9);
+    const { objectKey } = await threadWithLane(hub);
+    mute(objectKey, "breaker");
+    db.prepare("UPDATE kv SET value = json_remove(value, '$.summaryFromSeq') WHERE key = ?").run(`channel.mute.${objectKey}`);
+    await endMute(hub);
+    expect(summaries()).toEqual([]);
+  });
+
+  it("does not trip the breaker on what people say, and does not count it with the bot's lines", async () => {
+    const { hub } = setup(0.9);
+    const objectKey = "slack:D0NINA:main";
+    for (let index = 1; index <= 6; index += 1) {
+      later(10_000);
+      await receive(hub, slack.dm("U0NINA", `Could you look at item ${index}?`));
+      expect(wakes()).toHaveLength(index);
+      // Recorded straight on the event: what counts here is the disposition, not how Lead closes a card.
+      db.prepare("UPDATE events SET disposition = 'no_action' WHERE seq = ?").run(wakes().at(-1)!.seq);
+    }
+    expect(db.transaction(() => breakerCheck(db, objectKey, clock))()).toBeNull();
+    expect(activeChannelMute(db, objectKey, clock)).toBeNull();
+  });
+
+  it("counts only the bot's wakes when people talk in the same thread, and what people say does not hold the breaker back", async () => {
+    const { hub } = setup();
+    const thread = await askBot(hub);
+    const objectKey = `slack:D0RUNBOT:${thread}`;
+    const check = () => db.transaction(() => breakerCheck(db, objectKey, clock))();
+    for (let step = 1; step <= 6; step += 1) {
+      later(10_000);
+      await botAnswers(hub, thread, `Step ${step} of 9 finished`);
+      const wake = wakes().at(-1)!;
+      if (step === 2) {
+        // The second wake came from a person, and Lead told the user about it.
+        db.prepare("UPDATE events SET payload = json_remove(payload, '$.sender.bot') WHERE seq = ?").run((wake.payload.messages as number[])[0]);
+      }
+      db.prepare("UPDATE events SET disposition = ? WHERE seq = ?").run(step === 2 ? "told_user" : "no_action", wake.seq);
+      if (step === 5) expect(check()).toBeNull();
+    }
+    expect(check()?.record).toMatchObject({ by: "breaker" });
+    const started = listEvents(db, { kind: CHANNEL_MUTE_STARTED_KIND })[0]!;
+    expect(started.payload.wakes).toEqual(wakes().filter((_, index) => index !== 1).map((event) => event.seq));
   });
 });
 
