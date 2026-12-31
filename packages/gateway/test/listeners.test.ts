@@ -10,18 +10,20 @@ import WebSocket from "ws";
 import { tempDir } from "@pi-lead-child/core/testing";
 import { createControlPlaneService } from "../src/control-plane.js";
 import { startPairedServer } from "../src/paired-server.js";
-import { createPairing, openDb, redeemPairing, revokeBinding, type Db } from "@pi-lead-child/store";
+import { createPairing, listEvents, openDb, redeemPairing, revokeBinding, type Db } from "@pi-lead-child/store";
 
 let db: Db;
 let server: Awaited<ReturnType<typeof startPairedServer>>;
 const sockets: WebSocket[] = [];
+let logs: string[] = [];
 
 beforeEach(async () => {
+  logs = [];
   db = openDb(join(tempDir("plc-listeners-"), "plc.db"));
   const runtime = () => ({ model: "stub/model", sessionId: "s", busy: false, runningItemIds: [], aish: null });
   server = await startPairedServer({
     db, controlPlane: createControlPlaneService(db, { runtime, now: () => new Date() }),
-    hello: runtime, chat: () => "started", addClient: () => () => {}, log: () => {},
+    hello: runtime, chat: () => "started", addClient: () => () => {}, log: (line) => logs.push(line),
   }, { port: 0, heartbeatMs: 50 });
 });
 
@@ -86,6 +88,49 @@ describe("chat listeners", () => {
     await client.presence(true);
     revokeBinding(db, client.bindingId);
     expect(server.chatListenerCount()).toBe(0);
+  });
+});
+
+// 工单 #987：每次断开都记下关闭码和原因，事后能统计。
+describe("disconnect records", () => {
+  const records = () => listEvents(db, { kind: "gateway.client_disconnected" }).map((event) => event.payload);
+
+  it("keep the close code and reason the client gave", async () => {
+    const client = await connect();
+    client.socket.close(4000, "heartbeat timeout");
+    await vi.waitFor(() => expect(records()).toHaveLength(1));
+    expect(records()[0]).toEqual({
+      bindingId: client.bindingId, clientKind: "companion", code: 4000, reason: "heartbeat timeout",
+      cause: "client_abandoned", connectedMs: expect.any(Number),
+    });
+    expect(logs.filter((line) => line.includes("client left"))).toEqual([
+      expect.stringMatching(/cause=client_abandoned code=4000 reason="heartbeat timeout" connectedMs=\d+$/),
+    ]);
+  });
+
+  it("tell a lost connection, a ping timeout and a shutdown apart", async () => {
+    const lost = await connect();
+    lost.socket.terminate();
+    await vi.waitFor(() => expect(records()).toHaveLength(1));
+    await connect({ autoPong: false });
+    await vi.waitFor(() => expect(records()).toHaveLength(2), { timeout: 2_000 });
+    await connect();
+    // close() 返回时三条都写好了：daemon 在这之后马上关库。
+    await server.close();
+    expect(records().map((record) => [record.cause, record.code])).toEqual([
+      ["connection_lost", 1006], ["ping_timeout", 1006], ["server_shutdown", 1006],
+    ]);
+  });
+
+  // 主进程卡住比两个心跳间隔还久：对端的 pong 都在排队，连接是好的。
+  it("do not appear when the gateway itself was blocked for longer than the ping timeout", async () => {
+    const live = await connect();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const until = Date.now() + 400;
+    while (Date.now() < until) { /* 卡住事件循环 */ }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(live.socket.readyState).toBe(WebSocket.OPEN);
+    expect(records()).toEqual([]);
   });
 });
 

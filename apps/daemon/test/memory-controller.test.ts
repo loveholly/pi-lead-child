@@ -101,6 +101,20 @@ describe("MemoryController: nothing runs or downloads until the user chooses", (
     });
   });
 
+  // 工单 #987：首次启动引导每几秒问一次 embedding 选了什么。以前它取整份设置，每次都数两遍笔记的写入情况。
+  it("answers the embedding choice without counting the notes, and get() counts them once", async () => {
+    const t = setup();
+    writePlcConfig({ memory: { embedding: { mode: "remote", remote: { baseUrl: REMOTE.baseUrl, model: REMOTE.model } } } }, t.dataDir);
+    let counted = 0;
+    t.notes.writeStatus = () => { counted += 1; return t.notes.writes; };
+    t.notes.progress = () => { counted += 1; return t.notes.index; };
+    expect(t.controller.embeddingChoice()).toEqual({ mode: "remote", remoteBaseUrl: REMOTE.baseUrl });
+    expect(counted).toBe(0);
+    const { embedding } = t.controller.get();
+    expect({ mode: embedding.mode, remoteBaseUrl: embedding.remote.baseUrl }).toEqual(t.controller.embeddingChoice());
+    expect(counted).toBe(1);
+  });
+
   // 2026-10-16 发布评审：关着记忆启动 daemon 时不去查 provider 的模型列表。
   it("does not look up the LLM while memory is off", async () => {
     const t = setup();

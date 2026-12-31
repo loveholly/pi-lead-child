@@ -5619,11 +5619,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     onChange: () => publishControlEvent({ type: "snapshot.required", requiredScope: "tickets:view", payload: { resource: SETUP_RESOURCE } }),
     sources: {
       brain: async () => ({ ready: brainReady ? await brainReady() : true, model: leadModelName }),
-      memory: () => {
-        if (!memoryControl) return null;
-        const { embedding } = memoryControl.get();
-        return { mode: embedding.mode, remoteBaseUrl: embedding.remote.baseUrl };
-      },
+      memory: () => memoryControl?.embeddingChoice() ?? null,
       slack: () => {
         const view = channelSettings.list().find((source) => source.source === "slack");
         if (!view) return null;

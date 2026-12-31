@@ -274,6 +274,16 @@ describe("query plans", () => {
     }
   });
 
+  // 工单 #987：以前每次都读整张事件表（线上 19 万行）。
+  it("reads only the events after the target when it lists the merged ones", () => {
+    const first = retryNotice(task("a"));
+    const merged = retryNotice(task("b"));
+    for (const plan of plansOf(() => expect(listRootCauseMerged(db, first.seq).map((event) => event.seq)).toEqual([merged.seq]), /mergedInto/)) {
+      expect(plan).toMatch(/SEARCH events USING INTEGER PRIMARY KEY \(rowid>\?\)/);
+      expect(plan).not.toContain("SCAN");
+    }
+  });
+
   it("finds the root-cause merge target through the undisposed index", () => {
     for (const plan of plansOf(() => retryNotice(task("a")), /json_extract\(root_cause, '\$\.code'\)/)) {
       expect(plan).toContain("events_undisposed");

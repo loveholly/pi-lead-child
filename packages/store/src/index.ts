@@ -103,4 +103,5 @@ export * from "./reminders.js";
 export * from "./token-usage-recompute.js";
 export * from "./setup.js";
 export * from "./lead-scheduler-events.js";
+export * from "./gateway-connections.js";
 export * from "./lead-handoffs.js";
