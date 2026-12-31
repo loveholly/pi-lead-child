@@ -176,6 +176,8 @@ import {
   itemUpdatedEvent,
   publishGatewayEvent,
 } from "@pi-lead-child/store";
+import { recordGatewayDisconnect } from "@pi-lead-child/store";
+import { disconnectCauseOfCode, type GatewayDisconnectCause } from "@pi-lead-child/protocol";
 import { toWireAttemptState } from "@pi-lead-child/core";
 import { listenOnce } from "@pi-lead-child/runtime";
 import {
@@ -822,8 +824,10 @@ export async function startPairedServer(
     const optIn = gatewayEventOptIn(event);
     return optIn === null || includes.has(optIn);
   }
-  // 每个 WebSocket 最近一次有动静（pong 或任何消息）的时间。
-  const lastHeard = new Map<WsSocket, number>();
+  // 每个 WebSocket 发了几次 ping 还没有动静（pong 或任何消息）。
+  const unansweredPings = new Map<WsSocket, number>();
+  // 网关自己断开的连接和原因：对端看不到，terminate 也只给关闭码 1006，所以在这里记下来。
+  const closedByGateway = new WeakMap<WsSocket, GatewayDisconnectCause>();
   let broadcastCursor = latestGatewaySeq(bridge.db);
 
   function deliverGatewayEvent(event: GatewayEvent): void {
@@ -862,26 +866,29 @@ export async function startPairedServer(
   ) as unknown as NodeJS.Timeout;
   outboxTimer.unref();
 
-  // 心跳：半开的连接（手机断网、浏览器休眠后没有关闭握手）收不到 pong，两个间隔之后断开，
-  // 不再被算作"有人在听"。
+  // 心跳：半开的连接（手机断网、浏览器休眠后没有关闭握手）收不到 pong，连着两次 ping 都没有动静就断开，
+  // 不再被算作"有人在听"。数 ping 的次数，不比时间：主进程卡住一分钟以后，对端的 pong 还排在后面没读，
+  // 按时间算会把好好的连接全断开。
   const heartbeatMs = opts.heartbeatMs ?? 30_000;
   const heartbeatTimer = setNodeInterval(() => {
-    const now = Date.now();
-    for (const [socket, heard] of lastHeard) {
-      if (now - heard > 2 * heartbeatMs) {
+    for (const [socket, unanswered] of unansweredPings) {
+      if (unanswered >= 2) {
+        closedByGateway.set(socket, "ping_timeout");
         socket.terminate();
-        lastHeard.delete(socket);
+        unansweredPings.delete(socket);
         continue;
       }
+      unansweredPings.set(socket, unanswered + 1);
       try { socket.ping(); } catch { /* 已经在关闭 */ }
     }
   }, heartbeatMs) as unknown as NodeJS.Timeout;
   heartbeatTimer.unref();
   const trackLiveness = (socket: WsSocket) => {
-    lastHeard.set(socket, Date.now());
-    socket.on("pong", () => { if (lastHeard.has(socket)) lastHeard.set(socket, Date.now()); });
-    socket.on("message", () => { if (lastHeard.has(socket)) lastHeard.set(socket, Date.now()); });
-    socket.on("close", () => lastHeard.delete(socket));
+    unansweredPings.set(socket, 0);
+    const heard = () => { if (unansweredPings.has(socket)) unansweredPings.set(socket, 0); };
+    socket.on("pong", heard);
+    socket.on("message", heard);
+    socket.on("close", () => unansweredPings.delete(socket));
   };
 
   let clientSeen = false;
@@ -890,7 +897,7 @@ export async function startPairedServer(
   function chatListenerCount(): number {
     let count = 0;
     for (const [socket, client] of v2Clients) {
-      if (!client.attended || socket.readyState !== socket.OPEN || !lastHeard.has(socket)) continue;
+      if (!client.attended || socket.readyState !== socket.OPEN || !unansweredPings.has(socket)) continue;
       const binding = getBinding(bridge.db, client.bindingId);
       if (binding?.status === "active" && bindingScopes(binding).includes("chat")) count += 1;
     }
@@ -3710,6 +3717,7 @@ export async function startPairedServer(
     ws: WsSocket, binding: Binding, v2: boolean, afterSeq: number, includes: ReadonlySet<string>,
   ): void {
     bridge.log(`[gateway] paired client connected: ${binding.display_name}`);
+    const connectedAt = Date.now();
     trackLiveness(ws);
     const send = (obj: unknown) => sendWs(ws, obj);
     const scopes = bindingScopes(binding);
@@ -3807,7 +3815,20 @@ export async function startPairedServer(
       }
     });
     const cleanup = () => { detach(); v2Clients.delete(ws); };
-    ws.on("close", () => { cleanup(); bridge.log(`[gateway] paired client left: ${binding.display_name}`); });
+    ws.on("close", (code: number, rawReason: Buffer) => {
+      cleanup();
+      // reason 是对端给的文字：日志里写成 JSON 字符串，换行和控制字符进不了日志。
+      const reason = String(rawReason);
+      const cause = closedByGateway.get(ws) ?? disconnectCauseOfCode(code);
+      const connectedMs = Math.max(0, Date.now() - connectedAt);
+      bridge.log(`[gateway] paired client left: ${binding.display_name} cause=${cause} code=${code} reason=${JSON.stringify(reason)} connectedMs=${connectedMs}`);
+      try {
+        recordGatewayDisconnect(bridge.db, { bindingId: binding.id, clientKind: binding.kind, code, reason, cause, connectedMs });
+      } catch (err) {
+        // 停机时库可能已经关了。上面那行日志还在。
+        bridge.log(`[gateway] disconnect not recorded: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
     ws.on("error", cleanup);
   }
 
@@ -3855,13 +3876,19 @@ export async function startPairedServer(
       extraListeners.set(extra, close);
       return { port: (extra.address() as AddressInfo).port, close };
     },
-    close: () => new Promise<void>((done) => {
+    close: async () => {
       clearNodeInterval(outboxTimer);
       clearNodeInterval(heartbeatTimer);
       for (const close of [...extraListeners.values()]) void close();
-      for (const client of wss.clients) client.terminate();
-      wss.close();
-      server.close(() => done());
-    }),
+      for (const client of wss.clients) {
+        closedByGateway.set(client, "server_shutdown");
+        client.terminate();
+      }
+      // 两个都等：每个连接的关闭处理要写断开记录，调用方在这之后就关库。
+      await Promise.all([
+        new Promise<void>((done) => { wss.close(() => done()); }),
+        new Promise<void>((done) => { server.close(() => done()); }),
+      ]);
+    },
   };
 }

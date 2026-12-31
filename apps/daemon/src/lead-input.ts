@@ -28,7 +28,7 @@ import {
   type Db, type EventRecord, type InboxRow, type SeqRange,
 } from "@pi-lead-child/store";
 import {
-  BACKGROUND_RECOVERED_KIND, TOPIC_CONCLUDED_KIND, COMPONENT_CALL_KINDS, CONNECTION_STATUS_CHANGED_KIND, CORE_MEMORY_CHANGED_KIND, DAEMON_STARTED_KIND, EVENT_SOURCES, LEAD_SELF_EVENT_KINDS,
+  BACKGROUND_RECOVERED_KIND, TOPIC_CONCLUDED_KIND, COMPONENT_CALL_KINDS, GATEWAY_CLIENT_DISCONNECTED_KIND, CONNECTION_STATUS_CHANGED_KIND, CORE_MEMORY_CHANGED_KIND, DAEMON_STARTED_KIND, EVENT_SOURCES, LEAD_SELF_EVENT_KINDS,
   LEAD_INSTALL_CHANGED_KIND, LEAD_WAIT_EXPIRED_KIND, TICKET_BUDGET_CHANGED_KIND, LEAD_WAIT_LIMITS, LEAD_WAIT_SATISFIED_KIND, MEMORY_FACT_CHANGED_KIND, MESSAGE_EVENT_KIND, SIGNAL_RECEIVED_KIND, USER_REQUEST_EXPIRED_KIND,
   OWNER_ACTION_DISOWNED_KIND, OWNER_ACTION_PERFORMED_KIND, PUSHED_SECURITY_ALERT_KINDS, REMINDER_PUSHED_KIND,
   REMINDER_UNACKNOWLEDGED_KIND, reminderNeedsCheck, SYSTEM_TURN_ORIGINS, ticketNeedsUser, ticketNeedsUserLabel,
@@ -67,6 +67,8 @@ export function leadEventRoute(event: Pick<EventRecord, "kind" | "level"> & { pa
   if (COMPONENT_TELEMETRY_KINDS.has(event.kind)) return "skip";
   // 调度器的记录（lead-scheduler spec D12）只留档，做统计和排查用，不进 Lead 的上下文。
   if (isSchedulerEventKind(event.kind)) return "skip";
+  // 客户端断开的记录（gateway.client_disconnected，工单 #987）同理：只留档，按天统计用。
+  if (event.kind === GATEWAY_CLIENT_DISCONNECTED_KIND) return "skip";
   // shadow 每次会话的记录（lead.shadow_run）只留档：比对和报告用，不进 Lead 的上下文。它处理完的每件事另有 lead.shadow_handled，
   // 进当前局面的「shadow 处理了」一节。
   if (event.kind === LEAD_SHADOW_RUN_KIND) return "skip";

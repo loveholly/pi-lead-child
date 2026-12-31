@@ -43,6 +43,7 @@ describe("how an event reaches Lead", () => {
     // 组件的调用记录（工单 13）是遥测，Lead 用 get_system_usage 查，不进当前局面。
     expect(leadEventRoute(event({ kind: "decision_model.called", level: "record" }))).toBe("skip");
     expect(leadEventRoute(event({ kind: "memory.recalled", level: "record" }))).toBe("skip");
+    expect(leadEventRoute(event({ kind: "gateway.client_disconnected", level: "record" }))).toBe("skip");
     // 主人操作（工单 15）：系统自己推送、自己贴会话卡，「不是我」由用户处理。interrupt 级也不为它叫醒 Lead。
     expect(leadEventRoute(event({ kind: "owner_action.performed", level: "interrupt" }))).toBe("skip");
     expect(leadEventRoute(event({ kind: "owner_action.performed", level: "record" }))).toBe("skip");

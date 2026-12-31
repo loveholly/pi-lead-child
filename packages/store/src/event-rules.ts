@@ -26,9 +26,12 @@ const eventsBySeq = (db: Db, seqs: readonly number[]): EventRecord[] =>
 
 /** 按根因合并进这一条的事件（它们的 triage.mergedInto 是这一条的 seq），从旧到新。 */
 export function listRootCauseMerged(db: Db, seq: number): EventRecord[] {
+  // seq > ?：合并的目标在写入时就已经在日志里（event-triage.ts 的 rootCauseMergeTarget），所以并进来的都排在它后面。
+  // 只读这一段。没有这个条件时每次都读整张表（2026-12-31：19 万行，机器忙时 4 秒，daemon 的主进程跟着卡住）。
+  // 调用方只问还没处置的事件，它们离日志的末尾不远。
   const rows = db.prepare(
-    `SELECT seq FROM events WHERE json_valid(triage) AND json_extract(triage, '$.mergedInto') = ? ORDER BY seq`,
-  ).all(seq) as EventRow[];
+    `SELECT seq FROM events WHERE seq > ? AND json_valid(triage) AND json_extract(triage, '$.mergedInto') = ? ORDER BY seq`,
+  ).all(seq, seq) as EventRow[];
   return eventsBySeq(db, rows.map((row) => row.seq));
 }
 
