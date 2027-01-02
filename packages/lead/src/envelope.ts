@@ -12,7 +12,7 @@
 import { usableHandbookException } from "@pi-lead-child/engine";
 import { backgroundFailingLines } from "./background-health-text.js";
 import {
-  BACKGROUND_FAILING_KIND, CHANNEL_INTENT_LABELS, CHANNEL_RULE_CHANGE_FLAG, CHAT_IMAGE_ID_PATTERN, formatChatFileSize, channelRuleChangeNotice, isChannelIntent, isChannelRuleChangeKind,
+  BACKGROUND_FAILING_KIND, CHANNEL_INTENT_LABELS, CHANNEL_MUTE_SUMMARY_KIND, CHANNEL_RULE_CHANGE_FLAG, CHAT_IMAGE_ID_PATTERN, formatChatFileSize, channelRuleChangeNotice, isChannelIntent, isChannelRuleChangeKind,
   HANDBOOK_ABILITY_LABELS, HANDBOOK_MODE_LABELS, HANDBOOK_MODE_PHRASES, isHandbookMode, isSenderTrust, isUserActionRequest, messageEventConversationKey, redactAndCap,
   MESSAGE_CONTEXT_TRACKED_DAYS, SENDER_TRUST_LABELS, type HandbookAbility, type HandbookMode,
 } from "@pi-lead-child/protocol";
@@ -259,7 +259,28 @@ function eventSummary(payload: Record<string, unknown>): string | null {
   return null;
 }
 
+// 静音结束时的汇总（工单 #964）：系统的事实在系统事件里，别人写的话（连同名字）都在外部标签里。
+function leadMuteSummaryBlock(event: LeadEventLike): string {
+  const payload = event.payload;
+  const conversation = textOf(payload.conversation) ?? event.entityKey;
+  const messages = Array.isArray(payload.messages) ? payload.messages.filter(isRecord) : [];
+  const total = typeof payload.total === "number" ? payload.total : messages.length;
+  const lines = [
+    `事件 #${event.seq}：${capped(textOf(payload.summary) ?? "一个对话的静音结束了", FIELD_MAX)}`,
+    `对话：${conversation}，静音从 ${String(payload.from)} 到 ${String(payload.to)}。`,
+    total > messages.length
+      ? `下面的外部标签里是最新的 ${messages.length} 条，更早的 ${total - messages.length} 条用 read_channel_conversation 读。`
+      : "原话在下面的外部标签里。",
+    "接下来：看有没有要处理、要告诉用户的。要回对方时用 send_channel_message（conversation 填上面的对话编号）；"
+      + `都不用管时，这一轮不用说话。${CHANNEL_SKILL_HINT}`,
+  ];
+  const said = messages.map((message) => `[${String(message.at)}] ${textOf(message.sender) ?? "对方"}：${textOf(message.text) ?? ""}`);
+  const block = leadSystemEvent("event", lines.join("\n"), { level: event.level ?? undefined, origin: event.source, topic: "channel_mute" });
+  return `${block}\n${leadExternalText({ source: conversation.split(":")[0]!, sender: "几个人", conversation }, said.join("\n"))}`;
+}
+
 export function leadEventBlock(event: LeadEventLike): string {
+  if (event.kind === CHANNEL_MUTE_SUMMARY_KIND) return leadMuteSummaryBlock(event);
   const lines = [`事件 #${event.seq}：${event.kind}，对象 ${event.entityKey}，发生在 ${event.occurredAt}`];
   // 后台任务转为失败（background-models spec D3）：什么失败了、从什么时候起、系统做了什么、你能做什么。根因已经写在正文里。
   if (event.kind === BACKGROUND_FAILING_KIND) {

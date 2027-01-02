@@ -42,6 +42,44 @@ describe("the v60 memory sync migration", () => {
     db.close();
   });
 
+  // 工单 #987：统计按主键找笔记，不再两张表两两比较。
+  it("counts the same as comparing every pair, without scanning the notes for every row", () => {
+    const db = openDb(join(tempDir("plc-v60-counts-"), "plc.db"));
+    const states = ["queued", "submitted", "completed", "failed"] as const;
+    const put = (bankIndex: string, documentId: string, state: typeof states[number]) => {
+      queueMemorySync(db, { bankIndex, documentId, fingerprint: "f", operationId: "op" });
+      setMemorySyncState(db, { bankIndex, documentId, operationId: "op" }, { state, error: state === "failed" ? "boom" : null });
+    };
+    const ids = Array.from({ length: 40 }, (_, i) => saveNote(db, { title: `n${i}`, content: "c", tags: [] }));
+    // 最后 5 条还没有行；别的记忆库的行不算。
+    ids.slice(0, 35).forEach((id, i) => put("hindsight.x", `note-${id}`, states[i % 4]!));
+    ids.forEach((id) => put("hindsight.y", `note-${id}`, "completed"));
+    // 算不出一条在的笔记的编号：笔记删了、不是笔记、编号后面还有字、前面补了 0、大写。
+    for (const odd of ["note-9999", "note-", "chat-1", `note-${ids[0]}x`, `note-0${ids[0]}`, `NOTE-${ids[0]}`, `note- ${ids[0]}`]) {
+      put("hindsight.x", odd, "completed");
+    }
+    // 改写以前的写法。
+    const before = db.prepare(
+      `SELECT ms.state AS state, COUNT(*) AS n FROM memory_sync ms JOIN notes n ON ms.document_id = 'note-' || n.id
+       WHERE ms.bank_index = ? GROUP BY ms.state`,
+    ).all("hindsight.x") as Array<{ state: string; n: number }>;
+    const old = Object.fromEntries(before.map((row) => [row.state, row.n]));
+    expect(old).toEqual({ queued: 9, submitted: 9, completed: 9, failed: 8 });
+
+    const prepare = db.prepare;
+    const seen: string[] = [];
+    db.prepare = ((source: string) => { seen.push(source); return prepare(source); }) as Db["prepare"];
+    const counts = noteSyncCounts(db, "hindsight.x");
+    db.prepare = prepare;
+    expect(counts).toEqual({ notes: 40, completed: old.completed, failed: old.failed, pending: 40 - old.completed! - old.failed!, lastError: "boom" });
+
+    const joinSql = seen.find((sql) => sql.includes("JOIN notes"))!;
+    const plan = (prepare(`EXPLAIN QUERY PLAN ${joinSql}`).all("hindsight.x") as { detail: string }[]).map((row) => row.detail).join("\n");
+    expect(plan).toMatch(/SEARCH n USING INTEGER PRIMARY KEY/);
+    expect(plan).not.toMatch(/SCAN/);
+    db.close();
+  });
+
   it("keeps core memory changes append-only: one undo per row, no edits, no deletes", () => {
     const db = openDb(join(tempDir("plc-v60-core-"), "plc.db"));
     const id = saveNote(db, { title: "沟通偏好", content: "先给结论", tags: [], kind: "preference" });

@@ -136,7 +136,7 @@ import {
   channelCalibration, confidenceParamsFrom, judgePastMessages, judgePolicyCase, pastChannelMessages, scoredInputRecord, scoreTestMessage,
   type DraftScores, type PastChannelMessage,
 } from "./policy.js";
-import { breakerCheck } from "./mute.js";
+import { breakerCheck, mutePasses, summarizeEndedMutes } from "./mute.js";
 import { maskEmails } from "./pii-mask.js";
 import { channelReplyDecision, type ChannelReplyDecisionResult } from "./reply-decision.js";
 import { replyConfidenceBucket } from "./reply-gate.js";
@@ -1061,9 +1061,9 @@ export class ChannelHub {
   private urgencyFor(adapter: ChannelAdapter, item: ChannelInbound): { urgency: Promise<ChannelUrgency | null>; release: () => void } {
     const none = { urgency: Promise.resolve(null), release: () => {} };
     if (item.role !== "message") return none;
-    // 删消息只记录（开着的卡上标成已删除），静音的对话只记录：都不用问（工单 #533）。
+    // 删消息只记录（开着的卡上标成已删除），静音压下的消息只记录：都不用问（工单 #533）。
     if (item.amends === "deleted") return { urgency: Promise.resolve(channelUrgencyNotAsked("deleted")), release: () => {} };
-    if (this.muteOf(item.objectKey)) return { urgency: Promise.resolve(channelUrgencyNotAsked("muted")), release: () => {} };
+    if (this.muteHolding(item)) return { urgency: Promise.resolve(channelUrgencyNotAsked("muted")), release: () => {} };
     // 不是对用户说的消息最多进摘要，紧急也不推送：不用问。
     if (item.ambient) return { urgency: Promise.resolve(channelUrgencyNotAsked("ambient")), release: () => {} };
     if (this.recordOnly(adapter, item)) return { urgency: Promise.resolve(channelUrgencyNotAsked("record_only")), release: () => {} };
@@ -1095,7 +1095,7 @@ export class ChannelHub {
   // 别人发来的这条消息即使紧急也只会记录：投递指令按「紧急」算也是 record，或者它改的是一条消息、这个对话又没有没结束的卡。
   // 读不了库时按「不是」处理（照常问）。
   private recordOnly(adapter: ChannelAdapter, item: ChannelInbound): boolean {
-    if (item.amends === "deleted" || this.muteOf(item.objectKey)) return true;
+    if (item.amends === "deleted" || this.muteHolding(item)) return true;
     try {
       // 助手按占位判断过不用回、现在正文变了的编辑（reopenOf）和新消息一样问紧急程度，按原来那条消息的类型定投递。
       const reopen = this.reopenOf(adapter.id, item);
@@ -1169,8 +1169,9 @@ export class ChannelHub {
     // 删消息（工单 #533）：一律只记录。道里有被删的那条时标成已删除，开着的卡跟着更新（markDeletedNow），不开卡、不交给 Lead。
     const deleted = item.role === "message" && item.amends === "deleted";
     // 这个对话在静音（channel-mutes.ts）：别人发来的消息只记录，不开卡、不交给 Lead、不问请求 A（工单 #533）。
+    // 找用户的消息放行，按没静音处理（muteHolding，工单 #964）。
     // 静音期间机器人的回答也不记 answerPending：不等它停下来，也不在停下来以后交给 Lead。
-    const mute = item.role === "message" ? this.muteOf(item.objectKey) : null;
+    const mute = item.role === "message" ? this.muteHolding(item) : null;
     if (mute) payload.muted = { until: mute.until, by: mute.by };
     // 机器人在回答你或 Lead 刚问它的话（answersOwnerAsk）：先只记录，记下 answerPending，等它停下来（settleBotAnswers，2026-11-25：
     // 机器人跑长任务时不停地发进度占位、又改又删，每一条都开卡、叫醒 Lead）。停下来以后留下来的那条回答（settled）带 answersAsk：
@@ -1194,6 +1195,10 @@ export class ChannelHub {
     }
     // 不是对用户说的消息：投递指令要开卡、推送时也只进摘要（用户改过投递指令也一样）。
     if (decision && ambient && decision.mode !== "record") decision = { ...decision, mode: "digest" };
+    // 不是用户本人静音的：记下别人的这条消息本来要怎样投递，静音结束时汇总给 Lead（mute.ts 的 summarizeEndedMutes，工单 #964）。
+    if (decision && mute && mute.by !== "user" && !deleted && item.sender.bot !== true && decision.mode !== "record") {
+      payload.muted = { until: mute.until, by: mute.by, held: decision.mode };
+    }
     if (decision && (deleted || mute) && decision.mode !== "record") decision = { ...decision, mode: "record" };
     // 合并编辑（统一消息事件 spec D6，inbound.ts）：交给 Lead 时，Lead 拿走以前对方改的消息并进那条消息，不再问一次请求 A，
     // 也不产生新的 Lead 输入：这条编辑只记录，记下以后再并（mergeEditNow）。拿走以后照旧：有卡时更新卡、按新消息再判断。
@@ -1323,13 +1328,24 @@ export class ChannelHub {
     }
   }
 
-  // 这个对话现在在静音时，那一次静音（channel-mutes.ts）。读不了库时按没在静音（照常处理）。
-  private muteOf(objectKey: string): ChannelMuteRecord | null {
+  // 这条消息被哪一次静音压成只记录（channel-mutes.ts）。对话没在静音、消息放行（mutePasses）时是 null。问紧急程度、
+  // 投递和入库都用这一个判断。读不了库时按没在静音（照常处理）。
+  private muteHolding(item: ChannelInbound): ChannelMuteRecord | null {
     try {
-      return activeChannelMute(this.db, objectKey, this.now());
+      const mute = activeChannelMute(this.db, item.objectKey, this.now());
+      return mute && !mutePasses(mute, item) ? mute : null;
     } catch (error) {
-      this.log(`[channels] could not tell whether ${objectKey} is muted: ${errorText(error)}`);
+      this.log(`[channels] could not tell whether ${item.objectKey} is muted: ${errorText(error)}`);
       return null;
+    }
+  }
+
+  // 结束了的静音：期间压下的别人的消息汇总成一条交给 Lead（工单 #964）。出错时只写日志，下一拍再试，不挡住这一拍别的事。
+  private summarizeMutes(): void {
+    try {
+      summarizeEndedMutes(this.db, this.now());
+    } catch (error) {
+      this.log(`[channels] could not summarize the ended mutes: ${errorText(error)}`);
     }
   }
 
@@ -1562,6 +1578,7 @@ export class ChannelHub {
     const run = (async () => {
       try {
         const changed = new Set<number>();
+        this.summarizeMutes();
         for (const id of this.wakeSnoozed()) changed.add(id);
         for (const id of this.endIdleReplyingSelfCards()) changed.add(id);
         for (const id of this.settleStalePendingCards()) changed.add(id);

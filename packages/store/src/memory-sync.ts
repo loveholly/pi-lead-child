@@ -93,8 +93,12 @@ export interface MemorySyncCounts {
 /** 笔记在这个记忆库里的写入情况。只数还在的笔记：删掉的笔记的行等它在后端忘掉以后才删。 */
 export function noteSyncCounts(db: Db, bankIndex: string): MemorySyncCounts & { notes: number } {
   const notes = (db.prepare("SELECT COUNT(*) AS n FROM notes").get() as { n: number }).n;
+  // 先从文档编号算出笔记编号，按主键找笔记。只写 document_id = 'note-' || n.id 时用不上索引，是两张表两两比较：
+  // 2,600 条笔记要 0.4 秒，机器忙时 10 秒，daemon 的主进程跟着卡住（2026-12-31）。
+  // 后一个条件还要：CAST 会把 note-12x、note-012 也算成 12。
   const rows = db.prepare(
-    `SELECT ms.state AS state, COUNT(*) AS n FROM memory_sync ms JOIN notes n ON ms.document_id = 'note-' || n.id
+    `SELECT ms.state AS state, COUNT(*) AS n FROM memory_sync ms
+     JOIN notes n ON n.id = CAST(substr(ms.document_id, 6) AS INTEGER) AND ms.document_id = 'note-' || n.id
      WHERE ms.bank_index = ? GROUP BY ms.state`,
   ).all(bankIndex) as Array<{ state: MemorySyncState; n: number }>;
   const count = (state: MemorySyncState) => rows.find((row) => row.state === state)?.n ?? 0;

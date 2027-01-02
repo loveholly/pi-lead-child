@@ -737,6 +737,12 @@ export class MemoryController implements MemoryService {
     };
   }
 
+  // embedding 选了什么，只读设置。首次启动引导的轮询用它（server.ts 的 setupTracker）：get() 还要数笔记的写入情况，
+  // 轮询每几秒调一次太重。
+  embeddingChoice(): { mode: MemorySettingsDto["embedding"]["mode"]; remoteBaseUrl: string | null } {
+    return { mode: this.config().embedding?.mode ?? "unset", remoteBaseUrl: this.remote().embedding?.baseUrl ?? null };
+  }
+
   get(): MemorySettingsDto {
     const config = this.config();
     const embedding = config.embedding ?? {};
@@ -784,7 +790,7 @@ export class MemoryController implements MemoryService {
         state: applied || this.retry ? this.serviceState : "off",
         embedding: applied?.embedding ? describeEmbedding(applied.embedding) : null,
         reranker: applied ? describeReranker(applied.reranker) : null,
-        index: this.options.memory.progress(),
+        index: { notes: writes.notes, indexed: Math.min(writes.completed, writes.notes) },
         message: problems.length ? m.joinProblems(problems) : null,
         backend: this.off() ? "sqlite" : "hindsight",
       },

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   EVENT_REPLAY_LIMIT,
   PROTOCOL_VERSION,
@@ -795,6 +795,7 @@ describe('control-plane client', () => {
       clearTimeout: () => {},
       heartbeatIntervalMs: 1,
       heartbeatTimeoutMs: 1,
+      heartbeatMaxMisses: 2,
     });
 
     await client.connect({ onStateChange: (state) => states.push(state) });
@@ -808,9 +809,123 @@ describe('control-plane client', () => {
     timers[0]!();
     await vi.waitFor(() => expect(sockets[0]!.sent).toHaveLength(1));
     expect(JSON.parse(sockets[0]!.sent[0]!)).toMatchObject({ type: 'status.get' });
+    // 第一次没有回应：连接还在，再问一次。
+    timers.at(-1)!();
+    expect(states.at(-1)).toBe('connected');
+    expect(sockets[0]!.sent).toHaveLength(2);
     timers.at(-1)!();
     await vi.waitFor(() => expect(states.at(-1)).toBe('reconnecting'));
     client.disconnect();
+  });
+
+  // 工单 #987：daemon 的主进程卡住时，socket 还连着，发过去的都排着，缓过来以后一起回答。时间用缺省值。
+  describe('while the daemon main thread is blocked', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    async function againstDaemon() {
+      vi.useFakeTimers();
+      const credentials = createJsonCredentialStore(new MemoryKeyValueStorage());
+      await credentials.save({ baseUrl: 'http://daemon.test', accessToken: 'secret', binding, lastSeq: 0 });
+      const states: string[] = [];
+      const sockets: DaemonSocket[] = [];
+      let blocked = false;
+      class DaemonSocket extends FakeSocket {
+        closedWith: { code?: number; reason?: string } | null = null;
+        private queued: string[] = [];
+        override send(data: string) {
+          super.send(data);
+          if (blocked) this.queued.push(data);
+          else this.answer(data);
+        }
+        override close(code?: number, reason?: string) { this.closedWith = { code, reason }; this.readyState = 3; }
+        drain() { for (const data of this.queued.splice(0)) this.answer(data); }
+        private answer(data: string) {
+          this.receive({ type: 'command.result', id: JSON.parse(data).id, success: true, data: {} });
+        }
+      }
+      const client = new ControlPlaneClient({
+        credentials,
+        fetch: async (input) => String(input).endsWith('/v1/chat/send')
+          ? response({ mode: 'started', turnId: 'turn-http' })
+          : response({ ws_ticket: 'wst', expires_at: '2026-12-31T10:00:00.000Z' }, 201),
+        createWebSocket: () => { const socket = new DaemonSocket(); sockets.push(socket); return socket; },
+      });
+      await client.connect({ onStateChange: (state) => states.push(state) });
+      sockets[0]!.open();
+      sockets[0]!.receive({
+        type: 'hello.v2', protocolVersion: 2, serverTime: '2026-12-31T09:00:00.000Z',
+        timezone: 'Asia/Shanghai', latestSeq: 0, capabilities: [], binding,
+        daemon: { model: 'stub', sessionId: 's', busy: false },
+      });
+      return {
+        client, states, sockets, socket: sockets[0]!,
+        block: async (ms: number) => {
+          blocked = true;
+          await vi.advanceTimersByTimeAsync(ms);
+          blocked = false;
+          sockets[0]!.drain();
+        },
+        setBlocked: (value: boolean) => { blocked = value; },
+      };
+    }
+
+    // 卡住从心跳周期的哪一刻开始，结果都一样。
+    const offsets = [0, 3_000, 9_900, 10_000, 14_000, 27_500];
+
+    it.each(offsets)('stays connected through an 8 second stall that starts %i ms in', async (offset) => {
+      const daemon = await againstDaemon();
+      await vi.advanceTimersByTimeAsync(offset);
+      await daemon.block(8_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(daemon.states).toEqual(['connecting', 'connected']);
+      expect(daemon.sockets).toHaveLength(1);
+      daemon.client.disconnect();
+    });
+
+    it.each(offsets)('gives up during a 30 second stall that starts %i ms in, and says why', async (offset) => {
+      const daemon = await againstDaemon();
+      await vi.advanceTimersByTimeAsync(offset);
+      daemon.setBlocked(true);
+      await vi.advanceTimersByTimeAsync(19_900);
+      expect(daemon.states.at(-1)).toBe('connected');
+      await vi.advanceTimersByTimeAsync(10_100);
+      expect(daemon.states).toContain('reconnecting');
+      expect(daemon.socket.closedWith).toEqual({ code: 4000, reason: 'heartbeat timeout' });
+      daemon.client.disconnect();
+    });
+
+    it('counts any message as a sign of life, not only the heartbeat answer', async () => {
+      const daemon = await againstDaemon();
+      daemon.setBlocked(true);
+      // 心跳一直没有回答，但是每 15 秒来一条别的消息。
+      for (let i = 0; i < 6; i++) {
+        await vi.advanceTimersByTimeAsync(15_000);
+        daemon.socket.receive({ type: 'command.result', id: `other-${i}`, success: true, data: {} });
+      }
+      expect(daemon.states.at(-1)).toBe('connected');
+      daemon.client.disconnect();
+    });
+
+    it('stays connected when the app comes to the foreground during an 8 second stall', async () => {
+      const daemon = await againstDaemon();
+      daemon.setBlocked(true);
+      const alive = daemon.client.checkConnection();
+      await daemon.block(8_000);
+      await expect(alive).resolves.toBe(true);
+      expect(daemon.states.at(-1)).toBe('connected');
+      daemon.client.disconnect();
+    });
+
+    it('sends a chat over HTTP after 8 seconds without dropping the connection', async () => {
+      const daemon = await againstDaemon();
+      daemon.setBlocked(true);
+      const sent = daemon.client.sendChatCommand({ id: 'cmd-1', message: '在吗', clientMessageId: 'msg_1' });
+      await daemon.block(8_500);
+      await expect(sent).resolves.toEqual({ turnId: 'turn-http' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(daemon.states).toEqual(['connecting', 'connected']);
+      daemon.client.disconnect();
+    });
   });
 
   it('accepts a runtime-owned chat command ID and validates the turn result', async () => {
@@ -1715,12 +1830,16 @@ describe('a link that may be dead', () => {
     expect(bodies).toEqual([{ id: 'cmd-1', message: '在吗', clientMessageId: 'msg_1' }]);
   });
 
-  it('turns a half-open socket into "reconnecting" as soon as a check gets no answer', async () => {
+  it('turns a half-open socket into "reconnecting" once a check gets no answer four times in a row', async () => {
     const { client, sockets, timers, states } = await connectedClient([]);
     const alive = client.checkConnection(3_000);
     expect(JSON.parse(sockets[0]!.sent.at(-1)!)).toMatchObject({ type: 'status.get' });
-    // 3 秒内没有回答：不等 socket 自己报告关闭（半开的 socket 可能很久都不报），马上转成重连中。
-    timers.find((timer) => timer.delayMs === 3_000 && !timer.cleared)!.callback();
+    // 4 次、每次 3 秒都没有回答：不等 socket 自己报告关闭（半开的 socket 可能很久都不报），马上转成重连中。
+    // 前 3 次可能只是 daemon 的主进程卡住了，连接还留着。
+    for (let i = 0; i < 4; i++) {
+      expect(states.at(-1)).toBe('connected');
+      timers.filter((timer) => timer.delayMs === 3_000 && !timer.cleared).at(-1)!.callback();
+    }
     await expect(alive).resolves.toBe(false);
     expect(states.at(-1)).toBe('reconnecting');
     // 下一次重连在 1 秒后，不沿用之前的退避。

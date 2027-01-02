@@ -1,4 +1,5 @@
 import {
+  CLOSE_CLIENT_ABANDONED,
   OwnerActionResponseSchema,
   GatewayCapabilitiesSchema, validGatewaySelection, type GatewayCapability,
   type OwnerActionDto,
@@ -452,8 +453,11 @@ interface ClientDependencies {
   setTimeout?: (callback: () => void, delayMs: number) => unknown;
   clearTimeout?: (handle: unknown) => void;
   commandTimeoutMs?: number;
+  // 多久没有收到任何消息就问一次（心跳），和每次问了等多久。
   heartbeatIntervalMs?: number;
   heartbeatTimeoutMs?: number;
+  // 连续问几次都没有动静才断开。
+  heartbeatMaxMisses?: number;
   pairingTimeoutMs?: number;
   // 安全随机数和 SHA-256。缺省用 WebCrypto（浏览器和 Node 都有）。
   // 没有 WebCrypto 的平台（React Native）由调用方注入，客户端本身不依赖任何平台模块。
@@ -714,6 +718,7 @@ export class ControlPlaneClient {
   private readonly commandTimeoutMs: number;
   private readonly heartbeatIntervalMs: number;
   private readonly heartbeatTimeoutMs: number;
+  private readonly heartbeatMaxMisses: number;
   private readonly pairingTimeoutMs: number;
   private readonly randomBytes: (length: number) => Promise<Uint8Array>;
   private readonly sha256: (bytes: ArrayBuffer) => Promise<ArrayBuffer>;
@@ -732,7 +737,11 @@ export class ControlPlaneClient {
   private credentialGeneration = 0;
   private pairingCancels = new Set<() => void>();
   private heartbeatTimer: unknown = null;
-  private heartbeatInFlight = false;
+  // 已经问了、在等动静（安静期里是 false）。
+  private heartbeatProbing = false;
+  private heartbeatMisses = 0;
+  // 在等「连接活没活着」的 checkConnection。
+  private aliveChecks: ((alive: boolean) => void)[] = [];
   // 现在有没有人在看（presence.set）。null：调用方没说过，就不发。
   private presence: boolean | null = null;
   // 最近一次 hello.v2 宣布的能力。断开以后保留：HTTP 兜底时还要用。
@@ -745,8 +754,9 @@ export class ControlPlaneClient {
     this.setTimer = deps.setTimeout ?? ((callback, delayMs) => globalThis.setTimeout(callback, delayMs));
     this.clearTimer = deps.clearTimeout ?? ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
     this.commandTimeoutMs = deps.commandTimeoutMs ?? 30_000;
-    this.heartbeatIntervalMs = deps.heartbeatIntervalMs ?? 15_000;
+    this.heartbeatIntervalMs = deps.heartbeatIntervalMs ?? 10_000;
     this.heartbeatTimeoutMs = deps.heartbeatTimeoutMs ?? 5_000;
+    this.heartbeatMaxMisses = deps.heartbeatMaxMisses ?? 4;
     this.pairingTimeoutMs = deps.pairingTimeoutMs ?? 15_000;
     this.randomBytes = deps.randomBytes ?? webCryptoRandomBytes;
     this.sha256 = deps.sha256 ?? webCryptoSha256;
@@ -2628,7 +2638,8 @@ export class ControlPlaneClient {
       return await this.sendCommand(command, signal, Math.min(this.commandTimeoutMs, 8_000));
     } catch (error) {
       if (!isChatFallbackError(error)) throw error;
-      if (this.socket && this.socket.readyState === 1) this.abandonSocket('chat command fallback');
+      // 没有回答不等于连接断了（daemon 的主进程可能卡住了几秒）：这条消息改走 HTTP，连接由心跳去确认。
+      if (this.socket?.readyState === 1) void this.checkConnection();
       return this.postChatCommand(command, clientMessageId, signal);
     }
   }
@@ -2676,18 +2687,18 @@ export class ControlPlaneClient {
 
   // 马上确认连接还活着。回到前台、标签页可见、网络恢复时调：Mac 睡眠以后，半开的 WebSocket
   // 看起来还连着，可什么都发不出去（2026-10-16，用户的 3 条消息就这样没了）。
-  // 连着时发一次 status.get，timeoutMs 内没有回答就当连接已经断了：马上转成重连中。
+  // 连着时不等安静期，马上开始心跳，每次等 timeoutMs；断开的规则和心跳一样（连续几次都没有动静，缺省 4 × 3 秒）：
+  // 一次没回答也可能是 daemon 的主进程卡住了几秒。已经在问时跟着那一次的结果。
   // 正在等重连时，不再等退避，马上重连。返回连接是否活着。
   async checkConnection(timeoutMs = 3_000): Promise<boolean> {
     if (!this.shouldReconnect) return false;
     if (this.state === 'connected') {
-      try {
-        await this.sendCommand({ type: 'status.get', id: this.idFactory(), protocolVersion: PROTOCOL_VERSION }, undefined, timeoutMs);
-        return true;
-      } catch {
-        this.abandonSocket('connection check timed out');
-        return false;
-      }
+      return new Promise((resolve) => {
+        this.aliveChecks.push(resolve);
+        if (this.heartbeatProbing) return;
+        this.stopHeartbeat();
+        this.probeHeartbeat(timeoutMs);
+      });
     }
     if (this.reconnectTimer !== null) {
       this.clearTimer(this.reconnectTimer);
@@ -2825,7 +2836,7 @@ export class ControlPlaneClient {
     this.socket = null;
     this.connectionGeneration += 1;
     this.stopHeartbeat();
-    try { socket.close(4000, reason); } catch { /* 已经关了 */ }
+    try { socket.close(CLOSE_CLIENT_ABANDONED, reason); } catch { /* 已经关了 */ }
     this.rejectPending(new ControlPlaneClientError('connection lost', 'disconnected'));
     this.reconnectAttempt = 0;
     if (this.shouldReconnect) this.scheduleReconnect();
@@ -2855,6 +2866,7 @@ export class ControlPlaneClient {
 
   private handleMessage(raw: unknown, generation: number): void {
     if (generation !== this.connectionGeneration) return;
+    this.heartbeatHeard();
     let message: unknown;
     try {
       message = JSON.parse(String(raw));
@@ -2963,39 +2975,50 @@ export class ControlPlaneClient {
     });
   }
 
+  // 心跳：多久没有收到任何消息就问一次 status.get，没有回应就再问，连续 heartbeatMaxMisses 次都没有动静才断开
+  // （缺省：安静 10 秒开始问，再等 4 × 5 秒）。daemon 的主进程卡住几秒时连接还是好的，断开重连只会让界面显示离线、
+  // 让刚缓过来的 daemon 多做一次重连的活（2026-12-31：5 秒超时一次就断，一天断了 20 次）。
+  // 收到任何消息都算连接还活着，不只是心跳的回应：迟到的回应也算。
   private startHeartbeat(): void {
     this.stopHeartbeat();
-    this.scheduleHeartbeat();
+    this.heartbeatTimer = this.setTimer(() => this.probeHeartbeat(this.heartbeatTimeoutMs), this.heartbeatIntervalMs);
   }
 
   private stopHeartbeat(): void {
     if (this.heartbeatTimer !== null) this.clearTimer(this.heartbeatTimer);
     this.heartbeatTimer = null;
-    this.heartbeatInFlight = false;
+    this.heartbeatProbing = false;
+    this.heartbeatMisses = 0;
   }
 
-  private scheduleHeartbeat(): void {
-    if (!this.shouldReconnect || this.state !== 'connected') return;
-    this.heartbeatTimer = this.setTimer(() => {
-      this.heartbeatTimer = null;
-      void this.runHeartbeat();
-    }, this.heartbeatIntervalMs);
+  // 收到了消息：从头开始数。心跳没开（还没有 hello）时不管。
+  private heartbeatHeard(): void {
+    if (this.heartbeatTimer === null) return;
+    this.startHeartbeat();
+    this.settleAliveChecks(true);
   }
 
-  private async runHeartbeat(): Promise<void> {
-    if (!this.shouldReconnect || this.state !== 'connected' || this.heartbeatInFlight) return;
-    this.heartbeatInFlight = true;
-    try {
-      await this.sendCommand({
-        type: 'status.get', id: this.idFactory(), protocolVersion: PROTOCOL_VERSION,
-      }, undefined, this.heartbeatTimeoutMs);
-    } catch {
-      if (this.state === 'connected') this.abandonSocket('heartbeat timeout');
+  private settleAliveChecks(alive: boolean): void {
+    for (const resolve of this.aliveChecks.splice(0)) resolve(alive);
+  }
+
+  private probeHeartbeat(timeoutMs: number): void {
+    this.heartbeatTimer = null;
+    const socket = this.socket;
+    if (!this.shouldReconnect || this.state !== 'connected' || !socket) return;
+    // socket 自己已经不能发了（正在关、关不掉）：不用再等。
+    if (socket.readyState !== 1) {
+      this.abandonSocket('socket not open');
       return;
-    } finally {
-      this.heartbeatInFlight = false;
-      this.scheduleHeartbeat();
     }
+    this.heartbeatProbing = true;
+    // 不登记成等待中的命令：回应和别的消息一样，由 heartbeatHeard 清零。先设定时器再发，发的时候就来的回应也算。
+    this.heartbeatTimer = this.setTimer(() => {
+      this.heartbeatMisses += 1;
+      if (this.heartbeatMisses >= this.heartbeatMaxMisses) this.abandonSocket('heartbeat timeout');
+      else this.probeHeartbeat(timeoutMs);
+    }, timeoutMs);
+    socket.send(JSON.stringify({ type: 'status.get', id: this.idFactory(), protocolVersion: PROTOCOL_VERSION } satisfies WsCommand));
   }
 
   private settleCommand(result: CommandResult): void {
@@ -3023,6 +3046,7 @@ export class ControlPlaneClient {
   private setState(state: ConnectionState): void {
     if (this.state === state) return;
     this.state = state;
+    if (state !== 'connected') this.settleAliveChecks(false);
     this.handlers.onStateChange?.(state);
   }
 
