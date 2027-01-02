@@ -237,6 +237,8 @@ export async function createLeadSession(opts: {
   ticketSummary?: LeadDeps["ticketSummary"];
   leadHealth?: LeadDeps["leadHealth"];
   memory?: LeadDeps["memory"];
+  providerRecall?: LeadDeps["providerRecall"];
+  providerModel?: (name:string)=>import("./model-config.js").LeadProviderConfig|undefined;
   connections?: LeadDeps["connections"];
   channelCards?: LeadDeps["channelCards"];
   // 通道派的子 agent 工单在同一张工单上重跑（recover_ticket_run，工单 #716）。
@@ -682,6 +684,7 @@ export async function createLeadSession(opts: {
     ...(opts.leadHealth ? { leadHealth: opts.leadHealth } : {}),
     ...(smartModel ? { smartModel } : {}),
     ...(opts.memory ? { memory: opts.memory } : {}),
+    providerRecall: opts.providerRecall,
     ...(opts.connections ? { connections: opts.connections } : {}),
     ...(opts.channelCards ? { channelCards: opts.channelCards } : {}),
     ...(opts.agentTasks ? { agentTasks: opts.agentTasks } : {}),
@@ -759,7 +762,13 @@ export async function createLeadSession(opts: {
     // 输入框里选的新模型（例如带推理强度的 as4/claude-sonnet-5(high)）启动时没有注册：照 config.json 现在的样子重新注册一次。
     switchModel: async (next: string) => {
       const { provider, id } = parseModelName(next);
-      if (!modelRuntime.getModel(provider, id)) {
+      const remote=opts.providerModel?.(provider);
+      if(remote){
+        if(!remote.models?.some(model=>model.id===id))throw Error("Unknown gateway model");
+        await registerLeadProviders(modelRuntime,{providers:{[provider]:remote},models:[next]});
+      }else if(/^gateway-[a-f0-9]{16}$/.test(provider) && !Object.hasOwn(leadModels.providers,provider)){
+        throw Error("Disconnected gateway model");
+      }else if (!modelRuntime.getModel(provider, id)) {
         const config = loadLeadModelConfig(opts.dataDir);
         providerSettings = config;
         // 「只这一条」的单轮模型（模型配置方案 C 的 D8）不在 config.json 的分工里：带推理强度后缀的 id 不在目录里，

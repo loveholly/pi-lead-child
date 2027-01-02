@@ -37,7 +37,7 @@ export type LeadComposerDockProps = {
   model: string | null | undefined;
   // What the model picker changes. Not given: Lead's model. onTurnModel adds "only this message"; topic makes the
   // picker change that topic only (LeadModelPicker).
-  picker?: Pick<LeadModelPickerProps, 'onTurnModel' | 'topic' | 'testID'>;
+  picker?: Pick<LeadModelPickerProps, 'onTurnModel' | 'desktopModel' | 'setDesktopModel' | 'topic' | 'testID'>;
   // Lines above the input: the interrupt banner of the main conversation, the error line of a topic.
   above?: ReactNode;
   // Shown in place of the input (a closed topic: one line and "Continue").

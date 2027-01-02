@@ -12,6 +12,7 @@ export type { LeadAvatarService } from "./lead-avatar-routes.js";
 export * from "./memory-routes.js";
 export * from "./runtime-settings-routes.js";
 export * from "./paired-server.js";
+export * from "./provider-registry.js";
 export * from "./pairing-invitation.js";
 export * from "./standing-order-routes.js";
 export * from "./user-actions.js";

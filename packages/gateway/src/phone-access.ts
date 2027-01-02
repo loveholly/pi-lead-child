@@ -1,3 +1,5 @@
+import { ProviderGrants, type ProviderGrant } from "@pi-lead-child/protocol";
+import { Value } from "typebox/value";
 import { createServer } from "node:https";
 import type { Server as HttpServer, IncomingMessage, ServerResponse } from "node:http";
 import type { TLSSocket } from "node:tls";
@@ -23,13 +25,15 @@ type Pending = {
   secret: string;
   name: string;
   expires: number;
+  uri?: string;
+  grants?: ProviderGrant[];
   pub?: string;
   code?: string;
   approved?: boolean;
   done?: boolean;
   qr?: ReturnType<typeof encodeQrMatrix>;
 };
-type Command = { op: string; endpoint?: string; id?: string; code?: string; name?: string };
+type Command = { grants?: ProviderGrant[]; op: string; endpoint?: string; id?: string; code?: string; name?: string };
 const prefix = "phone:";
 const untrusted = /^\/v1\/(?:local|operator|admin|worker|paired\/(?:loopback|redeem|connect))(?:\/|$)/;
 function respond(res: ServerResponse, status: number, value: unknown = {}) {
@@ -87,9 +91,13 @@ export class PhoneAccess {
   private list() {
     return this.db
       .prepare(
-        "SELECT id, display_name AS name, last_seen_at AS seen FROM bindings WHERE token_hash GLOB 'phone:*' AND status='active' ORDER BY id DESC",
+        "SELECT id, display_name AS name, last_seen_at AS seen, scopes FROM bindings WHERE token_hash GLOB 'phone:*' AND status='active' ORDER BY id DESC",
       )
-      .all();
+      .all().map(row=>{
+        const {scopes,...device}=row as {id:number;name:string;seen:string|null;scopes:string};
+        const grants=JSON.parse(scopes);
+        return Value.Check(ProviderGrants,grants)?{...device,grants}:device;
+      });
   }
   private async enable(endpoint: string) {
     const url = endpointOf(endpoint);
@@ -124,13 +132,18 @@ export class PhoneAccess {
     if (input.op === "invite") {
       const name = input.name?.trim();
       if (!name || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) throw Error("name");
+      if (input.grants !== undefined && !Value.Check(ProviderGrants,input.grants)) throw Error("grants");
       await this.enable(input.endpoint!);
       const cfg = this.config!;
       const id = randomBytes(16).toString("hex"),
         secret = randomBytes(32).toString("hex");
-      this.pending = { id, secret, name, expires: Date.now() + 900_000 };
+      this.pending = { id, secret, name, grants:input.grants, expires: Date.now() + 900_000 };
       const uri =
         "plc-pair://device?" + new URLSearchParams({ v: "1", endpoint: cfg.endpoint, pin: pin(cfg), id, secret });
+      if(input.grants){
+        this.pending.uri=uri.replace("://device?","://provider?")+"&grants="+input.grants.join(",");
+        return {id,uri:this.pending.uri,expires:this.pending.expires};
+      }
       this.pending.qr = encodeQrMatrix(uri);
       return { id, uri, qr: this.pending.qr, expires: this.pending.expires };
     }
@@ -145,6 +158,7 @@ export class PhoneAccess {
           name: p.name,
           expires: p.expires,
           qr: p.qr,
+          grants:p.grants,uri:p.uri,
           code: p.code,
           approved: p.approved,
           done: p.done,
@@ -176,11 +190,12 @@ export class PhoneAccess {
       body += chunk;
       if (body.length > 4096) return respond(res, 413);
     }
-    const { id, secret, pub, proof } = JSON.parse(body);
+    const { id, secret, pub, proof, grants } = JSON.parse(body);
     if (
       this.pending !== pending ||
       pending.done ||
       pending.expires <= Date.now() ||
+      JSON.stringify(grants) !== JSON.stringify(pending.grants) ||
       id !== pending.id ||
       secret !== pending.secret ||
       typeof pub !== "string" ||
@@ -193,13 +208,14 @@ export class PhoneAccess {
       if (this.db.prepare("SELECT 1 FROM bindings WHERE token_hash GLOB ?").get(prefix + hash(pub) + ":*"))
         return respond(res, 403);
       pending.qr = undefined;
+      pending.uri = undefined;
       pending.pub = pub;
       pending.code = String(randomInt(100000, 1000000));
     }
     if (!pending.approved) return respond(res, 202, { code: pending.code });
     const token = randomBytes(32).toString("hex");
     const cert = deviceCert(this.config!, pub);
-    const scopes = DEFAULT_SCOPES;
+    const scopes = pending.grants ?? DEFAULT_SCOPES;
     const row = this.db
       .prepare(
         "INSERT INTO bindings(kind,display_name,token_hash,scopes,origin) VALUES ('companion',?,?,?,'phone_qr')",
@@ -272,6 +288,10 @@ export class PhoneAccess {
           }
           if (!path.startsWith("/v1/") || untrusted.test(path) || !req.url?.startsWith("/v1/"))
             return respond(res, 403);
+          // Capability certificates have no session, event stream or administration access.
+          if (!JSON.parse(this.binding(req)!.scopes).includes("chat") &&
+            !["/v1/paired/me","/v1/memory/notes/search","/v1/memory/notes/append","/v1/provider/models","/v1/provider/infer"].includes(path))
+            return respond(res,403);
           this.api.emit("request", req, res);
         } catch {
           respond(res, 400);
@@ -304,7 +324,7 @@ export class PhoneAccess {
           req.headers.origin ||
           target.pathname !== "/v1/paired/events" ||
           !target.searchParams.has("ticket") ||
-          !this.authorize(req, true)
+          !this.authorize(req, true) || !JSON.parse(this.binding(req)!.scopes).includes("chat")
         ) {
           socket.destroy();
           return;

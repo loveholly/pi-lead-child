@@ -171,3 +171,42 @@ it('offers phone access for local and SSH-managed Gateways and requires a human 
     cleanup();
   }
 });
+
+it('keeps local chat active while pairing a separate read-only provider',async()=>{
+  vi.stubGlobal('bytezardLead',{gateway:{target:async()=>null,activate:vi.fn()}});
+  const ops:Record<string,unknown>[]=[];
+  vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+    expect(url).toBe('/v1/local/providers');
+    const request=JSON.parse(String(init.body));
+    ops.push(request);
+    return Response.json({providers:[],code:request.op==='pair'?'123456':undefined});
+  });
+  renderUI(<HostsRoute/>);
+  fireEvent.click(await screen.findByText('Connect remote capabilities'));
+  const uri='plc-pair://provider?v=1&endpoint=https%3A%2F%2Fhost.example.com%3A47443&id='+'a'.repeat(32)+'&pin='+'b'.repeat(64)+'&secret='+'c'.repeat(64)+'&grants=memory:read';
+  fireEvent.change(await screen.findByPlaceholderText('Paste capability invitation'),{target:{value:uri}});
+  fireEvent.change(screen.getByPlaceholderText('Gateway name'),{target:{value:'Work'}});
+  fireEvent.click(screen.getByText('Request access'));
+  expect(await screen.findByText('123456')).toBeTruthy();
+  expect(ops.at(-1)).toMatchObject({op:'pair',grants:['memory:read']});
+  expect(state.profiles.active).toBe('');
+});
+
+it('shares read-only memory from the managed Gateway without issuing a chat invite',async()=>{
+  vi.stubGlobal('bytezardLead',{gateway:{target:async()=>'build-box'}});
+  const endpoint='https://example.com:47443';
+  let grants:string[]|undefined;
+  vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+    expect(url).toBe('/v1/local/phones');
+    const body=JSON.parse(String(init.body));
+    if(body.op==='invite')grants=body.grants;
+    return Response.json({enabled:true,endpoint,devices:[],pending:grants?
+      {id:'a'.repeat(32),name:'Computer',uri:'plc-pair://provider',grants}:undefined});
+  });
+  renderUI(<HostsRoute/>);
+  fireEvent.click(await screen.findByText('Share capabilities'));
+  fireEvent.click(await screen.findByText('Create capability invitation'));
+  expect(await screen.findByText('Copy private invitation')).toBeTruthy();
+  expect(grants).toEqual(['memory:read']);
+  expect(screen.queryByText('Trust this phone')).toBeNull();
+});

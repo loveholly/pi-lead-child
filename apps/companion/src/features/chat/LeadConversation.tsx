@@ -303,6 +303,38 @@ export function LeadConversation({ compact = false, railOpen = true, onOpenRail,
   // 「只这一条」（D8）：下一条消息用的单轮模型。daemon 宣布了 chat.turn-model.v1 才有。
   const canTurnModel = useControlPlaneStore((state) => state.capabilities.includes(CHAT_TURN_MODEL_CAPABILITY));
   const [turnModel, setTurnModel] = useState<LeadModelChoice | null>(null);
+  // This preference applies only to new messages from this desktop. It never
+  // changes the daemon chain, unattended jobs, topic defaults or other devices.
+  const desktop = typeof window !== 'undefined' && 'bytezardLead' in window;
+  const [preferred, setPreferred] = useState<LeadModelChoice | null>(null);
+  const preferenceKey = 'plc.desktop.chat-model.v1';
+  useEffect(() => {
+    if (!desktop || !canTurnModel || !connected) return;
+    let current = true;
+    let saved: string | null;
+    try { saved = window.localStorage.getItem(preferenceKey); } catch { return; }
+    if (!saved || !/^gateway-[a-f0-9]{16}\//.test(saved)) return;
+    void runtime.loadLeadModels().then(catalog => {
+      if (current && window.localStorage.getItem(preferenceKey) === saved) {
+        const available = catalog.models.some(option => option.model === saved);
+        setPreferred(available ? { model: saved!, effort: null } : null);
+        if (!available) window.localStorage.removeItem(preferenceKey);
+      }
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [runtime, desktop, canTurnModel, connected]);
+  useEffect(() => {
+    if (!desktop) return;
+    const clear = () => { setPreferred(null); setTurnModel(null); };
+    window.addEventListener('plc-chat-preference-cleared', clear);
+    return () => window.removeEventListener('plc-chat-preference-cleared', clear);
+  }, [desktop]);
+  const chooseDesktop = (choice: LeadModelChoice | null) => {
+    if (choice) window.localStorage.setItem(preferenceKey, choice.model);
+    else window.localStorage.removeItem(preferenceKey);
+    setPreferred(choice);
+    setTurnModel(null);
+  };
   // daemon 按「Lead 忙时你发的消息」的设置放没带 mode 的消息时（设置 → Lead → 身份与风格，主题 11.13、11.19，用户 2026-11-09），
   // 输入框不再带 mode，交给 daemon；没有这个能力的旧 daemon 照旧一律排队。输入框上有「插话 / 排队」可选时，照你选的发。
   const placesByPreference = useControlPlaneStore((state) => state.capabilities.includes(CHAT_PLACEMENT_PREFERENCE_CAPABILITY));
@@ -311,7 +343,7 @@ export function LeadConversation({ compact = false, railOpen = true, onOpenRail,
   const canQuote = useControlPlaneStore((state) => state.capabilities.includes(CHAT_QUOTES_CAPABILITY));
   const send = (message: string, images: ChatImageInput[], quotes?: ChatQuoteInput[], files?: ChatFileInput[]) => {
     const mode = canPlace && leadBusy ? (canSteerQueued ? (placesByPreference ? undefined : 'followUp') : placement) : undefined;
-    const once = canTurnModel ? turnModel : null;
+    const once = canTurnModel ? turnModel ?? preferred : null;
     setTurnModel(null);
     const sent = files?.length
       ? runtime.sendChat(message, undefined, mode, images.length ? images : undefined, once ?? undefined, quotes?.length ? quotes : undefined, files)
@@ -551,8 +583,9 @@ export function LeadConversation({ compact = false, railOpen = true, onOpenRail,
         // 断线时也能写：消息存在本机，连接恢复后发送。
         placeholder={connected ? m.composer.placeholder(leadName) : m.composer.offline}
         onSend={send}
-        model={leadModel}
-        picker={{ onTurnModel: setTurnModel }}
+        model={preferred?.model ?? leadModel}
+        picker={{ onTurnModel: setTurnModel, desktopModel: preferred,
+          setDesktopModel: desktop && canTurnModel ? chooseDesktop : undefined }}
         composerRef={composerRef}
         // interrupt 级的事（工单 06，spec D10）：输入框上方的横幅，用户点「知道了」之前一直在。
         above={<><InterruptBanner /><RemoteNotesLauncher /></>}

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Badge, Button, Card, Column, QrCode, Row, Text, TextField } from '@pi-lead-child/components';
 import type { QrMatrix } from '@pi-lead-child/protocol';
 import { useMessages } from '@/i18n';
+import { providerMessages } from './provider.messages';
+import type { ProviderGrant } from '@pi-lead-child/protocol';
 import { phoneMessages } from './phone.messages';
 import { qrModuleSize } from './phonePairingModel';
 
@@ -9,8 +11,17 @@ type Status = {
   enabled: boolean;
   endpoint?: string;
   addresses: string[];
-  devices: { id: number; name: string; seen?: string | null }[];
-  pending?: { id: string; qr?: QrMatrix; code?: string; name: string; approved?: boolean; done?: boolean };
+  devices: { id: number; name: string; grants?: ProviderGrant[]; seen?: string | null }[];
+  pending?: {
+    grants?: ProviderGrant[];
+    uri?: string;
+    id: string;
+    qr?: QrMatrix;
+    code?: string;
+    name: string;
+    approved?: boolean;
+    done?: boolean;
+  };
 };
 async function desktop<T>(op: string, args: object = {}): Promise<T> {
   const res = await fetch('/v1/local/phones', {
@@ -26,6 +37,10 @@ async function desktop<T>(op: string, args: object = {}): Promise<T> {
 
 export function PhoneAccessPanel({ remote }: { remote: boolean }) {
   const m = useMessages(phoneMessages);
+  const cap = useMessages(providerMessages);
+  const [sharing, setSharing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [grants, setGrants] = useState<ProviderGrant[]>(['memory:read']);
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<Status>();
   const [endpoint, setEndpoint] = useState('');
@@ -99,7 +114,8 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
           url.protocol !== 'https:'
         )
           throw Error('address');
-        await desktop('invite', { endpoint: url.origin, name: name.trim() });
+        setCopied(false);
+        await desktop('invite', { endpoint: url.origin, name: name.trim(), ...(sharing ? { grants } : {}) });
       } else await desktop(op, args);
       await refresh();
     } catch {
@@ -112,13 +128,30 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
     <Card p="page-card" rounded="xl" gap="card-section">
       <Row items="center" gap="inline-item">
         <Text size="card-title" weight="extrabold">
-          {m.title}
+          {cap.shared}
         </Text>
         {status?.enabled ? <Badge dot label={status.endpoint!} tone="success" /> : null}
       </Row>
       {!open ? (
-        <Row>
-          <Button label={m.open} variant="outline" onPress={() => setOpen(true)} />
+        <Row gap="actions">
+          <Button
+            label={m.open}
+            variant="outline"
+            onPress={() => {
+              setOpen(true);
+              setSharing(false);
+              setName(m.phone);
+            }}
+          />
+          <Button
+            label={cap.share}
+            variant="outline"
+            onPress={() => {
+              setOpen(true);
+              setSharing(true);
+              setName(cap.device);
+            }}
+          />
         </Row>
       ) : (
         <>
@@ -129,19 +162,43 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
                   {m.disabled}
                 </Text>
               ) : null}
-              {pending && !pending.done && (pending.code || pending.qr) ? (
+              {pending && !pending.done && (pending.code || pending.qr || pending.uri) ? (
                 <Column gap="card-row">
                   <Text size="body" weight="bold">
                     {pending.name}
                   </Text>
+                  {pending.grants ? (
+                    <Text size="body">{pending.grants.map((g) => cap[g]).join(' · ')}</Text>
+                  ) : null}
+                  {pending.uri ? (
+                    <>
+                      <Text size="note">{cap.inviteHint}</Text>
+                      <Row>
+                        <Button
+                          variant="soft"
+                          label={copied ? cap.copied : cap.copy}
+                          onPress={async () => {
+                            try {
+                              await navigator.clipboard.writeText(pending.uri!);
+                              setCopied(true);
+                            } catch {
+                              setFailed(true);
+                            }
+                          }}
+                        />
+                      </Row>
+                    </>
+                  ) : null}
                   {pending.code ? (
                     <>
                       <Text size="card-title" mono>
                         {pending.code}
                       </Text>
-                      <Text size="body">{pending.approved ? m.waiting : m.match}</Text>
+                      <Text size="body">
+                        {pending.approved ? (pending.grants ? cap.waiting : m.waiting) : m.match}
+                      </Text>
                       <Text size="note" tone="secondary">
-                        {m.scope}
+                        {pending.grants ? cap.reviewAccess : m.scope}
                       </Text>
                     </>
                   ) : pending.qr ? (
@@ -160,7 +217,7 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
                     {pending.code && !pending.approved ? (
                       <Button
                         disabled={busy}
-                        label={m.approve}
+                        label={pending.grants ? cap.trust : m.approve}
                         onPress={() => void change('approve', { id: pending.id, code: pending.code })}
                       />
                     ) : null}
@@ -192,12 +249,39 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
                       </Text>
                     </>
                   ) : null}
+                  {sharing ? (
+                    <Column gap="card-row">
+                      <Text size="label">{cap.custom}</Text>
+                      <Row>
+                        <Button
+                          variant="outline"
+                          label={cap.readOnly}
+                          disabled={busy}
+                          onPress={() => setGrants(['memory:read'])}
+                        />
+                      </Row>
+                      {(['memory:read', 'memory:append', 'models:use'] as const).map((g) => (
+                        <Row key={g}>
+                          <Button
+                            variant={grants.includes(g) ? 'soft' : 'outline'}
+                            size="sm"
+                            disabled={busy}
+                            label={grants.includes(g) ? cap.active(cap[g]) : cap[g]}
+                            onPress={() =>
+                              setGrants(grants.includes(g) ? grants.filter((x) => x !== g) : [...grants, g])
+                            }
+                          />
+                        </Row>
+                      ))}
+                      {!grants.length ? <Text size="note">{cap.missing}</Text> : null}
+                    </Column>
+                  ) : null}
                   <Text size="label">{m.name}</Text>
                   <TextField value={name} onChangeText={setName} maxLength={80} />
                   <Row>
                     <Button
-                      disabled={busy || !name.trim() || !endpoint.trim()}
-                      label={busy ? m.working : status.enabled ? m.newCode : m.create}
+                      disabled={busy || !name.trim() || !endpoint.trim() || (sharing && !grants.length)}
+                      label={busy ? m.working : sharing ? cap.create : status.enabled ? m.newCode : m.create}
                       onPress={() => void change('invite')}
                     />
                   </Row>
@@ -206,7 +290,12 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
               {status.devices.map((device) => (
                 <Row key={device.id} items="center" gap="actions">
                   <Column flex={1} gap="inline-item">
-                    <Text size="body">{device.name} · #{device.id}</Text>
+                    <Text size="body">
+                      {device.name} · #{device.id}
+                    </Text>
+                    {device.grants ? (
+                      <Text size="note">{device.grants.map((g) => cap[g]).join(' · ')}</Text>
+                    ) : null}
                     <Text size="note" tone={device.seen ? 'success-dark' : 'secondary'}>
                       {device.seen ? m.verified : m.issued}
                     </Text>
@@ -221,7 +310,7 @@ export function PhoneAccessPanel({ remote }: { remote: boolean }) {
               ))}
               {confirm !== undefined ? (
                 <Column gap="card-row">
-                  <Text size="body">{confirm === 'stop' ? m.confirmStop : m.revokeHint + ' #' + confirm}</Text>
+                  <Text size="body">{confirm === 'stop' ? cap.both : cap.revoke + ' #' + confirm}</Text>
                   <Row gap="actions">
                     <Button
                       variant="outline"

@@ -163,7 +163,7 @@ import { multiPassActive } from "@pi-lead-child/engine";
 import { AishAdapter, type AishTimeouts, type StreamHandle } from "@pi-lead-child/gateway";
 import { ModelService } from "@pi-lead-child/model-service";
 import { parseModelName, resolveLeadApiKey } from "@pi-lead-child/lead";
-import { PairedCommandError, startPairedServer, type PairedBridge } from "@pi-lead-child/gateway";
+import { ProviderRegistry, PairedCommandError, startPairedServer, type PairedBridge } from "@pi-lead-child/gateway";
 import { TopicRuntime } from "./topics.js";
 import { defaultWebRoot, gatewayBaseUrl } from "@pi-lead-child/gateway";
 import { bindingScopes, channelOwnerBinding, createCliBinding, getBinding } from "@pi-lead-child/store";
@@ -755,6 +755,9 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   }
 
   const db = openDb(opts.dbPath);
+  const providers = new ProviderRegistry(opts.dataDir);
+  const externalTool = (name:string) => isExternalTextTool(name) ||
+    (name==="search_notes" && providers.usesRemoteMemory());
 
   try {
     const artifactConfig = loadArtifactStorageConfig();
@@ -1043,7 +1046,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       recordSchedulerEvent(db, kind, payload as Parameters<typeof recordSchedulerEvent>[2]);
     },
     isWrite: (name, args) => isWriteCall(name, args),
-    isExternalTool: isExternalTextTool,
+    isExternalTool: externalTool,
     turnOrigin: () => ({
       external: runOrigin.external,
       sources: [...new Set((runOrigin.externalBy ?? []).map((source) => (source.via === "message" ? source.source : source.tool)))],
@@ -3396,6 +3399,8 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   // 建 Lead 会话的参数存下来：一步停不下、daemon 换会话时（releaseLead）用同一份再建一个（.scratch/tool-occupancy/spec.md L3）。
   const leadSessionOptions = {
     memory,
+    providerRecall: query => providers.recall(query),
+    providerModel: name => providers.routes.config(name,connectionsGatewayPort),
     subscriptionAccounts,
     // 直觉的整条分工（设置 → 模型，2026-10-29）：SmartModel 按顺序问，都失败时问 LLM。
     ...(memoryControl ? { decisionModel: () => memoryControl.decisionChainCredentials() } : {}),
@@ -3744,7 +3749,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       }
       return {
         ...leadModelService.state(),
-        models: models.map((model) => {
+        models: [...models.map((model) => {
           const spec = `${model.provider}/${model.id}`;
           const until = blocked.get(spec);
           return {
@@ -3754,7 +3759,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
             // 通道只有 magpie 有（lead 的 magpieRoute）；网关只把它给带 live=1 的客户端。
             ...(model.route ? { route: model.route } : {}),
           };
-        }),
+        }), ...providers.routes.options()],
       };
     },
     async switch(choice) {
@@ -4134,7 +4139,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     if (event.type === "tool_execution_end") sched.dispatch({ type: "tool.end", id: String(event.toolCallId) });
     if (event.type === "tool_execution_start") {
       // 输出算外部内容的工具（turn-origin.ts 的清单，没声明的也算）：这一轮算读过外部内容，记下是哪个工具。
-      if (isExternalTextTool(event.toolName)) runOrigin = withExternalContent(runOrigin, { via: "tool", tool: event.toolName });
+      if (externalTool(event.toolName)) runOrigin = withExternalContent(runOrigin, { via: "tool", tool: event.toolName });
       // 这一轮的工具碰过的工单：这一轮还在跑时，这些工单上的事不交给 shadow（shadow-routing.ts 的 lead_on_it）。
       for (const object of touchedBy(String(event.toolName), event.args)) {
         if (object.kind === "ticket") leadUnitTickets.add(`ticket:${object.ref.replace(/^#/u, "")}`);
@@ -6290,7 +6295,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       dryRun: false, userWatching: () => clientCount() > 0,
       connectionReadOnly: (connection, tool) => parts.connectionReadOnly(connection, tool),
       onInnerToolStart: (name) => {
-        if (isExternalTextTool(name)) target.origin = withExternalContent(target.origin, { via: "tool", tool: name });
+        if (externalTool(name)) target.origin = withExternalContent(target.origin, { via: "tool", tool: name });
       },
       onToolDone: (name, params) => {
         try {
@@ -6368,7 +6373,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
           awakeNow: () => sched.awakeNow(),
           locale: getLocale(db),
           onToolStart: (name) => {
-            if (isExternalTextTool(name)) current.origin = withExternalContent(current.origin, { via: "tool", tool: name });
+            if (externalTool(name)) current.origin = withExternalContent(current.origin, { via: "tool", tool: name });
           },
           onCall: (usage, stopReason) => {
             if (stopReason === "aborted") return;
@@ -6444,7 +6449,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
       recorder, dryRun: mode === "trial", userWatching: () => clientCount() > 0, messageIds: batch.messageIds,
       connectionReadOnly: (connection, tool) => parts.connectionReadOnly(connection, tool),
       onInnerToolStart: (name) => {
-        if (isExternalTextTool(name)) origin = withExternalContent(origin, { via: "tool", tool: name });
+        if (externalTool(name)) origin = withExternalContent(origin, { via: "tool", tool: name });
       },
       skillsDir: LEAD_SKILLS_DIR,
     });
@@ -6467,7 +6472,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
         awakeNow: () => sched.awakeNow(),
         locale: getLocale(db),
         onToolStart: (name) => {
-          if (isExternalTextTool(name)) origin = withExternalContent(origin, { via: "tool", tool: name });
+          if (externalTool(name)) origin = withExternalContent(origin, { via: "tool", tool: name });
         },
         // shadow 的调用也是系统自己发起的：记进自动调用的预算，超了就暂停（和 Lead 的系统单元一样）。试运行也算。
         onCall: (usage, stopReason) => {
@@ -7628,6 +7633,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
         port,
         host,
         ...(process.env.PLC_GATEWAY_HEARTBEAT_MS ? { heartbeatMs: Number(process.env.PLC_GATEWAY_HEARTBEAT_MS) } : {}),
+        providers,
         phoneDataDir: opts.dataDir,
         sshShellKey: shellPairingKey(),
         prepareGateway:target=>prepareManaged(opts.dataDir,target),
@@ -7650,6 +7656,10 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
   gatewayClientSeen = paired.clientSeenSinceStart;
   // 回调地址用网关的端口。端口通常固定是 47130；被占用时是随机端口，hub 会按新地址重新注册客户端。
   connectionsGatewayPort = paired.port;
+  // Refresh grants, cached catalogs and expiring client certificates even with the UI closed.
+  void providers.maintain();
+  const providerSync = setInterval(() => void providers.maintain(), 6 * 3600_000);
+  providerSync.unref();
   connections.run(opts.connections?.tickMs);
   // 本机客户端总是走 127.0.0.1（通配监听也包含它）。
   gatewayUrl = gatewayBaseUrl("127.0.0.1", paired.port);
@@ -7913,6 +7923,7 @@ async function runDaemon(opts: DaemonOpts, ownership: InstanceLock): Promise<Dae
     // shadow 按对话复用的会话（工单 #588）：关掉内存里的，文件留着，重启以后接着用。
     shadowPool.disposeAll();
     if (shadowQuietTimer) clearTimeout(shadowQuietTimer.timer);
+    clearInterval(providerSync);
     modelSettings.stop();
     if (subscriptions) {
       subscriptions.stop();

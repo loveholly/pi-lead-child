@@ -51,3 +51,24 @@ describe("switching the Lead session to a model outside the chain", () => {
     }
   }, 30_000);
 });
+
+it("loads a Gateway provider on demand and restores the local model without persisting a credential", async()=>{
+  const baseUrl=await openAiStub();
+  const dataDir=tempDir("plc-provider-model-");
+  const config=JSON.stringify({lead:{models:["stub/m"],providers:{stub:{baseUrl,apiKey:"test",discover:false,models:["m"]}}}});
+  writeFileSync(join(dataDir,"config.json"),config);
+  const db=openDb(join(dataDir,"plc.db"));
+  const name="gateway-0123456789abcdef";
+  let enabled=true;
+  const lead=await createLeadSession({dataDir,dbPath:join(dataDir,"plc.db"),db,
+    providerModel:id=>id===name&&enabled?{api:"openai-completions",baseUrl,apiKey:{value:"test-ephemeral"},discover:false,models:[{id:"family/small"}]}:undefined});
+  try{
+    await lead.switchModel(name+"/family/small");
+    expect(lead.currentModel()).toBe(name+"/family/small");
+    await lead.switchModel("stub/m");
+    enabled=false;
+    await expect(lead.switchModel(name+"/family/small")).rejects.toThrow();
+    expect(lead.currentModel()).toBe("stub/m");
+    expect(readFileSync(join(dataDir,"config.json"),"utf8")).toBe(config);
+  }finally{(lead.session as unknown as {dispose():void}).dispose();db.close();}
+},30000);

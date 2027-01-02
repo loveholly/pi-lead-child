@@ -31,6 +31,7 @@ import { BindingDtoSchema, ScopeSchema } from "./scopes.ts";
 import { KernelRuntimeIdSchema } from "./runtime-ids.ts";
 export * from "./scopes.ts";
 export * from "./gateway-capabilities.ts";
+export * from "./provider-access.ts";
 export * from "./runtime-ids.ts";
 
 // kind 区分的不是标签而是「完成的定义」（kernel spec §3.1）：

@@ -3,6 +3,8 @@ import { defineMessages } from '@/i18n';
 
 export const leadModelMessages = defineMessages({
   en: {
+    gatewayTurn: 'The Gateway and its provider receive the conversation context. A desktop choice applies to new chats from this computer only.',
+    useDesktop: 'Use on this computer', preferenceFailed: 'Could not save the model preference on this device.',
     pickerTitle: 'Lead model',
     triggerLabel: (model: string) => `Model: ${model}. Open to change the model.`,
     resend: 'Resend with another model',
@@ -62,6 +64,8 @@ export const leadModelMessages = defineMessages({
     chipRemove: 'Remove the one-message model',
   },
   zh: {
+    gatewayTurn: '远程 Gateway 和模型服务商将收到会话上下文。设为本机默认只影响这台电脑发起的新对话回合。',
+    useDesktop: '设为本机默认', preferenceFailed: '无法在本设备保存模型偏好。',
     pickerTitle: 'Lead 的模型',
     triggerLabel: (model) => `模型：${model}，点开换模型`,
     resend: '换个模型重发',

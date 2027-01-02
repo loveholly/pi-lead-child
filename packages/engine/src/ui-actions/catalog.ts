@@ -293,6 +293,37 @@ const AGENT_DEFAULT_ACTIONS = {
 
 // ── 设备（设置 → 设备 → 已配对设备）───────────────────────────────────────────────────────────
 
+const PROVIDER_TARGET: UiActionTargetKind<string> = {
+  type: "provider_access",
+  label: "Gateway 能力",
+  idHint: "gateway",
+  load: (_env, id) => (id === "gateway" ? id : null),
+  name: () => "Gateway",
+  describe: () => ({}),
+};
+const PROVIDER_ACTIONS = {
+  manage: {
+    target: "provider_access",
+    id: "manage",
+    label: "连接 Gateway 能力",
+    scope: "admin",
+    permission: "user_direct",
+    changesRules: false,
+    external: true,
+    irreversible: true,
+    where: "桌面端设置 → 主机 → 远程能力",
+    hint: "本人核对授权范围、查询词与写入内容",
+    defaultReason: "管理 Gateway 能力",
+    available: () => AVAILABLE,
+    run: (r) => {
+      if (!r.env.services.providerAccess) throw new Error("Desktop required");
+      return r.env.services.providerAccess(r.input);
+    },
+    forLead: () => null,
+    detail: (r) => ({ operation: r.input.op }),
+  },
+} satisfies Record<string, UiActionDefinition<string, import("@pi-lead-child/protocol").ProviderCommand>>;
+
 const PHONE_TARGET: UiActionTargetKind<string> = {
   type: "phone_access", label: "手机接入", idHint: "gateway",
   load: (_env, id) => id === "gateway" ? id : null,
@@ -302,7 +333,7 @@ const PHONE_ACTIONS = {
   manage: {
     target: "phone_access", id: "manage", label: "管理手机接入", scope: "admin",
     permission: "user_direct", changesRules: false, external: true, irreversible: true,
-    where: "桌面端设置 → 主机 → Android 手机接入", hint: "由用户在桌面上生成邀请码、核对配对码、确认或关闭手机接入",
+    where: "桌面端设置 → 主机 → 手机与电脑接入（Android 或共享能力）", hint: "由用户在桌面上生成邀请码、核对配对码、确认或关闭手机接入",
     defaultReason: "管理手机接入", available: () => AVAILABLE,
     run: r => {
       if (!r.env.services.phoneAccess) throw new Error("Desktop required");
@@ -1486,6 +1517,7 @@ export const UI_ACTION_TARGETS: { readonly [T in UiActionTargetType]: UiActionTa
   runtime: RUNTIME_TARGET,
   model_family: MODEL_FAMILY_TARGET,
   agent_default: AGENT_DEFAULT_TARGET,
+  provider_access: PROVIDER_TARGET,
   phone_access: PHONE_TARGET,
   ssh_host: SSH_TARGET,
   worker_route: ROUTE_TARGET,
@@ -1548,6 +1580,7 @@ export const UI_ACTIONS: { readonly [T in UiActionTargetType]: Readonly<Record<s
   runtime: RUNTIME_ACTIONS,
   model_family: MODEL_FAMILY_ACTIONS,
   agent_default: AGENT_DEFAULT_ACTIONS,
+  provider_access: PROVIDER_ACTIONS,
   phone_access: PHONE_ACTIONS,
   ssh_host: SSH_ACTIONS,
   worker_route: ROUTE_ACTIONS,

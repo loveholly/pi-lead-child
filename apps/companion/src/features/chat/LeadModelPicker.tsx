@@ -55,6 +55,8 @@ export type LeadModelPickerProps = {
   onClose: () => void;
   // 「只这一条」：给了才有这个按钮（daemon 也要宣布 chat.turn-model.v1）。
   onTurnModel?: (choice: LeadModelChoice) => void;
+  desktopModel?: LeadModelChoice | null;
+  setDesktopModel?: (choice: LeadModelChoice | null) => void;
   // 「换成主用」做成以后（例如「换个模型重发」接着重发）。
   onSwitched?: () => void;
   // A topic's own model (features/topics, protocol's topic.set_model). Given by the topic's panel: the picker then
@@ -78,7 +80,7 @@ export function LeadModelPicker(props: LeadModelPickerProps) {
   return <LeadModelPickerBody {...props} />;
 }
 
-function LeadModelPickerBody({ open, anchor, onClose, onTurnModel, onSwitched, topic, testID = 'lead-model-picker' }: LeadModelPickerProps) {
+function LeadModelPickerBody({ open, anchor, onClose, onTurnModel, desktopModel, setDesktopModel, onSwitched, topic, testID = 'lead-model-picker' }: LeadModelPickerProps) {
   const locale = useLocale();
   const m = leadModelMessages(locale);
   const runtime = useCompanionRuntime();
@@ -98,6 +100,7 @@ function LeadModelPickerBody({ open, anchor, onClose, onTurnModel, onSwitched, t
   const [effortOpen, setEffortOpen] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'secondary' | 'danger'; text: string } | null>(null);
 
+  const remoteTurn = /^gateway-[a-f0-9]{16}\//.test(draft?.model??'');
   const topicCurrent = topic?.current ?? null;
   const topicChoice = useMemo<LeadModelChoice | null>(() => {
     if (!topicCurrent?.trim() || topicCurrent === 'unknown') return null;
@@ -113,14 +116,14 @@ function LeadModelPickerBody({ open, anchor, onClose, onTurnModel, onSwitched, t
         if (!current) return;
         setState({ status: 'ready', catalog });
         // 打开时选着的是分工的主用：「只这一条」要先点一个别的模型。A topic opens on the model it uses now.
-        const first = topicChoice ?? catalog.selected;
+        const first = topicChoice ?? desktopModel ?? catalog.selected;
         setDraft((value) => value ?? first);
         setConnectionKey((value) => value ?? connectionKeyOf(first.model));
       },
       (error: unknown) => { if (current) setState({ status: 'error', message: errorText(error) }); },
     );
     return () => { current = false; };
-  }, [open, runtime, attempt, topicChoice]);
+  }, [open, runtime, attempt, topicChoice, desktopModel]);
 
   const catalog = state.status === 'ready' ? state.catalog : null;
   const connections = useMemo(
@@ -154,9 +157,10 @@ function LeadModelPickerBody({ open, anchor, onClose, onTurnModel, onSwitched, t
   };
 
   // 和正在用的一样：同一个模型和推理强度。选的是「自动」时，同一格的任何账号都算一样。
-  const sameAsInUse = Boolean(draft && inUse && draft.effort === inUse.effort
+  const sameAsInUse = desktopModel ? desktopModel.model === draft?.model : Boolean(draft && inUse && draft.effort === inUse.effort
     && (draft.model === inUse.model || (pinnedAccountOf(draft.model) === null && sameSlot(draft.model, inUse.model))));
-  const sameAsPrimary = Boolean(draft && catalog && draft.model === catalog.selected.model && draft.effort === catalog.selected.effort);
+  const selected = desktopModel ?? catalog?.selected;
+  const sameAsPrimary = Boolean(draft && selected && draft.model === selected.model && draft.effort === selected.effort);
   const onlyThis = turnModelSupported && onTurnModel ? () => {
     if (!draft) return;
     onTurnModel(draft);
@@ -175,11 +179,21 @@ function LeadModelPickerBody({ open, anchor, onClose, onTurnModel, onSwitched, t
   const makePrimary = () => {
     if (!draft || switching) return;
     if (topic) { applyToTopic(draft); return; }
+    if (remoteTurn) {
+      if (!setDesktopModel || !draftOption) return;
+      try { setDesktopModel(draft); onClose(); }
+      catch { setNotice({tone:'danger', text:m.preferenceFailed}); }
+      return;
+    }
     setSwitching(true);
     setNotice(null);
     runtime.switchLeadModel(draft).then(
       (result) => {
         setSwitching(false);
+        if (desktopModel) {
+          try { setDesktopModel?.(null); }
+          catch { setNotice({tone:'danger', text:m.preferenceFailed}); return; }
+        }
         if (result.applied === 'after_turn' && !onSwitched) {
           setState((value) => (value.status === 'ready' ? { status: 'ready', catalog: { ...value.catalog, selected: result.selected } } : value));
           setNotice({ tone: 'secondary', text: m.afterTurnSwitched(modelName(draft.model, catalog, locale)) });
@@ -222,12 +236,13 @@ function LeadModelPickerBody({ open, anchor, onClose, onTurnModel, onSwitched, t
           onPick={(effort) => { setDraft({ ...draft, effort }); setEffortOpen(false); setNotice(null); }}
         />
       ) : null}
-      notice={notice?.text ?? (topic ? m.topicNotice : busy ? m.afterTurn : null)}
+      notice={notice?.text ?? (remoteTurn ? m.gatewayTurn : topic ? m.topicNotice : busy ? m.afterTurn : null)}
       noticeTone={notice?.tone ?? 'secondary'}
       onlyThis={topic ? (topic.own ? () => applyToTopic(null) : null) : onlyThis}
       onlyThisDisabled={topic ? switching : !draft || sameAsInUse || switching}
-      makePrimaryDisabled={topic ? !draft || switching || (topic.own && sameAsInUse) : !draft || sameAsPrimary || switching}
-      {...(topic ? { labels: { only: m.followMain, primary: m.useInTopic } } : {})}
+      makePrimaryDisabled={(remoteTurn && (!setDesktopModel || !draftOption)) || (topic ? !draft || switching || (topic.own && sameAsInUse) : !draft || sameAsPrimary || switching)}
+      {...(topic ? { labels: { only: m.followMain, primary: m.useInTopic } }
+        : remoteTurn && setDesktopModel ? { labels: { only:m.onlyThis, primary:m.useDesktop } } : {})}
       switching={switching}
       onMakePrimary={makePrimary}
     />
@@ -303,6 +318,10 @@ function modelName(model: string, catalog: LeadModelCatalog | null, _locale: Loc
   return leadModelLabel(subscriptionSlotSpec(parseLeadModelSpec(model).model), option?.prefix ?? null).id;
 }
 
+function connectionLabel(connection: PickerConnection):string {
+  return /^gateway-[a-f0-9]{16}$/.test(connection.key)
+    ? connection.models[0]?.source ?? connection.key : connectionName(connection.key);
+}
 function connectionName(key: string): string {
   return SUBSCRIPTION_NAMES[key] ?? key;
 }
@@ -571,8 +590,8 @@ function ConnectionList({ connections, selected, onSelect, inSession }: {
               <Pressable
                 key={connection.key}
                 testID={`lead-model-connection-${connection.key}`}
-                aria-label={quota === null ? m.connectionLabel(connectionName(connection.key), connection.models.length)
-                  : m.connectionQuotaLabel(connectionName(connection.key), quota)}
+                aria-label={quota === null ? m.connectionLabel(connectionLabel(connection), connection.models.length)
+                  : m.connectionQuotaLabel(connectionLabel(connection), quota)}
                 aria-pressed={active}
                 feedback="highlight"
                 onPress={() => onSelect(connection.key)}
@@ -583,7 +602,7 @@ function ConnectionList({ connections, selected, onSelect, inSession }: {
               >
                 <Row items="center" gap="inline-item">
                   <Text flex={1} minW={0} size="label" weight={active ? 'semibold' : 'regular'} tone={active ? 'accent' : 'secondary'} numberOfLines={1}>
-                    {connectionName(connection.key)}
+                    {connectionLabel(connection)}
                   </Text>
                   {quota === null ? (
                     <Text size="meta" tone="muted">{String(connection.models.length)}</Text>
@@ -768,7 +787,7 @@ function SearchResults({ connections, query, rows, sheet }: { connections: reado
       {matches.length ? null : <Text testID="lead-model-no-match" size="note" tone="muted" px="inset-y">{m.noMatch}</Text>}
       {matches.map(({ connection, models }) => (
         <Column key={connection.key} gap="nav-item">
-          <Text size="meta" weight="semibold" tone="faint" px="inset-y">{connectionName(connection.key)}</Text>
+          <Text size="meta" weight="semibold" tone="faint" px="inset-y">{connectionLabel(connection)}</Text>
           {models.map((model) => <ModelRow key={model.model} model={model} connection={connection} rows={rows} />)}
         </Column>
       ))}
@@ -804,13 +823,13 @@ function ConnectionSections({ connections, open, onToggle, rows }: {
                 <Pressable
                   testID={`lead-model-section-${connection.key}`}
                   aria-expanded={active}
-                  aria-label={m.connectionLabel(connectionName(connection.key), connection.models.length)}
+                  aria-label={m.connectionLabel(connectionLabel(connection), connection.models.length)}
                   feedback="highlight"
                   onPress={() => onToggle(connection.key)}
                   py="row-y"
                 >
                   <Row items="center" gap="inline-item">
-                    <Text size="card-title" weight="semibold" numberOfLines={1} shrink={1}>{connectionName(connection.key)}</Text>
+                    <Text size="card-title" weight="semibold" numberOfLines={1} shrink={1}>{connectionLabel(connection)}</Text>
                     <Text size="meta" tone="muted" numberOfLines={1}>{detail}</Text>
                     <Spacer />
                     {quota === null ? null : <QuotaMeter used={quota} />}

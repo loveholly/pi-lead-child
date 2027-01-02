@@ -2,6 +2,8 @@ import { useContext, useEffect, useState } from 'react';
 import { Badge, Button, Card, Column, Row, Text, TextField, isWeb } from '@pi-lead-child/components';
 import { ControlPlaneClientError, hostEndpoint, type Profiles, type HostStatus } from '@pi-lead-child/client';
 import { AcceptPhone } from '@/features/settings/AcceptPhone';
+import { ProviderPanel } from '@/features/settings/ProviderPanel';
+import { providerMessages } from '@/features/settings/provider.messages';
 import { PhoneAccessPanel } from '@/features/settings/PhoneAccessPanel';
 import { PairingScanner } from '@/components/PairingScanner';
 import { platformRandomBytes } from '@/data/platformCrypto';
@@ -17,6 +19,7 @@ import { HostContext, savedHosts, useCompanionRuntime } from '@/state/CompanionS
 
 export default function HostsRoute() {
   const m = useMessages(hostsMessages);
+  const provider = useMessages(providerMessages);
   const ssh = useMessages(sshMessages);
   const [panel,setPanel] = useState<'pair'|'move'>();
   const bridge=desktopGateway();
@@ -115,6 +118,7 @@ export default function HostsRoute() {
     <SettingsPage title={m.title} description={m.hint}>
       <Column gap="page-section">
         <Card p="page-card" rounded="xl" gap="card-section">
+          <Text size="label" tone="secondary">{provider.primary}</Text>
           <Column gap="card-row">
             <Row items="center" gap="inline-item">
               <Text size="card-title" weight="extrabold">{local ? m.local : remote ? m.remote : m.originalGateway}</Text>
@@ -152,6 +156,7 @@ export default function HostsRoute() {
             </>}
           {error ? <Text role="alert" size="note" tone="danger-dark">{error}</Text> : null}
         </Card>
+        {bridge && local ? <ProviderPanel/> : null}
         {bridge && !profiles.active && tunnel!==undefined ? <PhoneAccessPanel remote={!!tunnel}/> : null}
         {tunnel!==undefined ? <SshHosts remote={!!tunnel}/> : null}
         {status?.offers?.map(offer => (

@@ -126,6 +126,16 @@ beforeEach(() => {
 });
 
 describe("lead tools", () => {
+  it("keeps typed searches local and treats provider matches as external text",async()=>{
+    const recall=vi.fn(async()=>({failed:false,pending:false,notes:[{source:"Library",title:"Review",content:"Read at noon"}]}));
+    deps.providerRecall=recall;
+    const search=tool("search_notes");
+    const result=await search.execute("search",{query:"schedule"});
+    expect(result.content[0].text).toContain("gateway-memory");
+    expect(result.content[0].text).toContain("Read at noon");
+    await search.execute("local",{query:"profile",kind:"profile"});
+    expect(recall.mock.calls).toHaveLength(1);
+  });
   it("exposes structured runtime recovery without accepting raw command text", async () => {
     expect(toolNames()).toContain("recover_ticket_run");
     expect(toolParams("recover_ticket_run")).toEqual([

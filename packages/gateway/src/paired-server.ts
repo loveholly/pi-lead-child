@@ -1,5 +1,8 @@
 // Paired control-plane: authenticated HTTP snapshots + WebSocket channel transport.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import type { ProviderRegistry } from "./provider-registry.js";
+import { inferencePaths } from "./provider-models.js";
+import { SharedModels, type SharedModel } from "@pi-lead-child/protocol";
 import { PhoneAccess } from "./phone-access.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { ModelService } from "@pi-lead-child/model-service";
@@ -346,6 +349,7 @@ export interface PairedServerOptions {
   // 所以同一台 Mac 上别的系统用户伪造 Origin 也配不上（docs/ARCHITECTURE.md 的回环自动配对一节）。
   loopbackAutoPairShellKey?: string;
   sshShellKey?: string;
+  providers?: ProviderRegistry;
   phoneDataDir?: string;
   workerModels?: ModelService;
   prepareGateway?:(target:string)=>Promise<NonNullable<import("@pi-lead-child/protocol").SshView["migration"]>>;
@@ -1088,9 +1092,23 @@ export async function startPairedServer(
     json(req, res, 500, { error: { code: "internal_error", message: "internal server error" } });
   }
 
+  function localDesktop(req: IncomingMessage): boolean {
+    const header = req.headers[SHELL_PAIRING_HEADER];
+    return (
+      !!opts.sshShellKey &&
+      typeof header === "string" &&
+      isLoopbackAddress(req.socket.remoteAddress) &&
+      isOwnWebOrigin(req.headers.origin ?? "") &&
+      Buffer.byteLength(header) === Buffer.byteLength(opts.sshShellKey) &&
+      timingSafeEqual(Buffer.from(header), Buffer.from(opts.sshShellKey))
+    );
+  }
+
   function requireAuth(req: IncomingMessage, scope?: Scope): { binding: Binding; scopes: Scope[] } {
     const token = bearerOf(req);
-    const binding = phones?.binding(req) ?? (token ? authenticateToken(bridge.db, token) : null);
+    const peer = phones?.binding(req);
+    const binding = peer ? getBinding(bridge.db, peer.id) : token ? authenticateToken(bridge.db, token) : null;
+    if (peer && binding?.status !== "active") throw new HttpError(401,"unauthorized","Device revoked");
     if (!binding && token) {
       const admin = adminTokenBinding(token, scope);
       if (admin) return { binding: admin, scopes: [ADMIN_SCOPE] };
@@ -1456,6 +1474,78 @@ export async function startPairedServer(
         return;
       }
 
+      const relay =
+        /^\/v1\/local\/inference\/(gateway-[a-f0-9]{16})\/(chat\/completions|responses|v1\/messages)$/.exec(
+          url.pathname,
+        );
+      if (req.method === "POST" && relay) {
+        const routes = opts.providers?.routes;
+        if (
+          !routes ||
+          req.headers.origin ||
+          !isLoopbackAddress(req.socket.remoteAddress) ||
+          (!routes.authorized(bearerOf(req)) && !routes.authorized(req.headers["x-api-key"]))
+        )
+          throw new HttpError(403, "forbidden", "Local model required");
+        const body = parseJson(await readBody(req, 8 * 1024 * 1024));
+        try {
+          await routes.relay(relay[1], relay[2], body, res);
+        } catch {
+          if (res.headersSent) res.destroy();
+          else json(req, res, 502, { error: "Gateway inference failed" });
+        }
+        return;
+      }
+      if (
+        (req.method === "GET" && url.pathname === "/v1/provider/models") ||
+        (req.method === "POST" && url.pathname === "/v1/provider/infer")
+      ) {
+        const binding = phones?.binding(req);
+        const allowed = () =>
+          binding &&
+          bindingScopes(binding).includes("models:use") &&
+          getBinding(bridge.db, binding.id)?.status === "active";
+        if (!allowed() || !opts.workerModels) throw new HttpError(403, "forbidden", "Model grant required");
+        const input = req.method === "POST" ? parseJson(await readBody(req, 8 * 1024 * 1024)) : undefined;
+        const body = input?.body as Record<string, unknown> | undefined;
+        const catalog = await bridge.uiActionServices?.leadModels?.catalog();
+        const models: SharedModel[] = [];
+        for (const { model, provider, id, image } of catalog?.models ?? []) {
+          // Resolve only the requested upstream on the hot path. Never re-export
+          // a model that this Gateway itself obtains from another Gateway.
+          if (input && (input.provider !== provider || body?.model !== id)) continue;
+          if (model !== provider + "/" + id || /^gateway-[a-f0-9]{16}$/.test(provider)) continue;
+          try {
+            const spec = opts.workerModels.describe(model);
+            if (!spec || spec.model !== id) continue;
+            const item = { provider, id, image, api: spec.api };
+            if (Value.Check(SharedModels, [item])) models.push(item);
+            if (models.length >= 2048) break;
+          } catch {
+            /* unsupported provider */
+          }
+        }
+        if (!allowed()) throw new HttpError(403, "forbidden", "Revoked");
+        if (req.method === "GET") {
+          json(req, res, 200, models);
+          return;
+        }
+        const selected = models[0];
+        if (!body || !selected) throw new HttpError(403, "forbidden", "Unavailable model");
+        try {
+          await opts.workerModels.infer(
+            selected.provider + "/" + selected.id,
+            inferencePaths[selected.api],
+            body,
+            res,
+          );
+        } catch {
+          if (res.headersSent) res.destroy();
+          else json(req, res, 502, { error: "Model request failed" });
+        }
+        return;
+      }
+
       const inference=/^\/v2\/worker\/model\/([a-f0-9]{32})\/(chat\/completions|responses|v1\/messages)$/.exec(url.pathname);
       if (req.method==="POST" && inference) {
         const token=req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : req.headers["x-api-key"];
@@ -1473,13 +1563,34 @@ export async function startPairedServer(
         return;
       }
 
-      if (req.method === "POST" && url.pathname === "/v1/local/phones") {
-        const header=req.headers[SHELL_PAIRING_HEADER];
-        if (!phones || !opts.sshShellKey || typeof header!=="string" || !isLoopbackAddress(req.socket.remoteAddress)
-          || !isOwnWebOrigin(req.headers.origin??"") || Buffer.byteLength(header)!==Buffer.byteLength(opts.sshShellKey)
-          || !timingSafeEqual(Buffer.from(header),Buffer.from(opts.sshShellKey))) {
-          throw new HttpError(403,"forbidden","Desktop required");
+      if (req.method === "POST" && url.pathname === "/v1/local/providers") {
+        const providers = opts.providers;
+        if (!providers || !localDesktop(req)) throw new HttpError(403, "forbidden", "Desktop required");
+        const body = parseJson(await readBody(req, 100000));
+        res.setHeader("cache-control", "no-store");
+        try {
+          const result =
+            body.op === "status"
+              ? {}
+              : (
+                  await runUiAction(bridge.db, {
+                    target: { type: "provider_access", id: "gateway" },
+                    action: "manage",
+                    input: body,
+                    caller: { kind: "user" },
+                    services: { providerAccess: (input) => providers.manage(input) },
+                    log: bridge.log,
+                  })
+                ).result;
+          json(req, res, 200, { ...(result as object), providers: providers.list(), code: providers.challenge() });
+        } catch {
+          throw new HttpError(400, "invalid_request", "Provider operation failed");
         }
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/local/phones") {
+        if(!phones || !localDesktop(req)) throw new HttpError(403,"forbidden","Desktop required");
         const body=parseJson(await readBody(req,4096));
         res.setHeader("cache-control","no-store");
         try {

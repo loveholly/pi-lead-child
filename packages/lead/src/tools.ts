@@ -279,6 +279,9 @@ export interface LeadDeps {
   // Lead 的笔记记忆（engine 的 NotesMemory）：notes 是事实源，外部后端（Hindsight）做语义召回。
   // 缺省时（测试）只用 notes 的全文检索。
   memory?: NotesMemory;
+  providerRecall?: (query:string)=>Promise<{
+    notes:{title:string;content:string;source:string}[]; pending:boolean; failed:boolean;
+  }>;
   // 网关投给 App 的同一份工单摘要（GET /v1/tickets）。list_needs_user 用它，
   // 所以 Lead 说的"需要你"和 App 的收件箱、会话底栏是同一组工单。
   ticketSummaries?: () => TicketSummary[];
@@ -3804,8 +3807,23 @@ export function createLeadTools(deps: LeadDeps): ToolDefinition<any>[] {
         kind: Type.Optional(Type.Union(NOTE_KINDS.map((k) => Type.Literal(k)))),
       }),
       execute: async (_id, params: { query: string; kind?: NoteKind }) => {
-        const found = await memory.search(params.query, params.kind ? { kind: params.kind } : {});
-        return text(formatNoteSearch(found));
+        // A provider search gets only a short query. Typed lookups, profiles, writes
+        // and incoming /memory requests always use the local store.
+        const [found, remote] = await Promise.all([
+          memory.search(params.query, params.kind ? { kind: params.kind } : {}),
+          params.kind ? undefined : deps.providerRecall?.(params.query),
+        ]);
+        const lines = [formatNoteSearch(found)];
+        if (remote) {
+          const local = new Set(found.backend === "hindsight" ? found.memories.map(hit=>hit.text.trim())
+            : found.notes.map(note=>note.content.trim()));
+          for (const note of remote.notes) if (!local.has(note.content)) {
+            lines.push(leadExternalText({ source:"gateway-memory",sender:note.source },note.title+"\n"+note.content));
+          }
+          if(remote.pending) lines.push("远程查询待用户在桌面设置 → 主机 → 远程能力核对。请告知用户，确认后用相同查询词重试。");
+          if(remote.failed) lines.push("部分远程记忆不可用，不能据此推断没有相关记忆。");
+        }
+        return text(lines.join("\n"));
       },
     }),
 

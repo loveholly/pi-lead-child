@@ -484,3 +484,23 @@ describe('the model picker on a phone', () => {
     expect(screen.queryByTestId('home-model')).toBeNull();
   });
 });
+
+it('keeps the computer chat preference separate from the daemon model chain',async()=>{
+  vi.stubGlobal('bytezardLead',{});
+  const gateway='gateway-0123456789abcdef';
+  const remote=option(gateway+'/small',{source:'Library',name:'Library · small'});
+  const {client,switched}=setup();
+  client.getLeadModels.mockResolvedValue({...catalog,models:[...catalog.models,remote]});
+  try{
+    await openFromComposer();
+    await act(async()=>fireEvent.click(screen.getByTestId('lead-model-connection-'+gateway)));
+    await act(async()=>fireEvent.click(screen.getByTestId('lead-model-option-'+remote.model)));
+    expect(screen.getByTestId('lead-model-make-primary').textContent).toContain('Use on this computer');
+    await act(async()=>fireEvent.click(screen.getByTestId('lead-model-make-primary')));
+    await waitFor(()=>expect(screen.getByTestId('lead-model-button').textContent).toContain('small'));
+    expect(switched).toEqual([]);
+  }finally{
+    window.localStorage.removeItem('plc.desktop.chat-model.v1');
+    vi.unstubAllGlobals();
+  }
+});

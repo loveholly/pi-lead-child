@@ -431,6 +431,16 @@ Then open the gateway address that `plc daemon status` shows, and scan the code 
 
 ---
 
+## Use another Gateway while keeping local sessions
+
+Both Gateways need a build that supports capability invitations. In **Settings → Hosts**, keep the Gateway on this computer as the primary. Sessions, tickets, and the database stay local.
+
+1. On the desktop managing the other Gateway, open **Phone and computer access → Share capabilities**. Search is the only permission selected initially. Optionally allow confirmed note additions or model use. The device TLS listener can serve phones and computers on the same port. Keep the management port private.
+2. Send the one-time invitation privately. On the receiving desktop, open **Remote capabilities → Connect remote capabilities**, paste the invitation, check the address and permissions, and request access. Compare the six digits, approve on the sharing Gateway, then click **Finish pairing** on the receiving computer.
+3. Each source starts in manual mode. With **Ask first**, review the proposed query under Hosts, approve it once, then ask Lead to repeat that search. **Automatic** sends the search terms whenever Lead calls `search_notes` without a kind filter. Queries can contain sensitive information. Local search works offline.
+4. Automatic writes stay local. Adding a remote note requires a separate permission, preview, and confirmation. Remote models are hidden until enabled. Choose a model for one message or as this desktop’s chat preference. The remote Gateway and its provider receive conversation context, including relevant tool results and attachments. Provider credentials stay on the sharing Gateway.
+5. Disconnecting removes local credentials. Revoke the device on the sharing Gateway to invalidate its certificate. Disabling the shared listener disconnects both phones and computers.
+
 ## Status
 
 This is a personal project at the demo stage. The data format can change between versions, and there is no guarantee of migration.
